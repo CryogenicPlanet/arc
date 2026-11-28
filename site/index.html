@@ -333,15 +333,15 @@
     <section class="section split" id="how" aria-labelledby="how-title">
       <div class="split-head">
         <p class="label">How it works</p>
-        <h2 id="how-title">Made by reverse engineering Arc.</h2>
-        <p>Arc is closed source, so ArcMod starts from Arc's own app and changes as little of it as it can. Every patch is documented in the repo.</p>
+        <h2 id="how-title">Arc, one to one.</h2>
+        <p>The Arc team at The Browser Company made something worth keeping exactly as it is. So ArcMod doesn't redesign or reinterpret any of it. It's Arc 1.168.0's own app, byte for byte, with only the patches it needs to run without their servers. Everything you see and touch is their work.</p>
       </div>
       <ol class="how">
-        <li><span class="how-n">01</span><b>Decompile</b><span>Arc 1.168.0 (88413), decompiled in Ghidra: 245,970 functions, searched for every account check and service call.</span></li>
-        <li><span class="how-n">02</span><b>Patch</b><span>Small, fingerprinted patches to Arc's Swift app. The patcher refuses to run unless the bytes match 1.168.0 exactly.</span></li>
-        <li><span class="how-n">03</span><b>Inject</b><span><code>ArcMod.dylib</code> blocks service requests, turns on local menu actions and adds the ArcMod menu.</span></li>
-        <li><span class="how-n">04</span><b>Separate</b><span>Its own bundle ID and data folder, signed ad hoc, so your Arc is never touched.</span></li>
-        <li><span class="how-n">05</span><b>Reimplement the engine</b><span>Arc Engine implements the 146 classes Arc's app calls in <code>ArcCore.framework</code> on Chromium, checked against Arc's engine call by call.</span></li>
+        <li><span class="how-n">01</span><b>Keep Arc as it is</b><span>Every screen, animation and shortcut is the Arc team's. ArcMod ships Arc 1.168.0 (88413) itself, not a lookalike.</span></li>
+        <li><span class="how-n">02</span><b>Study it closely</b><span>Arc is closed source, so it was reverse-engineered: decompiled in Ghidra, 245,970 functions, to find the account checks and service calls and nothing else.</span></li>
+        <li><span class="how-n">03</span><b>Patch only what's needed</b><span>Small, fingerprinted patches to Arc's Swift app. The patcher refuses to run unless the bytes match 1.168.0 exactly.</span></li>
+        <li><span class="how-n">04</span><b>Add, don't replace</b><span><code>ArcMod.dylib</code> blocks service requests and adds the ArcMod menu next to Arc's own. It runs as its own app, so your Arc is never touched.</span></li>
+        <li><span class="how-n">05</span><b>Recreate the engine, one to one</b><span>Arc Engine reimplements all 146 classes Arc's app calls in <code>ArcCore.framework</code> on Chromium, checked against Arc's own engine call by call.</span></li>
       </ol>
     </section>
 
