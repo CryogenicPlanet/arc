@@ -730,12 +730,11 @@ static NSString *ArcModShellQuoted(NSString *value) {
 	return [NSString stringWithFormat:@"'%@'", [value stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
 }
 
-// The source checkout this build came from, if it's still there.
-static NSString *ArcModRepository(void) {
+// The source checkout this build came from, if it's configured and still there.
+static NSString *ArcModRepositoryPath(void) {
 	NSString *repository = [NSBundle.mainBundle objectForInfoDictionaryKey:@"ArcModRepository"];
-	BOOL found = [repository isKindOfClass:NSString.class] &&
+	BOOL found = [repository isKindOfClass:NSString.class] && repository.isAbsolutePath &&
 		[NSFileManager.defaultManager fileExistsAtPath:[repository stringByAppendingPathComponent:@"tools/build-mod.ts"]];
-	if (!found) ArcModAlert(@"Couldn't find ArcMod's source", @"Run the command from the folder you built ArcMod from.");
 	return found ? repository : nil;
 }
 
@@ -758,20 +757,33 @@ static void ArcModRunInTerminal(NSString *repository, NSString *command, NSStrin
 		ArcModAlert(@"Couldn't open Terminal", error.localizedDescription ?: @"Terminal didn't open the script.");
 }
 
-// The update runs from the source checkout: tools/update.ts waits for ArcMod to quit, moves the source to the
-// release, rebuilds and reopens ArcMod.
+// The update runs from the source checkout when present; DMG installs open the download page instead.
 static void ArcModInstallUpdate(void) {
-	NSString *repository = ArcModRepository();
-	if (!repository) return;
+	NSString *version = gAvailableUpdate;
+	NSURL *updateURL = gAvailableUpdateURL;
+	if (!version) return;
+	NSString *repository = ArcModRepositoryPath();
+	if (!repository) {
+		NSAlert *alert = [NSAlert new];
+		alert.messageText = [NSString stringWithFormat:@"ArcMod %@ is available", version];
+		alert.informativeText = @"Download the latest ArcMod DMG and replace ArcMod in Applications.";
+		[alert addButtonWithTitle:@"Download"];
+		[alert addButtonWithTitle:@"Later"];
+		if ([alert runModal] == NSAlertFirstButtonReturn) {
+			NSURL *target = updateURL ?: [NSURL URLWithString:@"https://arc.cryo.wtf"];
+			[NSWorkspace.sharedWorkspace openURL:target];
+		}
+		return;
+	}
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = [NSString stringWithFormat:@"Update ArcMod to %@?", gAvailableUpdate];
+	alert.messageText = [NSString stringWithFormat:@"Update ArcMod to %@?", version];
 	alert.informativeText = [NSString stringWithFormat:@"Terminal updates the source in %@ and builds the new ArcMod while you keep browsing. "
 		@"Then it asks ArcMod to quit and reopens it. It takes about a minute.", repository];
 	[alert addButtonWithTitle:@"Update"];
 	[alert addButtonWithTitle:@"Release Notes"];
 	[alert addButtonWithTitle:@"Later"];
 	NSModalResponse choice = [alert runModal];
-	if (choice == NSAlertSecondButtonReturn && gAvailableUpdateURL) [NSWorkspace.sharedWorkspace openURL:gAvailableUpdateURL];
+	if (choice == NSAlertSecondButtonReturn && updateURL) [NSWorkspace.sharedWorkspace openURL:updateURL];
 	if (choice != NSAlertFirstButtonReturn) return;
 	NSString *command = [NSString stringWithFormat:@"bun tools/update.ts --quit-arcmod --relaunch --app %@", ArcModShellQuoted(NSBundle.mainBundle.bundlePath)];
 	ArcModRunInTerminal(repository, command, @"arcmod-update");
@@ -780,8 +792,18 @@ static void ArcModInstallUpdate(void) {
 // tools/import-arc-data.ts replaces ArcMod's profile, so ArcMod has to be closed while it runs, and so does Arc.
 static void ArcModImportFromArc(void) {
 	if (!ArcModIsEverydayBuild()) return;
-	NSString *repository = ArcModRepository();
-	if (!repository) return;
+	NSString *repository = ArcModRepositoryPath();
+	if (!repository) {
+		NSAlert *alert = [NSAlert new];
+		alert.messageText = @"Import from Arc uses the CLI tool";
+		alert.informativeText = @"To copy cookies, site storage, extensions, history and permissions from Arc, run tools/import-arc-data.ts from the ArcMod repository.";
+		[alert addButtonWithTitle:@"Open Instructions"];
+		[alert addButtonWithTitle:@"Cancel"];
+		if ([alert runModal] == NSAlertFirstButtonReturn) {
+			[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/CryogenicPlanet/arc#bring-your-logins-over"]];
+		}
+		return;
+	}
 	NSAlert *alert = [NSAlert new];
 	alert.messageText = @"Import your Arc data?";
 	alert.informativeText = @"Terminal copies cookies, site storage, extensions, history and permissions from Arc into ArcMod, so your "
@@ -931,7 +953,9 @@ static NSView *ArcModBuildSettingsPane(void) {
 		]),
 		ArcModSettingsLabel(@"Your data", 13, NSFontWeightSemibold, NSColor.labelColor),
 		ArcModSettingsGroup(@[
-			ArcModSettingsRow(@"Import from Arc", @"Copies cookies, site storage, extensions, history and permissions from Arc, so your sites stay signed in. Terminal walks you through it.",
+			ArcModSettingsRow(@"Import from Arc", ArcModRepositoryPath()
+				? @"Copies cookies, site storage, extensions, history and permissions from Arc, so your sites stay signed in. Terminal walks you through it."
+				: @"Copies cookies, site storage, extensions, history and permissions from Arc using tools/import-arc-data.ts from the ArcMod repository.",
 				ArcModSettingsButton(@"Import…", @selector(importFromArc:), ArcModIsEverydayBuild())),
 		]),
 		ArcModSettingsLabel(@"Updates", 13, NSFontWeightSemibold, NSColor.labelColor),

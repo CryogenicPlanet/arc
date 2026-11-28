@@ -32,10 +32,17 @@ describe("agent build identity", () => {
     expect(parseBuildOptions([]).source).toBe("/Applications/Arc.app");
     expect(parseBuildOptions(["--engine", "/tmp/out/ArcCore.framework"]).engine).toBe("/tmp/out/ArcCore.framework");
     expect(parseBuildOptions([]).engine).toBeUndefined();
+    expect(parseBuildOptions(["--dist", "--version", "v0.1.0"])).toEqual({
+      source: "/Applications/Arc.app",
+      session: sessionIdentity(),
+      stageOnly: true,
+      dist: true,
+      version: "v0.1.0",
+    });
   });
 
   test("rejects conflicting, duplicate, incomplete and unknown arguments", () => {
-    for (const args of [["--validation", "--agent", "scout"], ["--agent"], ["--source"], ["--source", "--validation"], ["--agent", "scout", "--agent", "scout"], ["--validation", "--validation"], ["--source", "x", "--source", "y"], ["--engine"], ["--engine", "a", "--engine", "b"], ["--unknown"], ["positional"], ["--agent=scout"]]) {
+    for (const args of [["--validation", "--agent", "scout"], ["--dist", "--validation"], ["--dist", "--agent", "scout"], ["--dist", "--debug"], ["--version"], ["--version", "   "], ["--version", "--dist"], ["--version", "v0.1.0", "--version", "v0.2.0"], ["--agent"], ["--source"], ["--source", "--validation"], ["--agent", "scout", "--agent", "scout"], ["--validation", "--validation"], ["--source", "x", "--source", "y"], ["--engine"], ["--engine", "a", "--engine", "b"], ["--unknown"], ["positional"], ["--agent=scout"]]) {
       expect(() => parseBuildOptions(args)).toThrow();
     }
   });

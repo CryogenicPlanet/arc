@@ -35,8 +35,8 @@ const ENGINE = options.engine === "release" ? await fetchEngine() : options.engi
 const SOURCE = Bun.argv.includes("--source") ? options.source : defaultArcSource();
 const { appName, bundleId: MOD_BUNDLE_ID } = session;
 // Built into a staging bundle and swapped in at the end, so a failed build leaves the previous app in place.
-// The everyday ArcMod is installed in Applications unless --debug; test and agent builds stay in build/.
-const INSTALL = session.agent === undefined && appName === "ArcMod" && !options.debug;
+// The everyday ArcMod is installed in Applications unless --debug or --dist; test and agent builds stay in build/.
+const INSTALL = session.agent === undefined && appName === "ArcMod" && !options.debug && !options.dist;
 const FINAL = INSTALL ? installedApp() : finalApp(appName);
 const OUT = stagedApp(appName);
 const DYLIB_INSTALL = "@executable_path/../Frameworks/ArcMod.dylib";
@@ -141,13 +141,14 @@ plutil("-remove", "NSDockTilePlugIn");
 // the unlocalized CFBundleName, so renaming never moves the data. Only the normal ArcMod can be renamed.
 plutil("-insert", "LSHasLocalizedDisplayName", "-bool", "YES");
 // Read by tools/update.ts and ArcMod's update check: the release this build came from, its engine and its source.
-const describe = Bun.spawnSync(["git", "-C", root, "describe", "--tags", "--always", "--dirty", ...describeArgs]).stdout.toString().trim();
+const describe = options.version
+  ?? Bun.spawnSync(["git", "-C", root, "describe", "--tags", "--always", "--dirty", ...describeArgs]).stdout.toString().trim();
 plutil("-insert", "ArcModVersion", "-string", describe || "unknown");
-plutil("-insert", "ArcModBuildEngine", "-string", options.engine === "release" ? "release" : ENGINE ?? "arc");
-plutil("-insert", "ArcModRepository", "-string", root);
+plutil("-insert", "ArcModBuildEngine", "-string", options.engine === "release" ? "release" : options.dist ? (ENGINE ? "custom" : "arc") : ENGINE ?? "arc");
+if (!options.dist) plutil("-insert", "ArcModRepository", "-string", root);
 // The everyday ArcMod uses the Keychain, not Chromium's test key (tools/keychain-profile.ts checks for this).
 if (MOD_BUNDLE_ID === "company.thebrowser.Browser.mod") plutil("-insert", "ArcModKeychain", "-bool", "YES");
-const shownName = session.agent === undefined && MOD_BUNDLE_ID === "company.thebrowser.Browser.mod"
+const shownName = !options.dist && session.agent === undefined && MOD_BUNDLE_ID === "company.thebrowser.Browser.mod"
   ? Bun.spawnSync(["defaults", "read", MOD_BUNDLE_ID, "ArcModAppName"]).stdout.toString().trim()
   : "";
 if (shownName) {
@@ -162,6 +163,7 @@ if (shownName) {
   });
 }
 rmSync(join(OUT, "Contents/embedded.provisionprofile"), { force: true });
+rmSync(join(OUT, "Icon\r"), { force: true });
 
 step("main executable: thin to arm64, strip signature, apply local patches, insert required dylib");
 const exe = join(OUT, "Contents/MacOS/Arc");

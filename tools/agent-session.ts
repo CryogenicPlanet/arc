@@ -48,6 +48,10 @@ export interface BuildOptions {
   readonly stageOnly?: true;
   // Keep the everyday ArcMod in build/ (launched with tools/run-mod.sh --debug) instead of installing it.
   readonly debug?: true;
+  // Build a clean distributable bundle (staged only, no local repo path or local rename preference).
+  readonly dist?: true;
+  // Override the stamped ArcModVersion (e.g. v0.1.0 for release DMGs).
+  readonly version?: string;
 }
 
 export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
@@ -57,25 +61,44 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
   let engine: string | undefined;
   let stageOnly = false;
   let debug = false;
+  let dist = false;
+  let version: string | undefined;
   const seen = new Set<string>();
   for (let index = 0; index < args.length; index++) {
     const flag = args[index]!;
-    if (!["--source", "--validation", "--agent", "--engine", "--stage-only", "--debug"].includes(flag)) throw new Error(`unrecognized build argument: ${flag}`);
+    if (!["--source", "--validation", "--agent", "--engine", "--stage-only", "--debug", "--dist", "--version"].includes(flag)) {
+      throw new Error(`unrecognized build argument: ${flag}`);
+    }
     if (seen.has(flag)) throw new Error(`duplicate build argument: ${flag}`);
     seen.add(flag);
-    if (flag === "--validation" || flag === "--stage-only" || flag === "--debug") {
+    if (flag === "--validation" || flag === "--stage-only" || flag === "--debug" || flag === "--dist") {
       if (flag === "--validation") validation = true;
       else if (flag === "--stage-only") stageOnly = true;
-      else debug = true;
+      else if (flag === "--debug") debug = true;
+      else dist = true;
       continue;
     }
     const value = args[++index];
     if (!value || value.startsWith("--")) throw new Error(`missing value for ${flag}`);
     if (flag === "--source") source = value;
     else if (flag === "--engine") engine = value;
-    else agent = validateAgentSlug(value);
+    else if (flag === "--version") {
+      const trimmed = value.trim();
+      if (!trimmed) throw new Error("missing value for --version");
+      version = trimmed;
+    } else agent = validateAgentSlug(value);
+  }
+  if (dist && (validation || agent !== undefined || debug)) {
+    throw new Error("--dist cannot be combined with --validation, --agent, or --debug");
   }
   const session = sessionIdentity(validation, agent);
-  return { source, session, ...(engine === undefined ? {} : { engine }), ...(stageOnly ? { stageOnly: true as const } : {}),
-    ...(debug ? { debug: true as const } : {}) };
+  return {
+    source,
+    session,
+    ...(engine === undefined ? {} : { engine }),
+    ...(stageOnly || dist ? { stageOnly: true as const } : {}),
+    ...(debug ? { debug: true as const } : {}),
+    ...(dist ? { dist: true as const } : {}),
+    ...(version === undefined ? {} : { version }),
+  };
 };

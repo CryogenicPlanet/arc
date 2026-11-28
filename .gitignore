@@ -10,3 +10,6 @@ scratchpad/
 .DS_Store
 .env
 .env.*
+*.dmg
+*.dmg.sha256
+.vercel/
