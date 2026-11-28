@@ -702,3 +702,15 @@ section h2 {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
   .ag-log li { opacity: 1; transform: none; }
 }
+
+/* Official app icon slot: shown only when /arc-icon.png exists (app.js probes it) */
+.logo-img { display: none; }
+.has-arc-icon .logo-img { display: block; }
+.has-arc-icon .logo-fallback { display: none; }
+.nav-logo { width: 24px; height: 24px; }
+.has-arc-icon .pill-nav .wordmark { display: inline-flex; align-items: center; gap: 8px; }
+.hero-logo { width: clamp(72px, 8vw, 104px); height: auto; margin: 0 auto 18px; filter: drop-shadow(0 12px 24px rgba(10, 10, 40, .3)); }
+.set-app-icon { position: relative; }
+.set-logo { position: absolute; inset: 0; width: 100%; height: 100%; }
+.set-app-icon svg { position: relative; }
+.dmg-logo { width: 60px; height: 60px; }

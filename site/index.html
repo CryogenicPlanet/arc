@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-space="cobalt">
+<html lang="en" data-space="cobalt" class="has-arc-icon">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#2338f6">
   <meta name="color-scheme" content="light">
   <link rel="canonical" href="https://arc.cryo.wtf">
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.png" type="image/png" sizes="64x64">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="ArcMod">
@@ -42,7 +42,7 @@
 
   <header class="nav-wrap">
     <nav class="pill-nav" aria-label="Primary">
-      <a class="wordmark" href="#top">ArcMod</a>
+      <a class="wordmark" href="#top"><img class="logo-img nav-logo" src="/arc-icon.png" alt="" width="22" height="22" decoding="async">ArcMod</a>
       <a href="#thanks">Arc</a>
       <a href="#how">How it works</a>
       <a href="#install">Install</a>
@@ -54,6 +54,7 @@
     <!-- ───────── Hero ───────── -->
     <section class="hero" id="top" aria-labelledby="hero-title">
       <div class="hero-field" aria-hidden="true"></div>
+      <img class="logo-img hero-logo" src="/arc-icon.png" alt="" width="104" height="104" decoding="async">
       <p class="hero-tag">The Browser Company is closing Arc on December&nbsp;22, 2026.</p>
       <h1 class="hero-title" id="hero-title"><span class="sr">ArcMod: </span>Keep using Arc.</h1>
 
@@ -129,8 +130,9 @@
                 <div class="set-body">
                   <div class="set-app">
                     <span class="set-app-icon" id="set-app-icon" aria-hidden="true">
+                      <img class="logo-img set-logo" src="/arc-icon.png" alt="" width="76" height="76" decoding="async">
                       <svg viewBox="0 0 128 128" fill="none">
-                        <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#bi-bg)"/>
+                        <rect class="logo-fallback" x="4" y="4" width="120" height="120" rx="30" fill="url(#bi-bg)"/>
                         <g class="badge"><rect x="60" y="88" width="60" height="30" rx="15" fill="#FF8A4C"/><text x="90" y="108.5" text-anchor="middle" fill="#2A1405" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" letter-spacing="1">MOD</text></g>
                       </svg>
                     </span>
@@ -356,7 +358,7 @@
           <p><b>Drag ArcMod to Applications.</b> It installs next to Arc with its own data, so your Arc stays as it is.</p>
           <div class="card-art art-dmg" aria-hidden="true">
             <span class="dmg-item">
-              <svg viewBox="0 0 128 128" fill="none"><rect x="4" y="4" width="120" height="120" rx="30" fill="url(#bi-bg)"/></svg>
+              <img class="logo-img dmg-logo" src="/arc-icon.png" alt="" width="60" height="60" decoding="async">
               <small>ArcMod</small>
             </span>
             <svg class="dmg-arrow" viewBox="0 0 80 16"><path d="M4 8h68m-7-6 7 6-7 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
