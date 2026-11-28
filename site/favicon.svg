@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3c5cff"/>
+      <stop offset="55%" stop-color="#2640e8"/>
+      <stop offset="100%" stop-color="#172482"/>
+    </linearGradient>
+    <linearGradient id="arch" x1="64" y1="26" x2="64" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#dbe4ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)"/>
+  <rect x="6.75" y="6.75" width="114.5" height="114.5" rx="27.25" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+  <path d="M34 94V62C34 45.4315 47.4315 32 64 32C80.5685 32 94 45.4315 94 62V94" stroke="url(#arch)" stroke-width="14" stroke-linecap="round"/>
+  <path d="M50 94V64C50 56.268 56.268 50 64 50C71.732 50 78 56.268 78 64V94" stroke="#ffffff" stroke-opacity="0.34" stroke-width="7" stroke-linecap="round"/>
+  <rect x="64" y="84" width="52" height="26" rx="13" fill="#0f1222"/>
+  <rect x="64.75" y="84.75" width="50.5" height="24.5" rx="12.25" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1.5"/>
+  <text x="90" y="101.5" text-anchor="middle" fill="#ffffff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" letter-spacing="1.2">MOD</text>
+</svg>

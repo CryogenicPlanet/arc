@@ -19,6 +19,18 @@ Not affiliated with The Browser Company.
 
 ## Quick start
 
+### Download the DMG
+
+Grab the latest Apple Silicon build from **[arc.cryo.wtf](https://arc.cryo.wtf)** (or [GitHub Releases](https://github.com/CryogenicPlanet/arc/releases)), drag **ArcMod** into **Applications**, and clear macOS quarantine once (builds are ad-hoc signed, not notarized):
+
+```sh
+xattr -dr com.apple.quarantine /Applications/ArcMod.app
+```
+
+Then open ArcMod like any other app.
+
+### Build from source
+
 You need an Apple Silicon Mac with Xcode Command Line Tools (`xcode-select --install`),
 [Bun](https://bun.sh) and [Git LFS](https://git-lfs.com).
 
@@ -245,7 +257,8 @@ Binary tests run against `bin/Arc.arm64`, the original Arc 1.168.0 executable, s
 LFS because Arc's auto-update replaces the installed copy. They skip when the file is missing.
 
 - `mods/`: the injected module and the service and shortcut policies
-- `tools/`: build, patch, launch, update, import, agent and test scripts
+- `tools/`: build, patch, DMG packaging (`build-dmg.ts`), launch, update, import, agent and test scripts
+- `site/`: the `arc.cryo.wtf` landing page (deployed to Vercel)
 - `resources/`: Arc metadata, policy definitions and the pinned engine release
 - `bin/`: Arc 1.168.0's executable (for tests) and app bundle (for builds), in Git LFS
 - `engine/`: the [Arc Engine](https://github.com/CryogenicPlanet/arc-engine) submodule

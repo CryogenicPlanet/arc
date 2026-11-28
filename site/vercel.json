@@ -1,0 +1,35 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "cleanUrls": true,
+  "redirects": [
+    {
+      "source": "/download",
+      "destination": "https://github.com/CryogenicPlanet/arc/releases/latest/download/ArcMod-arm64.dmg",
+      "permanent": false
+    },
+    {
+      "source": "/dmg",
+      "destination": "https://github.com/CryogenicPlanet/arc/releases/latest/download/ArcMod-arm64.dmg",
+      "permanent": false
+    },
+    {
+      "source": "/sha256",
+      "destination": "https://github.com/CryogenicPlanet/arc/releases/latest/download/ArcMod-arm64.dmg.sha256",
+      "permanent": false
+    },
+    {
+      "source": "/releases",
+      "destination": "https://github.com/CryogenicPlanet/arc/releases",
+      "permanent": false
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
+      ]
+    }
+  ]
+}

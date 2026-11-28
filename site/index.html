@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ArcMod — Arc, without the account</title>
+  <meta name="description" content="Download ArcMod for Apple Silicon macOS. A local, account-free build of Arc 1.168.0 with vendor services blocked, one Little Arc, and isolated data.">
+  <meta name="theme-color" content="#f9f7f2">
+  <link rel="canonical" href="https://arc.cryo.wtf">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="ArcMod">
+  <meta property="og:url" content="https://arc.cryo.wtf">
+  <meta property="og:title" content="ArcMod — Arc, without the account">
+  <meta property="og:description" content="A local, account-free build of Arc for Apple Silicon macOS. Download the DMG directly or build from source.">
+  <meta property="og:image" content="https://arc.cryo.wtf/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="ArcMod: Arc, without the account. Download for Apple Silicon macOS.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="ArcMod — Arc, without the account">
+  <meta name="twitter:description" content="A local, account-free build of Arc for Apple Silicon macOS. Download the DMG directly or build from source.">
+  <meta name="twitter:image" content="https://arc.cryo.wtf/og.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400..500;1,6..72,400..500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="page">
+    <header class="masthead">
+      <a class="brand" href="#top" aria-label="ArcMod home">
+        <span class="brand-icon" id="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 128 128" fill="none">
+            <defs>
+              <linearGradient id="nav-bg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#3c5cff"/>
+                <stop offset="100%" stop-color="#172482"/>
+              </linearGradient>
+            </defs>
+            <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#nav-bg)"/>
+            <path d="M34 94V62C34 45.4315 47.4315 32 64 32C80.5685 32 94 45.4315 94 62V94" stroke="#ffffff" stroke-width="14" stroke-linecap="round"/>
+            <g class="brand-mod-badge">
+              <rect x="64" y="84" width="52" height="26" rx="13" fill="#0f1222"/>
+              <text x="90" y="101.5" text-anchor="middle" fill="#ffffff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" letter-spacing="1.2">MOD</text>
+            </g>
+          </svg>
+        </span>
+        <span class="brand-name">ArcMod</span>
+      </a>
+      <nav aria-label="Primary">
+        <a href="#install">First launch</a>
+        <a href="#inside">What changed</a>
+        <a href="#source">Build from source</a>
+        <a href="https://github.com/CryogenicPlanet/arc" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </header>
+
+    <main id="top">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="eyebrow">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="release-version">v0.1.0</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <span>Apple Silicon</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <span>Arc 1.168.0</span>
+          </p>
+          <h1 id="hero-title">Arc, <em>without</em><br>the account.</h1>
+          <p class="lede">
+            A local, account-free build of the Arc browser for macOS. No sign-in wall, The Browser Company's services blocked locally, and a separate app that leaves your installed Arc untouched.
+          </p>
+
+          <div class="cta-row">
+            <a class="btn-primary" id="download-btn" href="/download">
+              <svg class="btn-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M10 3v10m0 0l-3.75-3.75M10 13l3.75-3.75M4 15.75h12" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Download ArcMod</span>
+              <span class="btn-meta" id="download-meta">DMG · 335 MB</span>
+            </a>
+            <a class="btn-secondary" id="release-link" href="https://github.com/CryogenicPlanet/arc/releases/tag/v0.1.0" target="_blank" rel="noopener">
+              Release notes
+            </a>
+          </div>
+
+          <p class="hero-footnote">
+            macOS 13+ on Apple Silicon (M1–M4). Ad-hoc signed — <a href="#install">one Terminal command</a> clears Gatekeeper after drag-and-drop.
+          </p>
+        </div>
+
+        <div class="hero-stage" aria-label="Interactive preview of ArcMod">
+          <div class="browser-shell">
+            <aside class="arc-sidebar">
+              <div class="arc-window-controls" aria-hidden="true">
+                <span class="light light-red"></span>
+                <span class="light light-amber"></span>
+                <span class="light light-green"></span>
+              </div>
+              <div class="arc-url-bar">
+                <span class="arc-lock" aria-hidden="true"></span>
+                <span>arc.cryo.wtf</span>
+              </div>
+              <div class="arc-pins">
+                <div class="arc-pin arc-pin-active">
+                  <span class="pin-dot pin-cobalt"></span>
+                  <span>ArcMod</span>
+                </div>
+                <div class="arc-pin">
+                  <span class="pin-dot pin-ink"></span>
+                  <span>GitHub</span>
+                </div>
+                <div class="arc-pin">
+                  <span class="pin-dot pin-sage"></span>
+                  <span>localhost</span>
+                </div>
+              </div>
+              <div class="arc-divider">
+                <span>Local Space</span>
+              </div>
+              <div class="arc-tabs">
+                <div class="arc-tab arc-tab-active">Download ArcMod</div>
+                <div class="arc-tab">Status &amp; known issues</div>
+                <div class="arc-tab">Arc Engine (Chromium)</div>
+              </div>
+              <div class="arc-sidebar-foot">
+                <span class="arc-mod-marker" id="preview-sidebar-marker">ARC MOD</span>
+                <span class="arc-spaces" aria-hidden="true">
+                  <span class="space-dot space-active"></span>
+                  <span class="space-dot"></span>
+                  <span class="space-dot"></span>
+                </span>
+              </div>
+            </aside>
+
+            <div class="arc-canvas">
+              <div class="canvas-head">
+                <div>
+                  <p class="canvas-kicker">Settings → ArcMod</p>
+                  <p class="canvas-title">Local browser controls</p>
+                </div>
+                <span class="status-pill" id="preview-little-arc-pill">1 Little Arc</span>
+              </div>
+
+              <div class="toggle-list">
+                <label class="toggle-row">
+                  <span>
+                    <strong>Show ARC MOD in the sidebar</strong>
+                    <small>Subtle marker at the bottom of the sidebar</small>
+                  </span>
+                  <input type="checkbox" id="toggle-sidebar-marker" checked>
+                  <span class="switch" aria-hidden="true"></span>
+                </label>
+                <label class="toggle-row">
+                  <span>
+                    <strong>Show the MOD badge on the app icon</strong>
+                    <small>Tells ArcMod apart from Arc in the Dock</small>
+                  </span>
+                  <input type="checkbox" id="toggle-icon-badge" checked>
+                  <span class="switch" aria-hidden="true"></span>
+                </label>
+                <label class="toggle-row">
+                  <span>
+                    <strong>One Little Arc</strong>
+                    <small>External links reuse the open Little Arc window</small>
+                  </span>
+                  <input type="checkbox" id="toggle-little-arc" checked>
+                  <span class="switch" aria-hidden="true"></span>
+                </label>
+              </div>
+
+              <div class="canvas-status">
+                <span>Account: <strong>None required</strong></span>
+                <span>TBC services: <strong>Blocked locally</strong></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="install" class="install-section" aria-labelledby="install-title">
+        <div class="section-head">
+          <p class="section-kicker">First launch</p>
+          <h2 id="install-title">Three steps to install the DMG</h2>
+          <p class="section-sub">
+            ArcMod is ad-hoc signed rather than notarized with an Apple Developer ID, so macOS Gatekeeper flags downloaded copies until quarantine is cleared once.
+          </p>
+        </div>
+
+        <ol class="steps">
+          <li class="step">
+            <span class="step-num">01</span>
+            <h3>Drag to Applications</h3>
+            <p>Open <code>ArcMod-arm64.dmg</code> and drag <strong>ArcMod</strong> into <code>Applications</code>. Your existing <code>Arc.app</code> and profile stay untouched.</p>
+          </li>
+
+          <li class="step step-command">
+            <span class="step-num">02</span>
+            <h3>Clear quarantine once</h3>
+            <p>Run this in Terminal so macOS lets the ad-hoc signed app open without saying it is damaged:</p>
+            <div class="code-box">
+              <pre><code id="xattr-cmd">xattr -dr com.apple.quarantine /Applications/ArcMod.app</code></pre>
+              <button class="copy-btn" type="button" data-copy-target="xattr-cmd">Copy</button>
+            </div>
+          </li>
+
+          <li class="step">
+            <span class="step-num">03</span>
+            <h3>Open &amp; allow Keychain</h3>
+            <p>Open ArcMod like any app. On first launch, macOS asks to access <strong>“Arc Safe Storage”</strong> in Keychain — enter your login password and choose <strong>Always Allow</strong>.</p>
+          </li>
+        </ol>
+      </section>
+
+      <section id="inside" class="features-section" aria-labelledby="inside-title">
+        <div class="section-head">
+          <p class="section-kicker">What changed</p>
+          <h2 id="inside-title">Everything Arc feels like, locally owned</h2>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature">
+            <span class="feature-index">01</span>
+            <h3>No sign-in wall</h3>
+            <p>Onboarding never opens. Windows, spaces, tabs, splits, command bar, shortcuts, and Settings work without creating a fake account or token.</p>
+          </article>
+
+          <article class="feature">
+            <span class="feature-index">02</span>
+            <h3>Vendor services blocked</h3>
+            <p>Native requests to The Browser Company's backend, sync, LaunchDarkly, Sentry, Segment, and Datadog fail locally before leaving your Mac.</p>
+          </article>
+
+          <article class="feature">
+            <span class="feature-index">03</span>
+            <h3>Separate app &amp; data</h3>
+            <p>Installs beside Arc with its own bundle ID and data folder at <code>~/Library/Application Support/ArcMod</code>. Rename it back to “Arc” in Settings if you like.</p>
+          </article>
+
+          <article class="feature">
+            <span class="feature-index">04</span>
+            <h3>One Little Arc &amp; lighter</h3>
+            <p>Links reuse your open Little Arc instead of piling up windows. State files save as compact JSON, LaunchDarkly starts offline, and all 7 Arc icons are unlocked.</p>
+          </article>
+
+          <article class="feature">
+            <span class="feature-index">05</span>
+            <h3>Agent browser tools</h3>
+            <p>A built-in local stdio MCP server (<code>tools/agent-mcp.ts</code>) gives coding agents like Codex and Claude Code their own isolated background browsers.</p>
+          </article>
+
+          <article class="feature">
+            <span class="feature-index">06</span>
+            <h3>Arc Engine (in progress)</h3>
+            <p>Sister repo <a href="https://github.com/CryogenicPlanet/arc-engine" target="_blank" rel="noopener">Arc Engine</a> rebuilds <code>ArcCore.framework</code> from Chromium source so security updates continue after Arc shuts down on Dec 22, 2026.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="caveats-section" aria-labelledby="caveats-title">
+        <div class="caveats-card">
+          <div>
+            <p class="section-kicker">Honest trade-offs</p>
+            <h2 id="caveats-title">What you give up</h2>
+            <p class="caveats-note">
+              ArcMod is an experimental mod used day to day. Known issues are tracked openly in the <a href="https://github.com/CryogenicPlanet/arc/issues/1" target="_blank" rel="noopener">status issue</a>.
+            </p>
+          </div>
+          <ul class="caveat-list">
+            <li><strong>Arc account features:</strong> cross-device sync, Arc Max AI features, and calendar/email previews.</li>
+            <li><strong>iCloud &amp; Touch ID passkeys:</strong> Apple ties iCloud Keychain passkeys, push notifications, and iCloud sync to Arc's original signature. Phone QR passkeys, hardware keys (YubiKey), and password-manager extensions don't need that entitlement.</li>
+            <li><strong>Apple Silicon only:</strong> arm64 Macs running macOS 13+, built on Arc 1.168.0 (88413).</li>
+            <li><strong>Security updates:</strong> this DMG ships with Arc 1.168.0's engine; opt-in Chromium updates via Arc Engine are in active development.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="source" class="verify-section" aria-labelledby="source-title">
+        <div class="verify-grid">
+          <div class="verify-card">
+            <p class="section-kicker">Verify download</p>
+            <h2 id="source-title">SHA-256 checksum</h2>
+            <p class="verify-copy">
+              Every release DMG is published on GitHub Releases alongside its <code>.sha256</code> file.
+            </p>
+            <div class="hash-row">
+              <span class="hash-label">ArcMod-arm64.dmg (<span id="hash-version">v0.1.0</span>)</span>
+              <div class="code-box code-box-light">
+                <pre><code id="dmg-sha256">cfb6e9c7c835b92160c023c1a9e8863d5860ea4d7fc11fe5927f578fd1282028</code></pre>
+                <button class="copy-btn copy-btn-light" type="button" data-copy-target="dmg-sha256">Copy</button>
+              </div>
+            </div>
+            <p class="verify-links">
+              <a href="/sha256">Download .sha256</a>
+              <span aria-hidden="true">·</span>
+              <a href="/releases" target="_blank" rel="noopener">All GitHub releases</a>
+            </p>
+          </div>
+
+          <div class="verify-card">
+            <p class="section-kicker">Build locally</p>
+            <h2>Prefer to build from source?</h2>
+            <p class="verify-copy">
+              Building on your own Mac signs locally with zero Gatekeeper quarantine and lets you import logins from Arc or try Arc Engine.
+            </p>
+            <div class="code-box">
+              <pre><code id="build-cmd">git lfs install
+git clone https://github.com/CryogenicPlanet/arc.git
+cd arc &amp;&amp; bun install
+bun tools/build-mod.ts
+open -a ArcMod</code></pre>
+              <button class="copy-btn" type="button" data-copy-target="build-cmd">Copy</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-left">
+        <strong>ArcMod</strong>
+        <span>Not affiliated with The Browser Company.</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/CryogenicPlanet/arc" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/CryogenicPlanet/arc/issues/1" target="_blank" rel="noopener">Status issue</a>
+        <a href="https://github.com/CryogenicPlanet/arc-engine" target="_blank" rel="noopener">Arc Engine</a>
+        <a href="/download">Direct DMG</a>
+      </div>
+    </footer>
+  </div>
+  <script src="/app.js" defer></script>
+</body>
+</html>
