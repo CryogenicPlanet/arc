@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ArcMod — Keep using Arc</title>
-  <meta name="description" content="ArcMod is an open-source build of Arc for Mac that keeps working after The Browser Company shuts Arc down on December 22, 2026. No account, no sign-in, and Chromium security updates through Arc Engine.">
-  <meta name="theme-color" content="#faf7f0">
+  <meta name="description" content="The Browser Company is closing Arc on December 22, 2026. ArcMod is an unofficial, reverse-engineered build of Arc 1.168.0 that keeps running without an account, with Chromium security updates through Arc Engine. Free and open source.">
+  <meta name="theme-color" content="#2338f6">
   <meta name="color-scheme" content="light">
   <link rel="canonical" href="https://arc.cryo.wtf">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -14,73 +14,48 @@
   <meta property="og:site_name" content="ArcMod">
   <meta property="og:url" content="https://arc.cryo.wtf">
   <meta property="og:title" content="ArcMod — Keep using Arc">
-  <meta property="og:description" content="An open-source build of Arc that keeps working after December 22, 2026. No account, no sign-in, Chromium security updates through Arc Engine.">
+  <meta property="og:description" content="An unofficial, reverse-engineered build of The Browser Company's Arc that keeps running after December 22, 2026. Free and open source.">
   <meta property="og:image" content="https://arc.cryo.wtf/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="ArcMod: Keep using Arc. Open source, for Apple Silicon Macs.">
+  <meta property="og:image:alt" content="ArcMod: Keep using Arc after December 22, 2026.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="ArcMod — Keep using Arc">
-  <meta name="twitter:description" content="An open-source build of Arc that keeps working after December 22, 2026. No account, no sign-in, Chromium security updates through Arc Engine.">
+  <meta name="twitter:description" content="An unofficial, reverse-engineered build of The Browser Company's Arc that keeps running after December 22, 2026. Free and open source.">
   <meta name="twitter:image" content="https://arc.cryo.wtf/og.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,300..800&family=Instrument+Serif:ital@1&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Instrument+Serif&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <defs>
+      <linearGradient id="bi-bg" x1="10" y1="6" x2="118" y2="122" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#4560FF"/>
+        <stop offset=".55" stop-color="#2338F6"/>
+        <stop offset="1" stop-color="#1622A8"/>
+      </linearGradient>
+    </defs>
+  </svg>
   <a class="skip" href="#main">Skip to content</a>
 
-  <header class="masthead">
-    <a class="brand" href="#top" aria-label="ArcMod, back to top">
-      <span class="brand-icon" id="brand-icon" aria-hidden="true">
-        <svg viewBox="0 0 128 128" fill="none">
-          <defs>
-            <linearGradient id="bi-bg" x1="10" y1="6" x2="118" y2="122" gradientUnits="userSpaceOnUse">
-              <stop offset="0" stop-color="#4560FF"/>
-              <stop offset=".55" stop-color="#2338F6"/>
-              <stop offset="1" stop-color="#1622A8"/>
-            </linearGradient>
-          </defs>
-          <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#bi-bg)"/>
-          <path d="M36 98V66a28 28 0 0 1 56 0v32" stroke="#FAF7F0" stroke-width="17" stroke-linecap="round"/>
-          <g class="badge">
-            <rect x="60" y="88" width="60" height="30" rx="15" fill="#FF8A4C"/>
-            <text x="90" y="108.5" text-anchor="middle" fill="#2A1405" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" letter-spacing="1">MOD</text>
-          </g>
-        </svg>
-      </span>
-      <span class="brand-name">ArcMod</span>
-    </a>
-    <nav class="nav" aria-label="Primary">
-      <a href="#features">Features</a>
-      <a href="#security">Security</a>
+  <header class="nav-wrap">
+    <nav class="pill-nav" aria-label="Primary">
+      <a class="wordmark" href="#top">ArcMod</a>
+      <a href="#thanks">Arc</a>
+      <a href="#how">How it works</a>
       <a href="#install">Install</a>
       <a href="https://github.com/CryogenicPlanet/arc" target="_blank" rel="noopener">GitHub</a>
     </nav>
-    <a class="nav-cta" href="/download">Download</a>
   </header>
 
   <main id="main">
+    <!-- ───────── Hero ───────── -->
     <section class="hero" id="top" aria-labelledby="hero-title">
-      <p class="kicker"><span class="kicker-dot" aria-hidden="true"></span>Open source · Free · Apple Silicon</p>
-
-      <h1 class="hero-title" id="hero-title">Keep using <span class="hero-arc">Arc.</span></h1>
-
-      <p class="lede">
-        ArcMod is an open-source build of Arc that keeps working after The Browser Company
-        shuts Arc down on December&nbsp;22, 2026. No account, no sign-in, and Chromium
-        security updates through Arc Engine.
-      </p>
-
-      <div class="cta">
-        <a class="btn-dl" href="/download">
-          <svg class="btn-dl-glyph" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3.5v9.25m0 0-3.6-3.6M10 12.75l3.6-3.6M4.25 16h11.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          Download for Mac
-        </a>
-        <a class="btn-ghost" href="https://github.com/CryogenicPlanet/arc" target="_blank" rel="noopener">View on GitHub</a>
-      </div>
-      <p class="cta-note"><span data-release="tag">v0.1.0</span> · <span data-release="size">335 MB</span> · macOS 13+ · Not affiliated with The Browser Company</p>
+      <div class="hero-field" aria-hidden="true"></div>
+      <p class="hero-tag">The Browser Company is closing Arc on December&nbsp;22, 2026.</p>
+      <h1 class="hero-title" id="hero-title"><span class="sr">ArcMod: </span>Keep using Arc.</h1>
 
       <div class="stage-wrap">
         <div class="stage" id="stage">
@@ -111,21 +86,21 @@
               <p class="sb-space"><span class="sb-space-glyph" id="sb-space-glyph" aria-hidden="true">◆</span><span id="sb-space-name">Cobalt</span></p>
 
               <ul class="pins" aria-label="Pinned tabs">
-                <li><span class="tab-ico ico-arch" aria-hidden="true"></span>arc.cryo.wtf</li>
-                <li><span class="tab-ico ico-repo" aria-hidden="true"></span>CryogenicPlanet/arc</li>
+                <li><svg class="tab-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 13V8a3.5 3.5 0 0 1 7 0v5"/></svg>arc.cryo.wtf</li>
+                <li><svg class="tab-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.75h7.25a.75.75 0 0 1 .75.75v9.75H5a1 1 0 0 1-1-1z"/><path d="M4 12.25a1 1 0 0 1 1-1h7"/></svg>CryogenicPlanet/arc</li>
               </ul>
 
               <div class="sb-rule" aria-hidden="true"><span>Today</span><i></i></div>
 
               <div class="sb-tabs" role="tablist" aria-label="Today tabs">
                 <button class="sb-tab" role="tab" id="tab-settings" aria-controls="view-settings" aria-selected="true" data-view="settings" data-url="arcmod://settings">
-                  <span class="tab-ico ico-gear" aria-hidden="true"></span>Settings → ArcMod
+                  <svg class="tab-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2"/><path d="M8 1.75v1.5M8 12.75v1.5M14.25 8h-1.5M3.25 8h-1.5M12.4 3.6l-1.06 1.06M4.66 11.34 3.6 12.4M12.4 12.4l-1.06-1.06M4.66 4.66 3.6 3.6"/></svg>Settings → ArcMod
                 </button>
                 <button class="sb-tab" role="tab" id="tab-agent" aria-controls="view-agent" aria-selected="false" tabindex="-1" data-view="agent" data-url="localhost:5173">
-                  <span class="tab-ico ico-agent" aria-hidden="true"></span>Agent session
+                  <svg class="tab-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="m5 7 1.75 1.5L5 10M8.5 10H11"/></svg>Agent session
                 </button>
                 <button class="sb-tab" role="tab" id="tab-engine" aria-controls="view-engine" aria-selected="false" tabindex="-1" data-view="engine" data-url="github.com/CryogenicPlanet/arc-engine">
-                  <span class="tab-ico ico-engine" aria-hidden="true"></span>Arc Engine
+                  <svg class="tab-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.75 13.5 5v6L8 14.25 2.5 11V5z"/><path d="M8 8v6.25M8 8l5.5-3M8 8 2.5 5"/></svg>Arc Engine
                 </button>
               </div>
 
@@ -156,7 +131,6 @@
                     <span class="set-app-icon" id="set-app-icon" aria-hidden="true">
                       <svg viewBox="0 0 128 128" fill="none">
                         <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#bi-bg)"/>
-                        <path d="M36 98V66a28 28 0 0 1 56 0v32" stroke="#FAF7F0" stroke-width="17" stroke-linecap="round"/>
                         <g class="badge"><rect x="60" y="88" width="60" height="30" rx="15" fill="#FF8A4C"/><text x="90" y="108.5" text-anchor="middle" fill="#2A1405" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" letter-spacing="1">MOD</text></g>
                       </svg>
                     </span>
@@ -242,208 +216,230 @@
           </div>
         </div>
 
-        <div class="picker" role="radiogroup" aria-label="Choose a Space theme">
-          <span class="picker-label">Spaces</span>
-          <button type="button" role="radio" aria-checked="true" data-space="cobalt"><i></i>Cobalt</button>
-          <button type="button" role="radio" aria-checked="false" data-space="apricot" tabindex="-1"><i></i>Apricot</button>
-          <button type="button" role="radio" aria-checked="false" data-space="sage" tabindex="-1"><i></i>Sage</button>
-          <button type="button" role="radio" aria-checked="false" data-space="dusk" tabindex="-1"><i></i>Dusk</button>
-          <button type="button" role="radio" aria-checked="false" data-space="lilac" tabindex="-1"><i></i>Lilac</button>
+      </div>
+
+      <div class="hero-foot">
+        <a class="btn-pill" href="/download">
+          Download ArcMod for free
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.5v10m0 0L4 8.5m4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </a>
+        <p class="hero-note">For Apple Silicon Macs · <span data-release="tag">v0.1.0</span> · <span data-release="size">335 MB</span> · Open source</p>
+        <div class="picker" role="radiogroup" aria-label="Try a Space theme">
+          <span class="picker-label">Try a Space</span>
+          <button type="button" role="radio" aria-checked="true" data-space="cobalt" aria-label="Cobalt"></button>
+          <button type="button" role="radio" aria-checked="false" data-space="apricot" aria-label="Apricot" tabindex="-1"></button>
+          <button type="button" role="radio" aria-checked="false" data-space="sage" aria-label="Sage" tabindex="-1"></button>
+          <button type="button" role="radio" aria-checked="false" data-space="dusk" aria-label="Dusk" tabindex="-1"></button>
+          <button type="button" role="radio" aria-checked="false" data-space="lilac" aria-label="Lilac" tabindex="-1"></button>
         </div>
       </div>
     </section>
 
-    <!-- Arc's features, by Arc's names -->
-    <section class="section" id="features" aria-labelledby="features-title">
-      <div class="section-head">
-        <h2 id="features-title">Everything you use in Arc.</h2>
-        <p>ArcMod is Arc 1.168.0's own app, so your sidebar works the way it always has.</p>
+    <!-- ───────── Credit ───────── -->
+    <section class="thanks" id="thanks" aria-labelledby="thanks-title">
+      <div class="thanks-box">
+        <h2 id="thanks-title">Arc is The Browser Company's work.</h2>
+        <p>
+          The sidebar, Spaces, Little Arc, the Command Bar, and the care in every detail were
+          designed and built by the Arc team at The Browser Company. Arc changed what a browser
+          could feel like, and a lot of us still use it every day.
+        </p>
+        <p>
+          The Browser Company is closing Arc on December&nbsp;22, 2026. ArcMod is an unofficial,
+          reverse-engineered build that keeps their browser running after that, for the people
+          who aren't ready to leave it. It isn't affiliated with or endorsed by The Browser Company.
+        </p>
+        <p class="thanks-sign">Thank you, Arc team.</p>
+        <div class="thanks-links">
+          <a class="chip" href="https://arc.net" target="_blank" rel="noopener">arc.net <span aria-hidden="true">↗</span></a>
+          <a class="chip" href="https://www.diabrowser.com" target="_blank" rel="noopener">Dia, their new browser <span aria-hidden="true">↗</span></a>
+        </div>
       </div>
+    </section>
 
-      <ul class="features">
-        <li><span class="f-ico f-spaces" aria-hidden="true"></span><h3>Spaces</h3><p>A sidebar for each part of your life, each with its own theme.</p></li>
-        <li><span class="f-ico f-profiles" aria-hidden="true"></span><h3>Profiles</h3><p>Separate logins and history, attached to the Spaces you choose.</p></li>
-        <li><span class="f-ico f-pins" aria-hidden="true"></span><h3>Pinned Tabs &amp; Favorites</h3><p>The tabs you keep, always at the top of the sidebar.</p></li>
-        <li><span class="f-ico f-split" aria-hidden="true"></span><h3>Split View</h3><p>Tabs side by side in one window.</p></li>
-        <li><span class="f-ico f-little" aria-hidden="true"></span><h3>Little Arc</h3><p>A small window for links from other apps. ArcMod reuses one instead of opening another.</p></li>
-        <li><span class="f-ico f-cmd" aria-hidden="true"></span><h3>Command Bar</h3><p><kbd>⌘</kbd><kbd>T</kbd> to search tabs, history and commands.</p></li>
-        <li><span class="f-ico f-ext" aria-hidden="true"></span><h3>Extensions</h3><p>Chrome extensions, as in Arc.</p></li>
-        <li><span class="f-ico f-icons" aria-hidden="true"></span><h3>App Icons</h3><p>All seven in Settings → Icon, not just the Original.</p></li>
+    <!-- ───────── Arc's features ───────── -->
+    <section class="section split" id="features" aria-labelledby="features-title">
+      <div class="split-head">
+        <p class="label">Still here</p>
+        <h2 id="features-title">Everything the Arc team built.</h2>
+        <p>ArcMod runs Arc 1.168.0's own app, so it works the way it always has.</p>
+      </div>
+      <ul class="feature-list">
+        <li><b>Spaces</b><span>A sidebar for each part of your life, each with its own theme.</span></li>
+        <li><b>Profiles</b><span>Separate logins and history, attached to the Spaces you choose.</span></li>
+        <li><b>Pinned Tabs &amp; Favorites</b><span>The tabs you keep, at the top of the sidebar.</span></li>
+        <li><b>Split View</b><span>Tabs side by side in one window.</span></li>
+        <li><b>Little Arc</b><span>A small window for links from other apps.</span></li>
+        <li><b>Command Bar</b><span><kbd>⌘T</kbd> to search tabs, history and commands.</span></li>
+        <li><b>Extensions</b><span>Chrome extensions, as in Arc.</span></li>
+        <li><b>App Icons</b><span>All seven in Settings → Icon.</span></li>
       </ul>
     </section>
 
-    <!-- What ArcMod changes -->
-    <section class="section section-split" aria-labelledby="changes-title">
-      <div class="section-head">
-        <h2 id="changes-title">Without the account.</h2>
-        <p>What ArcMod changes, all of it local to your Mac. The switches live in <b>Settings → ArcMod</b>.</p>
+    <!-- ───────── What ArcMod changes ───────── -->
+    <section class="section" aria-labelledby="changes-title">
+      <div class="center-head">
+        <h2 id="changes-title">What ArcMod changes.</h2>
+        <p>Everything happens on your Mac. The switches live in Settings → ArcMod.</p>
       </div>
 
-      <dl class="changes">
-        <div><dt>No sign-in</dt><dd>Arc opens straight to your browser. No account is needed, and no fake account or token is created.</dd></div>
-        <div><dt>Chromium security updates <span class="tag">Beta</span></dt><dd>Arc Engine rebuilds Arc's engine on current Chromium, so security fixes keep coming after December&nbsp;22.</dd></div>
-        <div><dt>The Browser Company's services blocked</dt><dd>Requests to its backend, sync, LaunchDarkly, Sentry, Segment and Datadog fail locally.</dd></div>
-        <div><dt>Lighter</dt><dd>Compact state files, LaunchDarkly starts offline, and some background telemetry is off.</dd></div>
-        <div><dt>Agent browser tools</dt><dd>A local MCP server gives Codex and Claude Code their own background browser that never takes focus.</dd></div>
-        <div><dt>Separate from Arc</dt><dd>Its own app and data in <code>~/Library/Application&nbsp;Support/ArcMod</code>. Your Arc is never touched.</dd></div>
-      </dl>
-    </section>
+      <div class="bento">
+        <article class="card card-wide">
+          <span class="card-label">No account</span>
+          <p>Arc opens straight to your browser. No sign-in, and no fake account or token is ever created.</p>
+          <div class="card-art art-toggles" aria-hidden="true">
+            <span><b>Account</b><i>None needed</i></span>
+            <span><b>One Little Arc</b><em class="tog on"></em></span>
+            <span><b>Show ARC MOD in the sidebar</b><em class="tog on"></em></span>
+            <span><b>Agent browser tools</b><em class="tog on"></em></span>
+          </div>
+        </article>
 
-    <!-- Security / Arc Engine -->
-    <section class="security" id="security" aria-labelledby="security-title">
-      <div class="security-inner">
-        <div class="security-copy">
-          <p class="eyebrow">Arc Engine</p>
-          <h2 id="security-title">Security updates, after Arc.</h2>
-          <p>
-            Arc's engine stops getting Chromium fixes when Arc shuts down. Arc Engine is an
-            open-source rebuild of Arc's <code>ArcCore.framework</code> on Google's Chromium source.
-            Each Chromium security release becomes an Arc Engine build, an ArcMod release pins it,
-            and updating ArcMod picks it up.
-          </p>
-          <p class="security-note">In beta: opt in from a source build while it's tested against Arc's own engine.</p>
-          <div class="security-links">
-            <a href="https://github.com/CryogenicPlanet/arc-engine" target="_blank" rel="noopener">Arc Engine on GitHub <span aria-hidden="true">↗</span></a>
+        <article class="card">
+          <span class="card-label">Services blocked</span>
+          <p>Requests from Arc to The Browser Company's backend and its analytics fail locally.</p>
+          <div class="card-art art-hosts" aria-hidden="true">
+            <span>Backend</span><span>Sync</span><span>LaunchDarkly</span><span>Sentry</span><span>Segment</span><span>Datadog</span>
           </div>
-        </div>
+        </article>
 
-        <div class="stack" aria-label="How ArcMod is built">
-          <div class="stack-layer stack-app">
-            <span class="stack-name">Arc's app</span>
-            <span class="stack-what">Sidebar, Spaces, Command Bar, Little Arc</span>
+        <article class="card" id="security">
+          <span class="card-label">Security updates <i class="beta">Beta</i></span>
+          <p>Arc Engine rebuilds Arc's engine on Google's Chromium source, so security fixes keep coming after December&nbsp;22.</p>
+          <div class="card-art art-stack" aria-hidden="true">
+            <span>Arc's app</span>
+            <span class="hl">Arc Engine</span>
+            <span>Chromium</span>
           </div>
-          <div class="stack-join" aria-hidden="true"></div>
-          <div class="stack-layer stack-engine">
-            <span class="stack-name">Arc Engine</span>
-            <span class="stack-what">ArcCore.framework on current Chromium</span>
+          <a class="card-link" href="https://github.com/CryogenicPlanet/arc-engine" target="_blank" rel="noopener">Arc Engine on GitHub ↗</a>
+        </article>
+
+        <article class="card card-wide">
+          <span class="card-label">Agent browsers</span>
+          <p>A local MCP server gives Codex and Claude Code their own background browser. It never takes focus or touches your windows.</p>
+          <div class="card-art art-log" aria-hidden="true">
+            <span><b>open_session</b> fresh profile</span>
+            <span><b>open_tab</b> http://localhost:5173</span>
+            <span><b>read_page</b> “Sign up” · 3 fields</span>
+            <span><b>click</b> “Create account”</span>
           </div>
-          <div class="stack-join" aria-hidden="true"></div>
-          <div class="stack-layer stack-chromium">
-            <span class="stack-name">Chromium</span>
-            <span class="stack-what">Google's source, with security releases</span>
-          </div>
-        </div>
+        </article>
       </div>
     </section>
 
-    <!-- Install -->
+    <!-- ───────── How it was made ───────── -->
+    <section class="section split" id="how" aria-labelledby="how-title">
+      <div class="split-head">
+        <p class="label">How it works</p>
+        <h2 id="how-title">Made by reverse engineering Arc.</h2>
+        <p>Arc is closed source, so ArcMod starts from Arc's own app and changes as little of it as it can. Every patch is documented in the repo.</p>
+      </div>
+      <ol class="how">
+        <li><span class="how-n">01</span><b>Decompile</b><span>Arc 1.168.0 (88413), decompiled in Ghidra: 245,970 functions, searched for every account check and service call.</span></li>
+        <li><span class="how-n">02</span><b>Patch</b><span>Small, fingerprinted patches to Arc's Swift app. The patcher refuses to run unless the bytes match 1.168.0 exactly.</span></li>
+        <li><span class="how-n">03</span><b>Inject</b><span><code>ArcMod.dylib</code> blocks service requests, turns on local menu actions and adds the ArcMod menu.</span></li>
+        <li><span class="how-n">04</span><b>Separate</b><span>Its own bundle ID and data folder, signed ad hoc, so your Arc is never touched.</span></li>
+        <li><span class="how-n">05</span><b>Reimplement the engine</b><span>Arc Engine implements the 146 classes Arc's app calls in <code>ArcCore.framework</code> on Chromium, checked against Arc's engine call by call.</span></li>
+      </ol>
+    </section>
+
+    <!-- ───────── Install ───────── -->
     <section class="section" id="install" aria-labelledby="install-title">
-      <div class="section-head section-head-center">
+      <div class="center-head">
         <h2 id="install-title">Install in three steps.</h2>
         <p>ArcMod is ad-hoc signed rather than notarized by Apple, so the first launch needs one Terminal command.</p>
       </div>
 
       <ol class="steps">
-        <li class="step">
-          <div class="vignette v-dmg" aria-hidden="true">
-            <div class="mac-bar"><span class="tl tl-r"></span><span class="tl tl-y"></span><span class="tl tl-g"></span><span class="mac-title">ArcMod</span></div>
-            <div class="dmg-body">
-              <span class="dmg-item">
-                <svg viewBox="0 0 128 128" fill="none"><rect x="4" y="4" width="120" height="120" rx="30" fill="url(#bi-bg)"/><path d="M36 98V66a28 28 0 0 1 56 0v32" stroke="#FAF7F0" stroke-width="17" stroke-linecap="round"/><rect x="60" y="88" width="60" height="30" rx="15" fill="#FF8A4C"/><text x="90" y="108.5" text-anchor="middle" fill="#2A1405" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700" letter-spacing="1">MOD</text></svg>
-                <small>ArcMod</small>
-              </span>
-              <svg class="dmg-arrow" viewBox="0 0 80 16"><path d="M4 8h68m-7-6 7 6-7 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span class="dmg-item">
-                <svg viewBox="0 0 128 128"><path d="M10 34a10 10 0 0 1 10-10h28l10 10h50a10 10 0 0 1 10 10v54a10 10 0 0 1-10 10H20a10 10 0 0 1-10-10z" fill="#6DB4F5"/><path d="M10 46h108v52a10 10 0 0 1-10 10H20a10 10 0 0 1-10-10z" fill="#8DC8FA"/><path d="M50 88l14-30 14 30M55 78h18" fill="none" stroke="#3E87D6" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                <small>Applications</small>
-              </span>
-            </div>
+        <li class="card step">
+          <span class="card-label">Step 1</span>
+          <p><b>Drag ArcMod to Applications.</b> It installs next to Arc with its own data, so your Arc stays as it is.</p>
+          <div class="card-art art-dmg" aria-hidden="true">
+            <span class="dmg-item">
+              <svg viewBox="0 0 128 128" fill="none"><rect x="4" y="4" width="120" height="120" rx="30" fill="url(#bi-bg)"/></svg>
+              <small>ArcMod</small>
+            </span>
+            <svg class="dmg-arrow" viewBox="0 0 80 16"><path d="M4 8h68m-7-6 7 6-7 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="dmg-item">
+              <svg viewBox="0 0 128 128"><path d="M10 34a10 10 0 0 1 10-10h28l10 10h50a10 10 0 0 1 10 10v54a10 10 0 0 1-10 10H20a10 10 0 0 1-10-10z" fill="#6DB4F5"/><path d="M10 46h108v52a10 10 0 0 1-10 10H20a10 10 0 0 1-10-10z" fill="#8DC8FA"/><path d="M50 88l14-30 14 30M55 78h18" fill="none" stroke="#3E87D6" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <small>Applications</small>
+            </span>
           </div>
-          <span class="step-n">1</span>
-          <h3>Drag ArcMod to Applications</h3>
-          <p>Open <code>ArcMod-arm64.dmg</code> and drag ArcMod into Applications. It installs next to Arc and keeps its own data, so your Arc stays as it is.</p>
         </li>
 
-        <li class="step">
-          <div class="vignette v-term">
-            <div class="mac-bar" aria-hidden="true"><span class="tl tl-r"></span><span class="tl tl-y"></span><span class="tl tl-g"></span><span class="mac-title">Terminal</span></div>
-            <div class="term-body">
-              <pre><span class="term-prompt" aria-hidden="true">%</span> <code id="xattr-cmd">xattr -dr com.apple.quarantine /Applications/ArcMod.app</code></pre>
-              <button class="copy" type="button" data-copy-target="xattr-cmd" aria-label="Copy the quarantine command">Copy</button>
-            </div>
+        <li class="card step">
+          <span class="card-label">Step 2</span>
+          <p><b>Clear quarantine.</b> Run this once in Terminal. Without it, macOS says the app is damaged, because it isn't notarized.</p>
+          <div class="card-art art-term">
+            <code id="xattr-cmd">xattr -dr com.apple.quarantine /Applications/ArcMod.app</code>
+            <button class="copy" type="button" data-copy-target="xattr-cmd" aria-label="Copy the quarantine command">Copy</button>
           </div>
-          <span class="step-n">2</span>
-          <h3>Clear quarantine</h3>
-          <p>Run this once in Terminal. Without it, macOS says the app is damaged, because it isn't notarized.</p>
         </li>
 
-        <li class="step">
-          <div class="vignette v-keychain" aria-hidden="true">
-            <div class="kc-body">
-              <span class="kc-lock"><svg viewBox="0 0 48 48"><rect x="9" y="21" width="30" height="21" rx="5" fill="#E9B44C"/><path d="M15.5 21v-5.5a8.5 8.5 0 0 1 17 0V21" fill="none" stroke="#B9B4A8" stroke-width="4.5"/><circle cx="24" cy="31" r="3" fill="#8A6214"/></svg></span>
-              <p><b><span id="kc-app">ArcMod</span> wants to use your confidential information stored in “Arc Safe Storage” in your keychain.</b></p>
-              <div class="kc-field"><span>Password:</span><i>••••••••</i></div>
+        <li class="card step">
+          <span class="card-label">Step 3</span>
+          <p><b>Choose Always Allow.</b> macOS asks to use “Arc Safe Storage”, the Keychain item Arc uses for cookies and passwords.</p>
+          <div class="card-art art-keychain" aria-hidden="true">
+            <div class="kc">
+              <p><b><span id="kc-app">ArcMod</span> wants to use “Arc Safe Storage” in your keychain.</b></p>
               <div class="kc-buttons"><span class="kc-btn kc-always">Always Allow</span><span class="kc-btn">Deny</span><span class="kc-btn">Allow</span></div>
             </div>
           </div>
-          <span class="step-n">3</span>
-          <h3>Choose Always Allow</h3>
-          <p>On first launch, macOS asks to use “Arc Safe Storage”, the Keychain item Arc uses for cookies and passwords. Enter your login password.</p>
         </li>
       </ol>
     </section>
 
-    <!-- Trade-offs -->
-    <section class="section section-split" aria-labelledby="tradeoffs-title">
-      <div class="section-head">
-        <h2 id="tradeoffs-title">What you give up.</h2>
-        <p>Known problems are tracked in the <a href="https://github.com/CryogenicPlanet/arc/issues/1" target="_blank" rel="noopener">status issue</a>.</p>
+    <!-- ───────── Fine print ───────── -->
+    <section class="section fine" id="source" aria-labelledby="fine-title">
+      <h2 class="sr" id="fine-title">Details</h2>
+      <div class="card fine-card">
+        <span class="card-label">What you give up</span>
+        <ul class="plain">
+          <li>Arc account features: sync across devices, Arc Max, and calendar and email previews.</li>
+          <li>iCloud Keychain and Touch ID passkeys, iCloud and push notifications. Apple ties them to Arc's original signature. Passkeys on your phone, hardware keys and password-manager extensions don't need it.</li>
+          <li>Intel Macs. ArcMod needs Apple Silicon and macOS 13 or later.</li>
+        </ul>
+        <a class="card-link" href="https://github.com/CryogenicPlanet/arc/issues/1" target="_blank" rel="noopener">Known problems ↗</a>
       </div>
 
-      <dl class="changes changes-muted">
-        <div><dt>Arc account features</dt><dd>Sync across devices, Arc Max and calendar and email previews.</dd></div>
-        <div><dt>iCloud Keychain passkeys</dt><dd>Apple ties iCloud Keychain and Touch ID passkeys, iCloud and push notifications to Arc's original signature. Passkeys on your phone, hardware keys and password-manager extensions don't need it.</dd></div>
-        <div><dt>Intel Macs</dt><dd>ArcMod runs on Apple Silicon with macOS 13 or later.</dd></div>
-      </dl>
-    </section>
-
-    <!-- Verify / build -->
-    <section class="section" id="source" aria-labelledby="source-title">
-      <div class="section-head">
-        <h2 id="source-title">Verify, or build it yourself.</h2>
-      </div>
-
-      <div class="source-grid">
-        <div class="src-block">
-          <h3>SHA-256</h3>
-          <p>Published with every release.</p>
-          <div class="codebox">
-            <code id="dmg-sha256" class="hash" data-release="sha">cfb6e9c7c835b92160c023c1a9e8863d5860ea4d7fc11fe5927f578fd1282028</code>
-            <button class="copy" type="button" data-copy-target="dmg-sha256" aria-label="Copy the SHA-256 checksum">Copy</button>
-          </div>
-          <p class="src-links">
-            <a href="/sha256">ArcMod-arm64.dmg.sha256</a>
-            <a href="https://github.com/CryogenicPlanet/arc/releases/tag/v0.1.0" data-release="url" target="_blank" rel="noopener">Release notes</a>
-            <a href="/releases" target="_blank" rel="noopener">All releases</a>
-          </p>
+      <div class="card fine-card">
+        <span class="card-label">Verify the download</span>
+        <div class="codeline">
+          <code id="dmg-sha256" class="hash" data-release="sha">cfb6e9c7c835b92160c023c1a9e8863d5860ea4d7fc11fe5927f578fd1282028</code>
+          <button class="copy" type="button" data-copy-target="dmg-sha256" aria-label="Copy the SHA-256 checksum">Copy</button>
         </div>
+        <p class="fine-links">
+          <a href="/sha256">SHA-256 file</a>
+          <a href="https://github.com/CryogenicPlanet/arc/releases/tag/v0.1.0" data-release="url" target="_blank" rel="noopener">Release notes</a>
+          <a href="/releases" target="_blank" rel="noopener">All releases</a>
+        </p>
+      </div>
 
-        <div class="src-block">
-          <h3>Build from source</h3>
-          <p>Needs Xcode Command Line Tools, <a href="https://bun.sh" target="_blank" rel="noopener">Bun</a> and <a href="https://git-lfs.com" target="_blank" rel="noopener">Git LFS</a>. Takes about a minute.</p>
-          <div class="codebox codebox-block">
-            <pre><code id="build-cmd">git lfs install
+      <div class="card fine-card fine-build">
+        <span class="card-label">Build from source</span>
+        <p>Needs Xcode Command Line Tools, <a href="https://bun.sh" target="_blank" rel="noopener">Bun</a> and <a href="https://git-lfs.com" target="_blank" rel="noopener">Git LFS</a>. Takes about a minute.</p>
+        <div class="codeline codeline-block">
+          <pre><code id="build-cmd">git lfs install
 git clone https://github.com/CryogenicPlanet/arc.git
 cd arc &amp;&amp; bun install
 bun tools/build-mod.ts
 open -a ArcMod</code></pre>
-            <button class="copy" type="button" data-copy-target="build-cmd" aria-label="Copy the build commands">Copy</button>
-          </div>
+          <button class="copy" type="button" data-copy-target="build-cmd" aria-label="Copy the build commands">Copy</button>
         </div>
       </div>
     </section>
 
     <section class="closer" aria-labelledby="closer-title">
-      <h2 id="closer-title">Keep using <span class="hero-arc">Arc.</span></h2>
-      <a class="btn-dl" href="/download">
-        <svg class="btn-dl-glyph" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3.5v9.25m0 0-3.6-3.6M10 12.75l3.6-3.6M4.25 16h11.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        Download for Mac
+      <h2 id="closer-title">Keep using Arc.</h2>
+      <a class="btn-pill" href="/download">
+        Download ArcMod for free
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.5v10m0 0L4 8.5m4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </a>
     </section>
   </main>
 
   <footer class="foot">
-    <p>ArcMod is open source. Not affiliated with The Browser Company.</p>
+    <p>Arc and Dia are made by The Browser Company. ArcMod is an unofficial, open-source project and isn't affiliated with or endorsed by them.</p>
     <nav aria-label="Footer">
       <a href="https://github.com/CryogenicPlanet/arc" target="_blank" rel="noopener">GitHub</a>
       <a href="https://github.com/CryogenicPlanet/arc-engine" target="_blank" rel="noopener">Arc Engine</a>
