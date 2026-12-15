@@ -128,7 +128,7 @@ We're working on bringing back what we can.
 
 - Arc account features: sync across devices, Arc Max AI features, and calendar and email
   previews.
-- iCloud, push notifications, and passkeys stored in iCloud Keychain or with Touch ID (see
+- iCloud and push notifications. Passkeys in iCloud Keychain or with Touch ID need Google Chrome's help (see
   [Passkeys](#passkeys)). The copy is re-signed on your Mac, and Apple ties those features to
   Arc's original signature.
 - Arc's own updates. ArcMod stays on Arc 1.168.0's app and updates only from this repo.
@@ -173,18 +173,32 @@ browsers don't take focus or touch your own ArcMod windows. To turn the tools of
 
 | Passkey | In ArcMod |
 | --- | --- |
-| Saved in iCloud Keychain or on this Mac with Touch ID | **Doesn't work** |
+| In iCloud Keychain, on this Mac with Touch ID, or in Chrome | Through Google Chrome, with the [passkey helper](#use-chromes-passkeys-in-arcmod) |
 | On your phone ("Use a phone or tablet", scan the QR code) | Should work; not tested yet |
 | Hardware security key (YubiKey and similar) | Should work; not tested yet |
 | Password-manager extension that handles passkeys (1Password, Bitwarden) | Should work; not tested yet |
 
 macOS only lets a browser use iCloud Keychain and Touch ID passkeys when Apple has granted its
 developer a passkey entitlement, and the app carries that developer's signature. Arc had one;
-ArcMod is re-signed on your Mac, so it can't. The other three don't need the entitlement. The
+ArcMod is re-signed on your Mac, so it can't. Google Chrome has one too, so ArcMod can ask Chrome. The
 phone option uses Bluetooth, and macOS may ask for permission again after each rebuild.
 
-Native passkeys will need a signed ArcMod release from a developer with Apple's passkey
-entitlement. That's planned. Builds from source stay without native passkeys.
+### Use Chrome's passkeys in ArcMod
+
+When a site in ArcMod asks for a passkey, Chrome opens a small window on that same site and asks you
+there. You approve it with Touch ID as usual, the window closes, and you're signed in **in ArcMod**.
+
+You need Google Chrome in Applications. Run `bun tools/passkeys.ts install`, then follow the two steps it
+prints: load one extension in Chrome and one in ArcMod. `bun tools/passkeys.ts uninstall` undoes it.
+
+- Some sites only offer passkeys in the sign-in field's autofill list, where Chrome's can't appear.
+  There, click **ArcMod Passkeys** among ArcMod's extensions.
+- If the helper isn't set up, ArcMod shows its own passkey dialog, as before.
+- Private keys never leave Apple's or Chrome's storage. Only the site's request and the signed answer pass
+  between the browsers. Chrome checks that the passkey belongs to the site, and every use needs your approval.
+- Other apps running as you could ask the helper too, and you'd see the same window and prompt. Don't
+  approve a passkey you didn't ask for.
+- Pages embedded in another site keep ArcMod's own dialog.
 
 ## Status
 

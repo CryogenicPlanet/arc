@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "ArcMod Passkeys",
+  "version": "0.1.0",
+  "description": "Sends this browser's passkey requests to the passkey helper in Google Chrome.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5M1DPhFckjhNXQCOOyrW3PAnCu2BOTFwhNabdv9Np1U/S/bUQFFQufRVMMutUj6BN6o5TF4hiGbSvB4HFAxuhkIRG+z9ktE/D5WvQYhB/vJbT1EU2wQUE1+uXAJ3b1JDv5GXPWsq4uzFxSREVTkSAoo/c7OY3+QyfkxQnkVHFc4FPTu5g58FACQcxtW/eLmjwTp0unCKXqjhEjBYhlia7XTdfqBFH7yujDEVBxCGnZgYMffwgfRttuanERVoOfZ7np9T89FwCMA0m0rVO6CBeWnWrTEqly8ydoRoRw6zFuXAhkbBLYT3TVd0fNb2+IOCc7EHf45SwH2syPohsZ20BQIDAQAB",
+  "minimum_chrome_version": "129",
+  "permissions": ["nativeMessaging"],
+  "background": { "service_worker": "worker.js" },
+  "action": { "default_title": "Use a passkey from Chrome on this page" },
+  "content_scripts": [
+    { "matches": ["https://*/*", "http://localhost/*"], "js": ["page.js"], "world": "MAIN", "run_at": "document_start", "all_frames": true },
+    { "matches": ["https://*/*", "http://localhost/*"], "js": ["content.js"], "run_at": "document_start", "all_frames": true }
+  ]
+}
