@@ -573,15 +573,48 @@ static BOOL ArcModIsMainBundlePath(NSString *path) {
 	return [path.stringByStandardizingPath isEqualToString:NSBundle.mainBundle.bundlePath.stringByStandardizingPath];
 }
 
+static NSString *const ArcModBundleIconStampKey = @"ArcModBundleIconStamp";
+static NSString *gLastQueuedIconStamp;
+
+// Rasterize a drawn NSImage into a CGImage-backed copy on the caller thread so the expensive PNG/icns
+// encoding inside -[NSWorkspace setIcon:forFile:options:] can safely run off the main thread.
+static NSImage *ArcModRasterizedIcon(NSImage *image) {
+	if (!image) return nil;
+	NSSize size = image.size;
+	if (size.width <= 0 || size.height <= 0) size = NSMakeSize(512, 512);
+	NSRect rect = NSMakeRect(0, 0, size.width, size.height);
+	CGImageRef cg = [image CGImageForProposedRect:&rect context:nil hints:nil];
+	if (!cg) return image;
+	return [[NSImage alloc] initWithCGImage:cg size:size];
+}
+
 typedef BOOL (*SetIconIMP)(id, SEL, NSImage *, NSString *, NSWorkspaceIconCreationOptions);
 static SetIconIMP gOriginalSetIcon;
 static BOOL ArcModSetIcon(id self, SEL command, NSImage *image, NSString *path, NSWorkspaceIconCreationOptions options) {
-	if (ArcModIsMainBundlePath(path)) {
-		image = ArcModDisplayedIcon(image ?: ArcModStoredAppIcon());
-		ArcModLog(@"app icon: bundle icon %@, badge %@", [NSUserDefaults.standardUserDefaults stringForKey:@"currentAppIconName"] ?: @"default",
-			ArcModIconBadgeShown() ? @"on" : @"off");
+	if (!ArcModIsMainBundlePath(path)) return gOriginalSetIcon(self, command, image, path, options);
+	NSString *stored = [NSUserDefaults.standardUserDefaults stringForKey:@"currentAppIconName"];
+	NSString *name = stored.length ? stored : @"arc.original";
+	NSString *stamp = [NSString stringWithFormat:@"%@|%d", name, ArcModIconBadgeShown() ? 1 : 0];
+	NSString *iconFile = [path stringByAppendingPathComponent:@"Icon\r"];
+	static dispatch_queue_t iconQueue;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ iconQueue = dispatch_queue_create("company.thebrowser.Browser.mod.icon", DISPATCH_QUEUE_SERIAL); });
+	if ([NSFileManager.defaultManager fileExistsAtPath:iconFile] &&
+		[[NSUserDefaults.standardUserDefaults stringForKey:ArcModBundleIconStampKey] isEqualToString:stamp]) {
+		return YES;
 	}
-	return gOriginalSetIcon(self, command, image, path, options);
+	if ([gLastQueuedIconStamp isEqualToString:stamp]) return YES;
+	gLastQueuedIconStamp = stamp;
+	NSImage *rendered = ArcModRasterizedIcon(ArcModDisplayedIcon(image ?: ArcModStoredAppIcon()));
+	if (!rendered) { gLastQueuedIconStamp = nil; return NO; }
+	ArcModLog(@"app icon: bundle icon %@, badge %@", stored ?: @"default", ArcModIconBadgeShown() ? @"on" : @"off");
+	// Write the Finder bundle icon off the main thread: NSWorkspace PNG-encodes all icns sizes (~200 ms CPU).
+	NSString *pathCopy = [path copy];
+	dispatch_async(iconQueue, ^{
+		if (gOriginalSetIcon(self, command, rendered, pathCopy, options))
+			[NSUserDefaults.standardUserDefaults setObject:stamp forKey:ArcModBundleIconStampKey];
+	});
+	return YES;
 }
 
 typedef void (*SetContentViewIMP)(id, SEL, NSView *);
@@ -659,6 +692,10 @@ static void ArcModRefreshAppIcon(BOOL rewriteBundle) {
 		[NSApp.dockTile display];
 	}
 	NSString *bundle = NSBundle.mainBundle.bundlePath;
+	if (rewriteBundle) {
+		gLastQueuedIconStamp = nil;
+		[NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModBundleIconStampKey];
+	}
 	if (rewriteBundle || ![NSFileManager.defaultManager fileExistsAtPath:[bundle stringByAppendingPathComponent:@"Icon\r"]])
 		[NSWorkspace.sharedWorkspace setIcon:icon forFile:bundle options:0];
 }
