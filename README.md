@@ -101,6 +101,8 @@ Arc 1.168.0's app.
   background telemetry is turned off.
 - **Arc's app icons.** All seven icons in **Settings → Icon** are available, not just the
   Original. Each one gets a small **MOD** badge so you can tell ArcMod from Arc.
+- **Tidy Tabs, without Arc's servers.** Groups your Today tabs using the Codex or Claude Code you already
+  have. Off until you turn it on. See [Tidy Tabs](#tidy-tabs).
 - **Agent browser tools.** A local MCP server gives each coding agent its own isolated
   background browser. See [Agent browser tools](#agent-browser-tools).
 - **Separate data.** ArcMod keeps everything in `~/Library/Application Support/ArcMod`.
@@ -116,6 +118,7 @@ menu bar):
   takes effect the next time ArcMod starts, and rebuilds keep it. ArcMod's data stays in
   `~/Library/Application Support/ArcMod` whatever you call it.
 - **One Little Arc** makes every link reuse the open Little Arc. Turn it off for Arc's behavior.
+- **Group Today tabs with AI** turns on [Tidy Tabs](#tidy-tabs).
 - **Agent browser tools** lets coding agents open their own background browsers.
 - **Import from Arc** and **Updates** are there too.
 
@@ -126,8 +129,8 @@ and the agent tools. Account-free use, service blocking and the performance chan
 
 We're working on bringing back what we can.
 
-- Arc account features: sync across devices, Arc Max AI features, and calendar and email
-  previews.
+- Arc account features: sync across devices, Arc Max AI features other than Tidy Tabs, and calendar
+  and email previews.
 - iCloud and push notifications. Passkeys in iCloud Keychain or with Touch ID need Google Chrome's help (see
   [Passkeys](#passkeys)). The copy is re-signed on your Mac, and Apple ties those features to
   Arc's original signature.
@@ -153,6 +156,20 @@ account data aren't copied. To run it from a terminal instead, quit both browser
   the copy works as it is. ArcMod's previous profile is kept as `Default.pre-import-<timestamp>`.
 - Test (`--validation`) and agent builds keep their data under Chromium's fixed test key, so
   importing into them isn't offered. Don't sign in to real accounts in them.
+
+## Tidy Tabs
+
+Arc's Tidy Tabs sorts Today tabs into named groups. ArcMod runs it with a coding agent you already have, so
+you need [Codex](https://github.com/openai/codex) or [Claude Code](https://claude.com/claude-code), installed and
+signed in. Codex with GPT-6 Luna goes first; Claude Code with Haiku takes over when Codex is missing or fails.
+
+Turn on **Settings → ArcMod → Group Today tabs with AI**. Then, with 6 or more Today tabs, point at the line
+above them and click **Tidy**. Expect about 5 seconds, or 8 with 50 tabs. **Edit → Undo** puts your tabs back.
+
+- Each click sends the titles and sites of that space's Today tabs (not addresses, file paths or page contents) to OpenAI, or to
+  Anthropic when Claude Code answers, and counts toward your plan there. Nothing goes to The Browser Company.
+- The model gets no tools and can only name groups, so a page can't do more with its title than end up in an odd group.
+- If neither can answer, your tabs stay as they were.
 
 ## Agent browser tools
 

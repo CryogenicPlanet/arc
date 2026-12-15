@@ -91,7 +91,7 @@ sh([
   "clang", "-dynamiclib", "-arch", "arm64", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=13.0",
   "-framework", "AppKit", "-framework", "CoreServices", "-I", join(root, "build"), "-install_name", DYLIB_INSTALL, "-o", dylib,
   join(root, "mods/hello/ArcMod.m"), join(root, "mods/local/ServicePolicy.m"),
-  join(root, "mods/local/ShortcutPolicy.m"),
+  join(root, "mods/local/ShortcutPolicy.m"), join(root, "mods/local/TidyTabs.m"),
 ]);
 
 step(`APFS-clone app → ${relative(root, OUT)}`);

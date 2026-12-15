@@ -91,6 +91,17 @@ localSavedWindowRestore.set(Buffer.from("1f2003d5", "hex"), 20);
 const appIconAvailability = Buffer.from("1f040071c1010054e0031caa850000943f1f0072e0079f1a21008052", "hex");
 const localAppIconAvailability = Buffer.from(appIconAvailability);
 localAppIconAvailability.set(Buffer.from("00008052", "hex"), 20); // mov w0, #0 (was cset w0, ne)
+// Tidy Tabs: the sidebar button shows when a LaunchDarkly rollout flag and Arc's tidyTabsEnabled preference are
+// both on. LaunchDarkly is offline here, so leave only the preference, which Settings → ArcMod controls.
+const tidyTabsGate = Buffer.from("5503003695e000b0b5620591", "hex");
+const localTidyTabsGate = Buffer.from(tidyTabsGate);
+localTidyTabsGate.set(Buffer.from("1f2003d5", "hex"), 0); // nop (was tbz w21, #0)
+// Tidy Tabs' request: Arc marks which AI features need an account token before it builds a request. ArcMod answers
+// "group these tabs" on this Mac (mods/local/TidyTabs.m) and nothing is sent to Arc's servers, so this one feature
+// (bit 7) doesn't need a token. Every other feature keeps its requirement, and no token is made.
+const tidyTabsAccount = Buffer.from("ea2b40b95f2d0071e8979f1ae9d280522925ca1a1301092a", "hex");
+const localTidyTabsAccount = Buffer.from(tidyTabsAccount);
+localTidyTabsAccount.set(Buffer.from("e9c28052", "hex"), 12); // mov w9, #0x617 (was #0x697)
 const patches: readonly Patch[] = [
   { address: 0x10186b3b0n, original: onboarding, replacement: localOnboarding },
   { address: windowAddress, original: Buffer.from("000080d2678f8697f40300aa08805ff8081940f9e00316aa21008052e20314aa00013fd61f04007101070054", "hex"), replacement: localWindow },
@@ -106,6 +117,8 @@ const patches: readonly Patch[] = [
   { address: 0x102a3add4n, original: closeUserPresence, replacement: localCloseUserPresence },
   { address: 0x100000000n + BigInt(localCloseBridgeOffset), original: Buffer.alloc(localCloseBridge.length), replacement: localCloseBridge },
   { address: 0x102ab2f34n, original: savedWindowRestore, replacement: localSavedWindowRestore },
+  { address: 0x101dd7c60n, original: tidyTabsAccount, replacement: localTidyTabsAccount },
+  { address: 0x1029ce544n, original: tidyTabsGate, replacement: localTidyTabsGate },
   { address: 0x101eee7dcn, original: appIconAvailability, replacement: localAppIconAvailability },
 ];
 

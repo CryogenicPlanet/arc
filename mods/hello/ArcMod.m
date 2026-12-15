@@ -11,6 +11,7 @@
 #import <objc/message.h>
 #import "../local/ServicePolicy.h"
 #import "../local/ShortcutPolicy.h"
+#import "../local/TidyTabs.h"
 
 static NSString *ArcModLogPath(void) {
 	NSString *session = [NSBundle.mainBundle objectForInfoDictionaryKey:@"ArcModAgentSession"];
@@ -933,6 +934,7 @@ static NSView *ArcModBuildSettingsPane(void) {
 	nameControl.spacing = 6;
 	NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"ArcModVersion"];
 	NSString *updateTitle = gAvailableUpdate ? [NSString stringWithFormat:@"Update to %@…", gAvailableUpdate] : @"Check for Updates…";
+	NSString *tidyProvider = ArcModTidyTabsProvider();
 
 	NSStackView *content = [NSStackView stackViewWithViews:@[
 		ArcModSettingsLabel(@"Appearance", 13, NSFontWeightSemibold, NSColor.labelColor),
@@ -945,6 +947,13 @@ static NSView *ArcModBuildSettingsPane(void) {
 		ArcModSettingsGroup(@[
 			ArcModSettingsRow(@"One Little Arc", @"Links reuse the open Little Arc window. Off: Arc's behavior, a new Little Arc unless the link is for the same site. Turning it back on closes extra Little Arcs.",
 				ArcModSettingsSwitch(ArcModOneLittleArc(), @selector(setOneLittleArc:), !agent)),
+		]),
+		ArcModSettingsLabel(@"Tidy Tabs", 13, NSFontWeightSemibold, NSColor.labelColor),
+		ArcModSettingsGroup(@[
+			ArcModSettingsRow(@"Group Today tabs with AI", !ArcModTidyTabsAvailable() ? @"Doesn't work with this engine version." : tidyProvider
+				? [NSString stringWithFormat:@"With 6 or more Today tabs, point at the line above them and click Tidy. Sends those tabs' titles and sites to %@, using your own sign-in.", tidyProvider]
+				: @"Needs Codex or Claude Code, installed and signed in on this Mac.",
+				ArcModSettingsSwitch(ArcModTidyTabsOn(), @selector(setTidyTabs:), (ArcModTidyTabsAvailable() && tidyProvider) || ArcModTidyTabsOn())),
 		]),
 		ArcModSettingsLabel(@"Agents", 13, NSFontWeightSemibold, NSColor.labelColor),
 		ArcModSettingsGroup(@[
@@ -1048,6 +1057,7 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 - (void)setSidebarMarker:(NSSwitch *)sender { ArcModSetSidebarMarkerShown(sender.state == NSControlStateValueOn); }
 - (void)setIconBadge:(NSSwitch *)sender { ArcModSetIconBadgeShown(sender.state == NSControlStateValueOn); }
 - (void)setOneLittleArc:(NSSwitch *)sender { ArcModSetOneLittleArc(sender.state == NSControlStateValueOn); }
+- (void)setTidyTabs:(NSSwitch *)sender { ArcModSetTidyTabsOn(sender.state == NSControlStateValueOn); }
 - (void)setAgentTools:(NSSwitch *)sender { ArcModSetAgentToolsOn(sender.state == NSControlStateValueOn); }
 - (void)setAutomaticUpdates:(NSSwitch *)sender { ArcModSetAutomaticUpdateChecks(sender.state == NSControlStateValueOn); }
 - (void)rename:(id)sender { if (self.nameField) ArcModRename(self.nameField.stringValue); }
@@ -1320,12 +1330,13 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModApplyLittleArcSetting();
 	ArcModAddLaunchSwitches();
 	ArcModInstallSettingsPane();
+	ArcModInstallTidyTabs();
 	ArcModInstallServicePolicy();
 	ArcModInstallAppIconHooks();
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
 	ArcModApplyPerformanceDefaults(defaults);
 	for (NSString *key in @[@"cloudKitSyncEnabled", @"firebaseSyncEnabled", @"shouldShareUsageData", @"arcMaxAutoOptInEnabled",
-		@"tidyTabsEnabled", @"instantLinksEnabled", @"askOnPageEnabled", @"hoverCardsEnabled", @"renamePinnedTabsEnabled",
+		@"instantLinksEnabled", @"askOnPageEnabled", @"hoverCardsEnabled", @"renamePinnedTabsEnabled",
 		@"renameDownloadsEnabled", @"gptSiteSearchEnabled", @"calendarPreviewEnabled", @"gmailPreviewEnabled",
 		@"outlookCalendarPreviewEnabled", @"outlookEmailPreviewEnabled", @"notionCalendarPreviewEnabled"])
 		[defaults setBool:NO forKey:key];
