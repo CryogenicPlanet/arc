@@ -227,16 +227,16 @@ It's included here as the `engine/` submodule.
 To try it, build a separate test copy of ArcMod on the prebuilt engine:
 
 ```sh
-bun tools/build-mod.ts --validation --engine release   # downloads about 160 MB once
+bun tools/build-mod.ts --validation --engine release   # downloads about 175 MB once
 open build/ArcModValidation.app
 ```
 
 `--engine release` downloads the engine release this commit pins
 (`resources/engine-release.json`), checks its SHA-256 and swaps it in for Arc's engine. The
 test copy, ArcModValidation, keeps its own data. Keep it that way for now: Arc's engine for
-1.168.0 is Chromium 155, and opening a profile with Chromium 156 upgrades it for good. The
-everyday ArcMod also refuses an engine that keeps its keys under "Chromium Safe Storage" instead
-of Arc's item, which includes the v0.1.0 release.
+1.168.0 is Chromium 155, and opening a profile with Arc Engine (Chromium 159 since v0.2.0)
+upgrades it for good. The everyday ArcMod also refuses an engine that keeps its keys under
+"Chromium Safe Storage" instead of Arc's item, as v0.1.0 did; v0.2.0 uses Arc's item.
 
 To build the engine yourself, see
 [Arc Engine's README](https://github.com/CryogenicPlanet/arc-engine#build-it), then pass its
