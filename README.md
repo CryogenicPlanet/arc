@@ -101,8 +101,8 @@ Arc 1.168.0's app.
   background telemetry is turned off.
 - **Arc's app icons.** All seven icons in **Settings → Icon** are available, not just the
   Original. Each one gets a small **MOD** badge so you can tell ArcMod from Arc.
-- **Tidy Tabs, without Arc's servers.** Groups your Today tabs using the Codex or Claude Code you already
-  have. Off until you turn it on. See [Tidy Tabs](#tidy-tabs).
+- **Tidy Tabs and Tidy Tab Titles, without Arc's servers.** Groups your Today tabs and shortens the titles of tabs
+  you pin, using the Codex or Claude Code you already have. Off until you turn them on. See [Tidy Tabs](#tidy-tabs).
 - **Agent browser tools.** A local MCP server gives each coding agent its own isolated
   background browser. See [Agent browser tools](#agent-browser-tools).
 - **Separate data.** ArcMod keeps everything in `~/Library/Application Support/ArcMod`.
@@ -118,7 +118,7 @@ menu bar):
   takes effect the next time ArcMod starts, and rebuilds keep it. ArcMod's data stays in
   `~/Library/Application Support/ArcMod` whatever you call it.
 - **One Little Arc** makes every link reuse the open Little Arc. Turn it off for Arc's behavior.
-- **Group Today tabs with AI** turns on [Tidy Tabs](#tidy-tabs).
+- **Group Today tabs with AI** and **Shorten titles when you pin a tab** turn on [Tidy Tabs](#tidy-tabs) and Tidy Tab Titles.
 - **Agent browser tools** lets coding agents open their own background browsers.
 - **Import from Arc** and **Updates** are there too.
 
@@ -129,8 +129,8 @@ and the agent tools. Account-free use, service blocking and the performance chan
 
 We're working on bringing back what we can.
 
-- Arc account features: sync across devices, Arc Max AI features other than Tidy Tabs, and calendar
-  and email previews.
+- Arc account features: sync across devices, Arc Max AI features other than Tidy Tabs and Tidy Tab
+  Titles, and calendar and email previews.
 - iCloud and push notifications. Passkeys in iCloud Keychain or with Touch ID need Google Chrome's help (see
   [Passkeys](#passkeys)). The copy is re-signed on your Mac, and Apple ties those features to
   Arc's original signature.
@@ -166,9 +166,13 @@ signed in. Codex with GPT-6 Luna goes first; Claude Code with Haiku takes over w
 Turn on **Settings → ArcMod → Group Today tabs with AI**. Then, with 6 or more Today tabs, point at the line
 above them and click **Tidy**. Expect about 5 seconds, or 8 with 50 tabs. **Edit → Undo** puts your tabs back.
 
-- Each click sends the titles and sites of that space's Today tabs (not addresses, file paths or page contents) to OpenAI, or to
+**Shorten titles when you pin a tab** is its own switch. Pin a tab and a few seconds later "The BEST No-Knead Sourdough
+Bread Recipe (Easy Step-by-Step Guide!) | Crumb & Co." becomes "No-Knead Sourdough". Tabs you've already named keep their
+name. Each pin sends that tab's title and site, on the same terms:
+
+- Each Tidy click sends the titles and sites of that space's Today tabs (not addresses, file paths or page contents) to OpenAI, or to
   Anthropic when Claude Code answers, and counts toward your plan there. Nothing goes to The Browser Company.
-- The model gets no tools and can only name groups, so a page can't do more with its title than end up in an odd group.
+- The model gets no tools and can only name groups or a tab, so the worst a page's title can do is get an odd name or group.
 - If neither can answer, your tabs stay as they were.
 
 ## Agent browser tools

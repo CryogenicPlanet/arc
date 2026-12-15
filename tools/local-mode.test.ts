@@ -20,8 +20,8 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
     expect(Bun.hash(original)).toBe(originalDigest);
     const changed: number[] = [];
     original.forEach((byte, i) => { if (byte !== patched[i]) changed.push(i); });
-    expect(changed.length).toBe(306);
-    expect(changed.every((i) => i === 0x186b3ec || i === 0x1af800 || i === 0x31cb04 || (i >= 0x313cd0 && i < 0x313cd4) || (i >= shortcutBridgeOffset && i < shortcutBridgeOffset + shortcutBridge.length) || (i >= localCloseBridgeOffset && i < localCloseBridgeOffset + localCloseBridge.length) || (i >= 0x2a3ade8 && i < 0x2a3adec) || (i >= 0x2ab2f48 && i < 0x2ab2f4c) || (i >= 0x2a75744 && i < 0x2a75770) || (i >= 0x2a7cb60 && i < 0x2a7cb64) || (i >= littleArcBridgeOffset && i < littleArcBridgeOffset + littleArcBridge.length) || (i >= 0xdab528 && i < 0xdab52c) || i === 0x143426c || (i >= 0x1f5f79c && i < 0x1f5f7a4) || (i >= 0x1eee7f0 && i < 0x1eee7f4) || (i >= 0x29ce544 && i < 0x29ce548) || (i >= 0x1dd7c6c && i < 0x1dd7c70))).toBe(true);
+    expect(changed.length).toBe(315);
+    expect(changed.every((i) => i === 0x186b3ec || i === 0x1af800 || i === 0x31cb04 || (i >= 0x313cd0 && i < 0x313cd4) || (i >= shortcutBridgeOffset && i < shortcutBridgeOffset + shortcutBridge.length) || (i >= localCloseBridgeOffset && i < localCloseBridgeOffset + localCloseBridge.length) || (i >= 0x2a3ade8 && i < 0x2a3adec) || (i >= 0x2ab2f48 && i < 0x2ab2f4c) || (i >= 0x2a75744 && i < 0x2a75770) || (i >= 0x2a7cb60 && i < 0x2a7cb64) || (i >= littleArcBridgeOffset && i < littleArcBridgeOffset + littleArcBridge.length) || (i >= 0xdab528 && i < 0xdab52c) || i === 0x143426c || (i >= 0x1f5f79c && i < 0x1f5f7a4) || (i >= 0x1eee7f0 && i < 0x1eee7f4) || (i >= 0x29ce544 && i < 0x29ce548) || (i >= 0x1dd7c6c && i < 0x1dd7c70) || (i >= 0x290c870 && i < 0x290c874) || (i >= 0x2a98a78 && i < 0x2a98a7c))).toBe(true);
     // The new call must destroy the optional session, and the branch must reach local bootstrap.
     const target = (offset: number): number => {
       const immediate = patched.readUInt32LE(offset) & 0x3ffffff;
@@ -84,14 +84,17 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
     expect(patched.subarray(0x1eee7f4, 0x1eee9ac)).toEqual(original.subarray(0x1eee7f4, 0x1eee9ac));
   });
 
-  test("Tidy Tabs drops only its rollout flag and its own account requirement", () => {
-    expect(patched.readUInt32LE(0x29ce544)).toBe(0xd503201f); // nop
+  test("Tidy Tabs and Tidy Tab Titles drop only their rollout flags and their own account requirement", () => {
+    for (const gate of [0x29ce544, 0x290c870, 0x2a98a78]) {
+      expect(original.readUInt32LE(gate) >>> 24).toBe(0x36); // tbz wN, #0: skip when the flag is off
+      expect(patched.readUInt32LE(gate)).toBe(0xd503201f); // nop
+    }
     expect(patched.subarray(0x29ce548, 0x29ce550)).toEqual(original.subarray(0x29ce548, 0x29ce550));
-    // movz w9, #mask: one bit per AI feature that needs an account token. groupTabs is 7.
+    // movz w9, #mask: one bit per AI feature that needs an account token. renamePinnedTabs is 0, groupTabs is 7.
     const mask = (bytes: Buffer): number => (bytes.readUInt32LE(0x1dd7c6c) >>> 5) & 0xffff;
     expect(patched.readUInt32LE(0x1dd7c6c) & ~(0xffff << 5)).toBe(original.readUInt32LE(0x1dd7c6c) & ~(0xffff << 5));
-    expect(mask(original) ^ mask(patched)).toBe(1 << 7);
-    expect(mask(original) & (1 << 7)).not.toBe(0);
+    expect(mask(original) ^ mask(patched)).toBe((1 << 7) | 1);
+    expect(mask(original) & ((1 << 7) | 1)).toBe((1 << 7) | 1);
   });
 
   test("local saved-window restore preserves state destruction and native saved-data checks", () => {

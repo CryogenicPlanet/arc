@@ -97,11 +97,21 @@ const tidyTabsGate = Buffer.from("5503003695e000b0b5620591", "hex");
 const localTidyTabsGate = Buffer.from(tidyTabsGate);
 localTidyTabsGate.set(Buffer.from("1f2003d5", "hex"), 0); // nop (was tbz w21, #0)
 // Tidy Tabs' request: Arc marks which AI features need an account token before it builds a request. ArcMod answers
-// "group these tabs" on this Mac (mods/local/TidyTabs.m) and nothing is sent to Arc's servers, so this one feature
-// (bit 7) doesn't need a token. Every other feature keeps its requirement, and no token is made.
+// "group these tabs" (bit 7) and "shorten this pinned tab's title" (bit 0) on this Mac (mods/local/TidyTabs.m) and
+// nothing is sent to Arc's servers, so those two don't need a token. Every other feature keeps its requirement, and
+// no token is made.
 const tidyTabsAccount = Buffer.from("ea2b40b95f2d0071e8979f1ae9d280522925ca1a1301092a", "hex");
 const localTidyTabsAccount = Buffer.from(tidyTabsAccount);
-localTidyTabsAccount.set(Buffer.from("e9c28052", "hex"), 12); // mov w9, #0x617 (was #0x697)
+localTidyTabsAccount.set(Buffer.from("c9c28052", "hex"), 12); // mov w9, #0x616 (was #0x697)
+// Tidy Tab Titles: pinning a tab asks for a shorter title when a rollout flag and Arc's renamePinnedTabsEnabled
+// preference are both on. As above, leave only the preference.
+const tidyTitlesGate = Buffer.from("5b8732949602003680e600f000600591617600f0", "hex");
+const localTidyTitlesGate = Buffer.from(tidyTitlesGate);
+localTidyTitlesGate.set(Buffer.from("1f2003d5", "hex"), 4); // nop (was tbz w22, #0)
+// The same check where Pin Tab (Command-D, menus) starts; the one above is for dragging a tab into the pinned area.
+const tidyTitlesPinGate = Buffer.from("7a1600f97b09003660da00d000400391816a00d0", "hex");
+const localTidyTitlesPinGate = Buffer.from(tidyTitlesPinGate);
+localTidyTitlesPinGate.set(Buffer.from("1f2003d5", "hex"), 4); // nop (was tbz w27, #0)
 const patches: readonly Patch[] = [
   { address: 0x10186b3b0n, original: onboarding, replacement: localOnboarding },
   { address: windowAddress, original: Buffer.from("000080d2678f8697f40300aa08805ff8081940f9e00316aa21008052e20314aa00013fd61f04007101070054", "hex"), replacement: localWindow },
@@ -118,6 +128,8 @@ const patches: readonly Patch[] = [
   { address: 0x100000000n + BigInt(localCloseBridgeOffset), original: Buffer.alloc(localCloseBridge.length), replacement: localCloseBridge },
   { address: 0x102ab2f34n, original: savedWindowRestore, replacement: localSavedWindowRestore },
   { address: 0x101dd7c60n, original: tidyTabsAccount, replacement: localTidyTabsAccount },
+  { address: 0x102a98a74n, original: tidyTitlesPinGate, replacement: localTidyTitlesPinGate },
+  { address: 0x10290c86cn, original: tidyTitlesGate, replacement: localTidyTitlesGate },
   { address: 0x1029ce544n, original: tidyTabsGate, replacement: localTidyTabsGate },
   { address: 0x101eee7dcn, original: appIconAvailability, replacement: localAppIconAvailability },
 ];

@@ -954,6 +954,8 @@ static NSView *ArcModBuildSettingsPane(void) {
 				? [NSString stringWithFormat:@"With 6 or more Today tabs, point at the line above them and click Tidy. Sends those tabs' titles and sites to %@, using your own sign-in.", tidyProvider]
 				: @"Needs Codex or Claude Code, installed and signed in on this Mac.",
 				ArcModSettingsSwitch(ArcModTidyTabsOn(), @selector(setTidyTabs:), (ArcModTidyTabsAvailable() && tidyProvider) || ArcModTidyTabsOn())),
+			ArcModSettingsRow(@"Shorten titles when you pin a tab", @"Sends that tab's title and site the same way. A name you typed yourself stays.",
+				ArcModSettingsSwitch(ArcModTidyTitlesOn(), @selector(setTidyTitles:), (ArcModTidyTabsAvailable() && tidyProvider) || ArcModTidyTitlesOn())),
 		]),
 		ArcModSettingsLabel(@"Agents", 13, NSFontWeightSemibold, NSColor.labelColor),
 		ArcModSettingsGroup(@[
@@ -1058,6 +1060,7 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 - (void)setIconBadge:(NSSwitch *)sender { ArcModSetIconBadgeShown(sender.state == NSControlStateValueOn); }
 - (void)setOneLittleArc:(NSSwitch *)sender { ArcModSetOneLittleArc(sender.state == NSControlStateValueOn); }
 - (void)setTidyTabs:(NSSwitch *)sender { ArcModSetTidyTabsOn(sender.state == NSControlStateValueOn); }
+- (void)setTidyTitles:(NSSwitch *)sender { ArcModSetTidyTitlesOn(sender.state == NSControlStateValueOn); }
 - (void)setAgentTools:(NSSwitch *)sender { ArcModSetAgentToolsOn(sender.state == NSControlStateValueOn); }
 - (void)setAutomaticUpdates:(NSSwitch *)sender { ArcModSetAutomaticUpdateChecks(sender.state == NSControlStateValueOn); }
 - (void)rename:(id)sender { if (self.nameField) ArcModRename(self.nameField.stringValue); }
@@ -1336,7 +1339,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
 	ArcModApplyPerformanceDefaults(defaults);
 	for (NSString *key in @[@"cloudKitSyncEnabled", @"firebaseSyncEnabled", @"shouldShareUsageData", @"arcMaxAutoOptInEnabled",
-		@"instantLinksEnabled", @"askOnPageEnabled", @"hoverCardsEnabled", @"renamePinnedTabsEnabled",
+		@"instantLinksEnabled", @"askOnPageEnabled", @"hoverCardsEnabled",
 		@"renameDownloadsEnabled", @"gptSiteSearchEnabled", @"calendarPreviewEnabled", @"gmailPreviewEnabled",
 		@"outlookCalendarPreviewEnabled", @"outlookEmailPreviewEnabled", @"notionCalendarPreviewEnabled"])
 		[defaults setBool:NO forKey:key];
