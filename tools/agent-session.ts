@@ -48,6 +48,8 @@ export interface BuildOptions {
   readonly stageOnly?: true;
   // Keep the everyday ArcMod in build/ (launched with tools/run-mod.sh --debug) instead of installing it.
   readonly debug?: true;
+  // Build the everyday ArcMod with an engine that hasn't passed the live tests (tools/live/run.ts).
+  readonly untested?: true;
   // Build a clean distributable bundle (staged only, no local repo path or local rename preference).
   readonly dist?: true;
   // Override the stamped ArcModVersion (e.g. v0.1.0 for release DMGs).
@@ -62,19 +64,21 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
   let stageOnly = false;
   let debug = false;
   let dist = false;
+  let untested = false;
   let version: string | undefined;
   const seen = new Set<string>();
   for (let index = 0; index < args.length; index++) {
     const flag = args[index]!;
-    if (!["--source", "--validation", "--agent", "--engine", "--stage-only", "--debug", "--dist", "--version"].includes(flag)) {
+    if (!["--source", "--validation", "--agent", "--engine", "--stage-only", "--debug", "--dist", "--untested", "--version"].includes(flag)) {
       throw new Error(`unrecognized build argument: ${flag}`);
     }
     if (seen.has(flag)) throw new Error(`duplicate build argument: ${flag}`);
     seen.add(flag);
-    if (flag === "--validation" || flag === "--stage-only" || flag === "--debug" || flag === "--dist") {
+    if (flag === "--validation" || flag === "--stage-only" || flag === "--debug" || flag === "--dist" || flag === "--untested") {
       if (flag === "--validation") validation = true;
       else if (flag === "--stage-only") stageOnly = true;
       else if (flag === "--debug") debug = true;
+      else if (flag === "--untested") untested = true;
       else dist = true;
       continue;
     }
@@ -99,6 +103,7 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
     ...(stageOnly || dist ? { stageOnly: true as const } : {}),
     ...(debug ? { debug: true as const } : {}),
     ...(dist ? { dist: true as const } : {}),
+    ...(untested ? { untested: true as const } : {}),
     ...(version === undefined ? {} : { version }),
   };
 };

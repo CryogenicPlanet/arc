@@ -68,7 +68,9 @@ const builtVersion = (): Version | undefined => {
 const builtEngine = (): string => {
   const plist = join(target.path, "Contents/Info.plist");
   const engine = existsSync(plist) ? Bun.spawnSync(["defaults", "read", plist, "ArcModBuildEngine"]).stdout.toString().trim() : "";
-  return engine === "" || engine === "arc" ? "arc" : engine;
+  if (engine === "" || engine === "arc") return "arc";
+  // An engine from a path: keep the copy in the app, since that path may hold a newer compile by now.
+  return engine === "release" ? engine : join(target.path, "Contents/Frameworks/ArcCore.framework");
 };
 
 const run = (command: readonly string[], what: string): void => {

@@ -77,6 +77,24 @@ static BOOL ArcModLocalMenuAction(NSMenuItem *item) {
 	return NO;
 }
 
+// Arc decides these only for a signed-in user. Returns NO for any other item.
+static BOOL ArcModValidateAccountFreeItem(NSMenuItem *item, BOOL *enabled) {
+	if (item.action == NSSelectorFromString(@"setAsDefaultBrowser:")) {
+		NSURL *handler = [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"https://example.com"]];
+		BOOL isDefault = [[NSBundle bundleWithURL:handler].bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier];
+		item.state = isDefault ? NSControlStateValueOn : NSControlStateValueOff;
+		*enabled = !isDefault;
+		return YES;
+	}
+	if (item.action == NSSelectorFromString(@"showAllLittleArcWindows") || item.action == NSSelectorFromString(@"closeAllLittleArcWindows")) {
+		*enabled = NO;
+		for (NSWindow *window in NSApp.windows)
+			if ((window.isVisible || window.isMiniaturized) && [NSStringFromClass(window.class) isEqualToString:@"Arc.LittleBrowserWindow"]) *enabled = YES;
+		return YES;
+	}
+	return NO;
+}
+
 static BOOL ArcModValidateMenuItem(id self, SEL command, NSMenuItem *item) {
 	for (Class cls = [self class]; cls; cls = class_getSuperclass(cls)) {
 		NSString *name = NSStringFromClass(cls);
@@ -86,6 +104,8 @@ static BOOL ArcModValidateMenuItem(id self, SEL command, NSMenuItem *item) {
 			// The fingerprinted native bridge now permits only local actions before
 			// this controller's full state validation. Never override its result.
 			if ([name isEqualToString:@"Arc.MainWindowController"]) return nativeResult;
+			BOOL enabled = NO;
+			if ([name isEqualToString:@"Arc.AppDelegate"] && ArcModValidateAccountFreeItem(item, &enabled)) return enabled;
 			return nativeResult || ArcModLocalMenuAction(item);
 		}
 	}
@@ -132,6 +152,15 @@ static BOOL ArcModSidebarMarkerShown(void) {
 
 static BOOL ArcModIconBadgeShown(void) {
 	return ![NSUserDefaults.standardUserDefaults boolForKey:ArcModHideIconBadgeKey];
+}
+
+// ArcMod's own icon is the default. Someone who had already picked one of Arc's icons keeps it until they switch.
+static NSString *const ArcModOwnIconKey = @"ArcModOwnIcon";
+static BOOL ArcModOwnIconShown(void) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	if ([defaults objectForKey:ArcModOwnIconKey]) return [defaults boolForKey:ArcModOwnIconKey];
+	NSString *chosen = [defaults stringForKey:@"currentAppIconName"];
+	return !chosen.length || [chosen isEqualToString:@"arc.original"];
 }
 
 static NSString *const ArcModAutomaticUpdateCheckKey = @"ArcModCheckForUpdates";
@@ -235,6 +264,11 @@ static void ArcModSetIconBadgeShown(BOOL shown) {
 	ArcModRefreshAppIcon(YES);
 }
 
+static void ArcModSetOwnIconShown(BOOL shown) {
+	[NSUserDefaults.standardUserDefaults setBool:shown forKey:ArcModOwnIconKey];
+	ArcModRefreshAppIcon(YES);
+}
+
 static void ArcModSetAutomaticUpdateChecks(BOOL on) {
 	[NSUserDefaults.standardUserDefaults setBool:on forKey:ArcModAutomaticUpdateCheckKey];
 }
@@ -279,6 +313,11 @@ static void ArcModRefreshSettingsPane(void);
 
 - (void)toggleSidebarMarker:(id)sender {
 	ArcModSetSidebarMarkerShown(!ArcModSidebarMarkerShown());
+	ArcModRefreshSettingsPane();
+}
+
+- (void)toggleOwnIcon:(id)sender {
+	ArcModSetOwnIconShown(!ArcModOwnIconShown());
 	ArcModRefreshSettingsPane();
 }
 
@@ -331,7 +370,11 @@ static void ArcModRefreshSettingsPane(void);
 		item.state = ArcModSidebarMarkerShown() ? NSControlStateValueOn : NSControlStateValueOff;
 		return !ArcModAgentSession().length;
 	}
-	if (item.action == @selector(toggleIconBadge:)) item.state = ArcModIconBadgeShown() ? NSControlStateValueOn : NSControlStateValueOff;
+	if (item.action == @selector(toggleOwnIcon:)) item.state = ArcModOwnIconShown() ? NSControlStateValueOn : NSControlStateValueOff;
+	if (item.action == @selector(toggleIconBadge:)) {
+		item.state = ArcModIconBadgeShown() ? NSControlStateValueOn : NSControlStateValueOff;
+		return !ArcModOwnIconShown();
+	}
 	return YES;
 }
 @end
@@ -422,9 +465,11 @@ static void ArcModRemoveWindowBadges(void) {
 			if ([child.identifier isEqualToString:@"ArcModBadge"]) [child removeFromSuperview];
 }
 
-static void ArcModEnsureLocalWindow(void) {
+// Arc keeps a closed window around, hidden. Launch counts any window, since a restored one may not be on screen yet.
+static void ArcModEnsureLocalWindow(BOOL onScreen) {
 	BOOL hasBrowserWindow = NO;
 	for (NSWindow *window in NSApp.windows) {
+		if (onScreen && !window.isVisible && !window.isMiniaturized) continue;
 		NSString *name = NSStringFromClass(window.class);
 		if ([name isEqualToString:@"Arc.BrowserWindow"] || [name isEqualToString:@"Arc.LittleBrowserWindow"]) hasBrowserWindow = YES;
 	}
@@ -433,6 +478,23 @@ static void ArcModEnsureLocalWindow(void) {
 		ArcModLog(@"creating local browser window (no account session)");
 		((void (*)(id, SEL))objc_msgSend)(NSApp.delegate, action);
 	}
+}
+
+// Clicking the Dock icon with no window open: Arc leaves this to account state that ArcMod doesn't have, so nothing
+// opened. Let Arc handle it first, then open a window if there still isn't one.
+typedef BOOL (*HandleReopenIMP)(id, SEL, NSApplication *, BOOL);
+static HandleReopenIMP gOriginalHandleReopen;
+static BOOL gLaunchWindowChecked; // until then, launch makes sure there's a window
+static BOOL ArcModHandleReopen(id self, SEL command, NSApplication *application, BOOL hasVisibleWindows) {
+	BOOL handled = gOriginalHandleReopen(self, command, application, hasVisibleWindows);
+	if (!hasVisibleWindows && gLaunchWindowChecked)
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ ArcModEnsureLocalWindow(YES); });
+	return handled;
+}
+
+static void ArcModInstallReopenHook(void) {
+	Method method = class_getInstanceMethod([NSApp.delegate class], @selector(applicationShouldHandleReopen:hasVisibleWindows:));
+	if (method && !gOriginalHandleReopen) gOriginalHandleReopen = (HandleReopenIMP)method_setImplementation(method, (IMP)ArcModHandleReopen);
 }
 
 static void ArcModConsolidateLittleWindows(NSWindow *preferred) {
@@ -476,7 +538,10 @@ static void ArcModInstallMenu(void) {
 	NSMenuItem *marker = [[NSMenuItem alloc] initWithTitle:@"Show ARC MOD in Sidebar" action:@selector(toggleSidebarMarker:) keyEquivalent:@""];
 	marker.target = gMenuTarget;
 	[sub addItem:marker];
-	NSMenuItem *badge = [[NSMenuItem alloc] initWithTitle:@"Show MOD Badge on App Icon" action:@selector(toggleIconBadge:) keyEquivalent:@""];
+	NSMenuItem *own = [[NSMenuItem alloc] initWithTitle:@"Use ArcMod's App Icon" action:@selector(toggleOwnIcon:) keyEquivalent:@""];
+	own.target = gMenuTarget;
+	[sub addItem:own];
+	NSMenuItem *badge = [[NSMenuItem alloc] initWithTitle:@"Show MOD Badge on Arc's Icons" action:@selector(toggleIconBadge:) keyEquivalent:@""];
 	badge.target = gMenuTarget;
 	[sub addItem:badge];
 	NSMenuItem *rename = [[NSMenuItem alloc] initWithTitle:@"Rename App…" action:@selector(renameApp:) keyEquivalent:@""];
@@ -494,9 +559,9 @@ static void ArcModInstallMenu(void) {
 	ArcModLog(@"menu installed");
 }
 
-static void ArcModApplyPerformanceDefaults(NSUserDefaults *defaults) {
-	// These six keys have registered, typed getters in this Arc build. Preserve
-	// unrelated development overrides, then apply the local performance policy.
+static void ArcModApplyFlagOverrides(NSUserDefaults *defaults) {
+	// These keys have registered, typed getters in this Arc build. Preserve
+	// unrelated development overrides, then apply the local policy.
 	NSMutableDictionary<NSString *, NSString *> *overrides = [NSMutableDictionary new];
 	NSString *existing = [defaults stringForKey:@"transientFeatureFlagOverrides"];
 	for (NSString *pair in [existing componentsSeparatedByString:@"|"]) {
@@ -513,6 +578,11 @@ static void ArcModApplyPerformanceDefaults(NSUserDefaults *defaults) {
 		@"enable-git-hub-live-folders": @"false",
 		// Offline LaunchDarkly drops Arc's Metal window background renderer to its false code default.
 		@"metal-window-background-rendering-enabled": @"true",
+		// With both on, Arc makes no page for a restored window's open tab and waits for the engine to hand it back.
+		// Nothing does, so the tab stays empty with no address. Both are off in Arc's code; a saved remote value can
+		// still turn them on.
+		@"use-session-restoration": @"false",
+		@"use-session-restoration-writer": @"false",
 	}];
 	NSMutableArray<NSString *> *pairs = [NSMutableArray new];
 	for (NSString *key in [[overrides allKeys] sortedArrayUsingSelector:@selector(compare:)])
@@ -559,8 +629,29 @@ static NSImage *ArcModRenderedIcon(NSImage *icon, BOOL badge) {
 	return rendered;
 }
 
+// ArcMod's own icon (resources/ArcModIcon.png). It already says "mod", so it never gets the badge.
+static NSImage *ArcModOwnIcon(void) {
+	static NSImage *icon;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		icon = [[NSImage alloc] initWithContentsOfFile:[NSBundle.mainBundle pathForResource:@"ArcModIcon" ofType:@"icns"] ?: @""];
+		icon.size = NSMakeSize(512, 512);
+	});
+	return icon;
+}
+
 static NSImage *ArcModDisplayedIcon(NSImage *icon) {
-	return ArcModRenderedIcon(icon, ArcModIconBadgeShown());
+	NSImage *own = ArcModOwnIconShown() ? ArcModOwnIcon() : nil;
+	return own ?: ArcModRenderedIcon(icon, ArcModIconBadgeShown());
+}
+
+static void ArcModShowDockIcon(NSImage *icon) {
+	if (!icon) return;
+	NSApp.applicationIconImage = icon;
+	if ([NSApp.dockTile.contentView isKindOfClass:NSImageView.class]) {
+		((NSImageView *)NSApp.dockTile.contentView).image = icon;
+		[NSApp.dockTile display];
+	}
 }
 
 // The stored choice is "arc.<icon>" in standard defaults; its art is AppIcon<Icon> in Arc's base assets.
@@ -577,7 +668,6 @@ static BOOL ArcModIsMainBundlePath(NSString *path) {
 }
 
 static NSString *const ArcModBundleIconStampKey = @"ArcModBundleIconStamp";
-static NSString *gLastQueuedIconStamp;
 
 // Rasterize a drawn NSImage into a CGImage-backed copy on the caller thread so the expensive PNG/icns
 // encoding inside -[NSWorkspace setIcon:forFile:options:] can safely run off the main thread.
@@ -593,29 +683,45 @@ static NSImage *ArcModRasterizedIcon(NSImage *image) {
 
 typedef BOOL (*SetIconIMP)(id, SEL, NSImage *, NSString *, NSWorkspaceIconCreationOptions);
 static SetIconIMP gOriginalSetIcon;
+static BOOL gRefreshingAppIcon;   // ArcMod is setting the icon, not Arc
+// Arc writes the bundle's icon on every launch and whenever an icon is chosen, and NSWorkspace encodes every icon
+// size each time (~200 ms of CPU). Skip the write when the bundle already has this icon, and do it off the main
+// thread otherwise. Arc saves a newly chosen icon's name after this call, so read it once that has happened;
+// only the latest call counts.
 static BOOL ArcModSetIcon(id self, SEL command, NSImage *image, NSString *path, NSWorkspaceIconCreationOptions options) {
 	if (!ArcModIsMainBundlePath(path)) return gOriginalSetIcon(self, command, image, path, options);
-	NSString *stored = [NSUserDefaults.standardUserDefaults stringForKey:@"currentAppIconName"];
-	NSString *name = stored.length ? stored : @"arc.original";
-	NSString *stamp = [NSString stringWithFormat:@"%@|%d", name, ArcModIconBadgeShown() ? 1 : 0];
-	NSString *iconFile = [path stringByAppendingPathComponent:@"Icon\r"];
-	static dispatch_queue_t iconQueue;
+	static dispatch_queue_t queue;
 	static dispatch_once_t once;
-	dispatch_once(&once, ^{ iconQueue = dispatch_queue_create("company.thebrowser.Browser.mod.icon", DISPATCH_QUEUE_SERIAL); });
-	if ([NSFileManager.defaultManager fileExistsAtPath:iconFile] &&
-		[[NSUserDefaults.standardUserDefaults stringForKey:ArcModBundleIconStampKey] isEqualToString:stamp]) {
-		return YES;
-	}
-	if ([gLastQueuedIconStamp isEqualToString:stamp]) return YES;
-	gLastQueuedIconStamp = stamp;
-	NSImage *rendered = ArcModRasterizedIcon(ArcModDisplayedIcon(image ?: ArcModStoredAppIcon()));
-	if (!rendered) { gLastQueuedIconStamp = nil; return NO; }
-	ArcModLog(@"app icon: bundle icon %@, badge %@", stored ?: @"default", ArcModIconBadgeShown() ? @"on" : @"off");
-	// Write the Finder bundle icon off the main thread: NSWorkspace PNG-encodes all icns sizes (~200 ms CPU).
-	NSString *pathCopy = [path copy];
-	dispatch_async(iconQueue, ^{
-		if (gOriginalSetIcon(self, command, rendered, pathCopy, options))
-			[NSUserDefaults.standardUserDefaults setObject:stamp forKey:ArcModBundleIconStampKey];
+	dispatch_once(&once, ^{ queue = dispatch_queue_create("company.thebrowser.Browser.mod.icon", DISPATCH_QUEUE_SERIAL); });
+	static NSUInteger latest;
+	NSUInteger request = ++latest;
+	// Arc also sets its icon while launching; after that, it's a choice in Settings → Icon.
+	BOOL chosen = !gRefreshingAppIcon && gLaunchWindowChecked;
+	NSString *bundle = [path copy];
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+		if (request != latest) return;
+		NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+		NSString *name = [defaults stringForKey:@"currentAppIconName"];
+		if (chosen) {
+			[defaults setBool:NO forKey:ArcModOwnIconKey];
+			ArcModShowDockIcon(ArcModDisplayedIcon(image ?: ArcModStoredAppIcon()));
+			ArcModRefreshSettingsPane();
+		}
+		NSString *stored = ArcModOwnIconShown() ? @"arcmod" : name ?: @"default";
+		NSString *stamp = [NSString stringWithFormat:@"%@|%d", stored, ArcModIconBadgeShown()];
+		if ([[defaults stringForKey:ArcModBundleIconStampKey] isEqualToString:stamp] &&
+			[NSFileManager.defaultManager fileExistsAtPath:[bundle stringByAppendingPathComponent:@"Icon\r"]]) return;
+		NSImage *rendered = ArcModRasterizedIcon(ArcModDisplayedIcon(image ?: ArcModStoredAppIcon()));
+		if (!rendered) return;
+		ArcModLog(@"app icon: bundle icon %@, badge %@", stored, ArcModIconBadgeShown() ? @"on" : @"off");
+		// No stamp until the write is done, so one that's interrupted is redone.
+		[defaults removeObjectForKey:ArcModBundleIconStampKey];
+		dispatch_async(queue, ^{
+			BOOL written = gOriginalSetIcon(self, command, rendered, bundle, options);
+			dispatch_async(dispatch_get_main_queue(), ^{
+				if (written && request == latest) [defaults setObject:stamp forKey:ArcModBundleIconStampKey];
+			});
+		});
 	});
 	return YES;
 }
@@ -684,23 +790,19 @@ static void ArcModInstallAppIconHooks(void) {
 }
 
 // Arc writes the chosen icon into the bundle only when the choice changes, and a rebuild replaces the bundle.
-// Show the stored choice (Original by default) in the Dock, and write it to the bundle when it has none yet
+// Show the chosen icon (ArcMod's own by default) in the Dock, and write it to the bundle when it has none yet
 // or the badge setting changed.
 static void ArcModRefreshAppIcon(BOOL rewriteBundle) {
 	NSImage *icon = ArcModDisplayedIcon(ArcModStoredAppIcon());
 	if (!icon) return;
-	NSApp.applicationIconImage = icon;
-	if ([NSApp.dockTile.contentView isKindOfClass:NSImageView.class]) {
-		((NSImageView *)NSApp.dockTile.contentView).image = icon;
-		[NSApp.dockTile display];
-	}
+	ArcModShowDockIcon(icon);
 	NSString *bundle = NSBundle.mainBundle.bundlePath;
-	if (rewriteBundle) {
-		gLastQueuedIconStamp = nil;
-		[NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModBundleIconStampKey];
-	}
-	if (rewriteBundle || ![NSFileManager.defaultManager fileExistsAtPath:[bundle stringByAppendingPathComponent:@"Icon\r"]])
+	if (rewriteBundle) [NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModBundleIconStampKey];
+	if (rewriteBundle || ![NSFileManager.defaultManager fileExistsAtPath:[bundle stringByAppendingPathComponent:@"Icon\r"]]) {
+		gRefreshingAppIcon = YES;
 		[NSWorkspace.sharedWorkspace setIcon:icon forFile:bundle options:0];
+		gRefreshingAppIcon = NO;
+	}
 }
 
 #pragma mark - Updates
@@ -830,32 +932,15 @@ static void ArcModInstallUpdate(void) {
 	ArcModRunInTerminal(repository, command, @"arcmod-update");
 }
 
-// tools/import-arc-data.ts replaces ArcMod's profile, so ArcMod has to be closed while it runs, and so does Arc.
+// The import replaces ArcMod's profile while ArcMod and Arc are closed, so its window is a small app of its own
+// (mods/import/ImportWindow.swift) that asks both to quit and opens ArcMod again at the end.
 static void ArcModImportFromArc(void) {
 	if (!ArcModIsEverydayBuild()) return;
-	NSString *repository = ArcModRepositoryPath();
-	if (!repository) {
-		NSAlert *alert = [NSAlert new];
-		alert.messageText = @"Import from Arc uses the CLI tool";
-		alert.informativeText = @"To copy cookies, site storage, extensions, history and permissions from Arc, run tools/import-arc-data.ts from the ArcMod repository.";
-		[alert addButtonWithTitle:@"Open Instructions"];
-		[alert addButtonWithTitle:@"Cancel"];
-		if ([alert runModal] == NSAlertFirstButtonReturn) {
-			[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/CryogenicPlanet/arc#bring-your-logins-over"]];
-		}
-		return;
-	}
-	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Import your Arc data?";
-	alert.informativeText = @"Terminal copies cookies, site storage, extensions, history and permissions from Arc into ArcMod, so your "
-		@"sites stay signed in. Spaces and Arc account data aren't copied. Your current ArcMod profile is kept as a backup.\n\n"
-		@"Terminal asks ArcMod to quit, then waits for you to quit Arc. ArcMod reopens when it's done.";
-	[alert addButtonWithTitle:@"Import"];
-	[alert addButtonWithTitle:@"Cancel"];
-	if ([alert runModal] != NSAlertFirstButtonReturn) return;
-	NSString *command = [NSString stringWithFormat:@"bun tools/import-arc-data.ts --quit-arcmod --relaunch --app %@",
-		ArcModShellQuoted(NSBundle.mainBundle.bundlePath)];
-	ArcModRunInTerminal(repository, command, @"arcmod-import");
+	NSURL *window = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/ArcMod Import.app"];
+	[NSWorkspace.sharedWorkspace openApplicationAtURL:window configuration:[NSWorkspaceOpenConfiguration configuration]
+		completionHandler:^(__unused NSRunningApplication *app, NSError *error) {
+			if (error) dispatch_async(dispatch_get_main_queue(), ^{ ArcModAlert(@"Couldn't open the import window", error.localizedDescription); });
+		}];
 }
 
 #pragma mark - Settings → ArcMod
@@ -980,7 +1065,9 @@ static NSView *ArcModBuildSettingsPane(void) {
 		ArcModSettingsLabel(@"Appearance", 13, NSFontWeightSemibold, NSColor.labelColor),
 		ArcModSettingsGroup(@[
 			ArcModSettingsRow(@"Show ARC MOD in the sidebar", nil, ArcModSettingsSwitch(ArcModSidebarMarkerShown(), @selector(setSidebarMarker:), !agent)),
-			ArcModSettingsRow(@"Show the MOD badge on the app icon", nil, ArcModSettingsSwitch(ArcModIconBadgeShown(), @selector(setIconBadge:), YES)),
+			ArcModSettingsRow(@"Use ArcMod's app icon", @"Off: the icon chosen in Settings → Icon. Choosing a different one there turns this off.",
+				ArcModSettingsSwitch(ArcModOwnIconShown(), @selector(setOwnIcon:), YES)),
+			ArcModSettingsRow(@"Show the MOD badge on Arc's icons", nil, ArcModSettingsSwitch(ArcModIconBadgeShown(), @selector(setIconBadge:), !ArcModOwnIconShown())),
 			ArcModSettingsRow(@"App name", @"Shown in the menu bar, Dock and Finder from the next launch. Your data stays where it is.", nameControl),
 		]),
 		ArcModSettingsLabel(@"Little Arc", 13, NSFontWeightSemibold, NSColor.labelColor),
@@ -1004,9 +1091,7 @@ static NSView *ArcModBuildSettingsPane(void) {
 		]),
 		ArcModSettingsLabel(@"Your data", 13, NSFontWeightSemibold, NSColor.labelColor),
 		ArcModSettingsGroup(@[
-			ArcModSettingsRow(@"Import from Arc", ArcModRepositoryPath()
-				? @"Copies cookies, site storage, extensions, history and permissions from Arc, so your sites stay signed in. Terminal walks you through it."
-				: @"Copies cookies, site storage, extensions, history and permissions from Arc using tools/import-arc-data.ts from the ArcMod repository.",
+			ArcModSettingsRow(@"Import from Arc", @"Brings over your logins, spaces, folders, tabs, history, extensions and settings. Arc isn't changed.",
 				ArcModSettingsButton(@"Import…", @selector(importFromArc:), ArcModIsEverydayBuild())),
 		]),
 		ArcModSettingsLabel(@"Updates", 13, NSFontWeightSemibold, NSColor.labelColor),
@@ -1097,6 +1182,10 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 	dispatch_async(dispatch_get_main_queue(), ^{ ArcModShowSettingsPaneIn(toolbar); });
 }
 - (void)setSidebarMarker:(NSSwitch *)sender { ArcModSetSidebarMarkerShown(sender.state == NSControlStateValueOn); }
+- (void)setOwnIcon:(NSSwitch *)sender {
+	ArcModSetOwnIconShown(sender.state == NSControlStateValueOn);
+	dispatch_async(dispatch_get_main_queue(), ^{ ArcModRefreshSettingsPane(); }); // the badge switch follows this one
+}
 - (void)setIconBadge:(NSSwitch *)sender { ArcModSetIconBadgeShown(sender.state == NSControlStateValueOn); }
 - (void)setOneLittleArc:(NSSwitch *)sender { ArcModSetOneLittleArc(sender.state == NSControlStateValueOn); }
 - (void)setTidyTabs:(NSSwitch *)sender { ArcModSetTidyTabsOn(sender.state == NSControlStateValueOn); }
@@ -1255,8 +1344,9 @@ static NSArray<NSString *> *ArcModWithLaunchSwitches(NSArray<NSString *> *argv) 
 		[result addObject:argument];
 	}
 	if (!result.count) [result addObject:NSProcessInfo.processInfo.arguments.firstObject ?: @"Arc"];
-	NSMutableArray<NSString *> *wanted = [@[@"--no-default-browser-check", @"--disable-sync",
-		@"--disable-background-networking"] mutableCopy];
+	NSMutableArray<NSString *> *wanted = [@[@"--no-default-browser-check", @"--disable-sync"] mutableCopy];
+	// Only for agents' quiet test runs: it also stops extension updates and Safe Browsing's lists.
+	if (ArcModAgentSession().length) [wanted addObject:@"--disable-background-networking"];
 	if (!everyday) [wanted insertObject:@"--use-mock-keychain" atIndex:0];
 	if (rules.length) [wanted addObject:[@"--host-resolver-rules=" stringByAppendingString:rules]];
 	NSUInteger insertAt = 1;
@@ -1294,7 +1384,7 @@ static void ArcModAddLaunchSwitches(void) {
 	NSMutableSet<NSString *> *present = [NSMutableSet new];
 	for (NSString *argument in arguments) [present addObject:ArcModSwitchName(argument)];
 	NSMutableSet<NSString *> *required = [NSMutableSet setWithArray:@[@"no-default-browser-check", @"disable-sync",
-		@"disable-background-networking", @"host-resolver-rules"]];
+		@"host-resolver-rules"]];
 	const BOOL everyday = ArcModIsEverydayBuild();
 	if (!everyday) [required addObject:@"use-mock-keychain"];
 	if ([required isSubsetOfSet:present] && !(everyday && [present containsObject:@"use-mock-keychain"])) return;
@@ -1367,6 +1457,76 @@ static void ArcModEnsureKeychainProfile(void) {
 	exit(0);
 }
 
+// AppleScript's "execute javascript". Arc answers the command (with no result) before it pauses it, so the script
+// waited for an answer that had already gone. Why Arc gives no result isn't known yet: it happens with Chromium's
+// "Allow JavaScript from Apple Events" on, with --enable-applescript-javascript, and on Arc's own engine, and the
+// engine is never asked. ArcMod keeps that early answer until Arc has paused the command, then gives it, with an
+// error instead of a hang.
+typedef void (*ExecuteJavascriptIMP)(id, SEL, NSScriptCommand *);
+typedef void (*ResumeCommandIMP)(id, SEL, id);
+static ExecuteJavascriptIMP gOriginalExecuteJavascript;
+static ResumeCommandIMP gOriginalResumeCommand;
+// Main thread only: AppleScript commands and their handlers run there.
+static NSScriptCommand *gJavaScriptCommand;
+static BOOL gJavaScriptAnsweredEarly;
+static id gJavaScriptEarlyResult;
+
+static void ArcModResumeCommand(NSScriptCommand *self, SEL command, id result) {
+	if (self != nil && self == gJavaScriptCommand) {
+		gJavaScriptAnsweredEarly = YES;
+		gJavaScriptEarlyResult = result;
+		return;
+	}
+	gOriginalResumeCommand(self, command, result);
+}
+
+static void ArcModFailJavaScript(NSScriptCommand *script) {
+	script.scriptErrorNumber = -10004; // errAEPrivilegeError
+	script.scriptErrorString = @"ArcMod couldn't run JavaScript in this tab: AppleScript's execute javascript doesn't work "
+		@"in ArcMod yet.";
+}
+
+static void ArcModExecuteJavascript(id self, SEL command, NSScriptCommand *script) {
+	// Saved and put back, in case Arc runs another script command inside this one.
+	NSScriptCommand *outerCommand = gJavaScriptCommand;
+	BOOL outerAnswered = gJavaScriptAnsweredEarly;
+	id outerResult = gJavaScriptEarlyResult;
+	gJavaScriptCommand = script;
+	gJavaScriptAnsweredEarly = NO;
+	gJavaScriptEarlyResult = nil;
+	gOriginalExecuteJavascript(self, command, script);
+	const BOOL answered = gJavaScriptAnsweredEarly;
+	id result = gJavaScriptEarlyResult;
+	gJavaScriptCommand = outerCommand;
+	gJavaScriptAnsweredEarly = outerAnswered;
+	gJavaScriptEarlyResult = outerResult;
+	if (!answered) {
+		// Arc has a path that pauses the command and never answers. Resuming a command that has already finished does
+		// nothing, so this only ends one that is still waiting.
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+			ArcModFailJavaScript(script);
+			gOriginalResumeCommand(script, @selector(resumeExecutionWithResult:), nil);
+		});
+		return;
+	}
+	if (!result) ArcModFailJavaScript(script);
+	ArcModLog(@"applescript: answered execute javascript after Arc paused it (%@)", result ? @"result" : @"no result");
+	dispatch_async(dispatch_get_main_queue(), ^{ gOriginalResumeCommand(script, @selector(resumeExecutionWithResult:), result); });
+}
+
+static void ArcModInstallAppleScriptFix(void) {
+	Class tab = NSClassFromString(@"Arc.AppleScriptTabWrapper");
+	Method execute = tab ? class_getInstanceMethod(tab, NSSelectorFromString(@"executeJavascript:")) : NULL;
+	Method resume = class_getInstanceMethod(NSScriptCommand.class, @selector(resumeExecutionWithResult:));
+	if (!execute || !resume || strcmp(method_getTypeEncoding(execute), "v24@0:8@16") != 0) {
+		ArcModLog(@"applescript: execute javascript not found; left as is");
+		return;
+	}
+	if (gOriginalExecuteJavascript) return;
+	gOriginalResumeCommand = (ResumeCommandIMP)method_setImplementation(resume, (IMP)ArcModResumeCommand);
+	gOriginalExecuteJavascript = (ExecuteJavascriptIMP)method_setImplementation(execute, (IMP)ArcModExecuteJavascript);
+}
+
 __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModEnsureSingleInstance();
 	ArcModEnsureKeychainProfile();
@@ -1377,7 +1537,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModInstallServicePolicy();
 	ArcModInstallAppIconHooks();
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-	ArcModApplyPerformanceDefaults(defaults);
+	ArcModApplyFlagOverrides(defaults);
 	for (NSString *key in @[@"cloudKitSyncEnabled", @"firebaseSyncEnabled", @"shouldShareUsageData", @"arcMaxAutoOptInEnabled",
 		@"instantLinksEnabled", @"askOnPageEnabled", @"hoverCardsEnabled",
 		@"renameDownloadsEnabled", @"gptSiteSearchEnabled", @"calendarPreviewEnabled", @"gmailPreviewEnabled",
@@ -1396,12 +1556,19 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	[defaults setBool:YES forKey:@"shouldSkipUnboxingVideo"];
 	// Little Arc can become key/main but is absent from Arc's AppleScript window
 	// inventory. Route external links through ordinary windows for agent sessions.
-	[defaults setBool:!ArcModAgentSession().length forKey:@"openExternalLinksInLittleBrowserEnabled"];
+	// Otherwise on by default, once: Arc's Settings can turn it off.
+	if (ArcModAgentSession().length) [defaults setBool:NO forKey:@"openExternalLinksInLittleBrowserEnabled"];
+	else if (![defaults boolForKey:@"ArcModLittleArcLinksDefaulted"]) {
+		[defaults setBool:YES forKey:@"openExternalLinksInLittleBrowserEnabled"];
+		[defaults setBool:YES forKey:@"ArcModLittleArcLinksDefaulted"];
+	}
 	[defaults setDouble:0 forKey:@"datadogTracesSamplingRate"];
 	ArcModLog(@"loaded into %s (main image slide 0x%lx)", _dyld_get_image_name(0), (unsigned long)_dyld_get_image_vmaddr_slide(0));
 	[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidFinishLaunchingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
 		ArcModLog(@"didFinishLaunching, NSApp class = %@", NSStringFromClass([NSApp class]));
 		ArcModInstallHooks();
+		ArcModInstallReopenHook();
+		ArcModInstallAppleScriptFix();
 		ArcModRefreshAppIcon(NO);
 		ArcModApplyAppName();
 		// At most one release check a day: 15 s after launch, then whenever the hourly timer finds the last one stale.
@@ -1414,7 +1581,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		[NSTimer scheduledTimerWithTimeInterval:60 * 60 repeats:YES block:^(__unused NSTimer *timer) { checkIfDue(); }];
 		// With "restore windows" on, give Arc's own restore time first so a slow launch doesn't get an extra window.
 		int64_t fallback = [NSUserDefaults.standardUserDefaults boolForKey:@"arc_quitAlwaysKeepsWindows"] ? 3 : 1;
-		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, fallback * (int64_t)NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModEnsureLocalWindow(); });
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, fallback * (int64_t)NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModEnsureLocalWindow(NO); gLaunchWindowChecked = YES; });
 		// Arc rebuilds its main menu after launch; install once it has settled, and again later as a fallback.
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModInstallMenu(); ArcModInstallWindowBadges(); });
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModInstallMenu(); ArcModInstallWindowBadges(); });

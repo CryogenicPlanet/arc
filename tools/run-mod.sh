@@ -99,7 +99,7 @@ defaults write "$DOMAIN" cloudKitSyncEnabled -bool false
 defaults write "$DOMAIN" firebaseSyncEnabled -bool false
 
 SERVICE_RULES="$(/usr/libexec/PlistBuddy -c 'Print :ArcModHostResolverRules' "$APP/Contents/Info.plist")"
-ARGS=(--no-default-browser-check ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} --disable-sync --disable-background-networking "--host-resolver-rules=$SERVICE_RULES")
+ARGS=(--no-default-browser-check ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} --disable-sync "--host-resolver-rules=$SERVICE_RULES")
 # Test and agent builds hold disposable data under Chromium's fixed test key, so they never ask for the
 # Keychain. The everyday ArcMod uses Arc's Keychain item, like Arc (ArcMod.dylib also enforces both).
 if [[ -n "$AGENT" || $VALIDATION == 1 ]]; then ARGS=(--use-mock-keychain "${ARGS[@]}"); fi
@@ -107,7 +107,8 @@ if [[ -n "$AGENT" ]]; then
   CHROMIUM_DATA="$DATA/Agent Chromium Data"
   mkdir -p "$CHROMIUM_DATA"
   chmod 700 "$DATA" "$CHROMIUM_DATA"
-  ARGS+=("--user-data-dir=$CHROMIUM_DATA")
+  # Quiet test runs; elsewhere it would stop extension updates and Safe Browsing's lists.
+  ARGS+=(--disable-background-networking "--user-data-dir=$CHROMIUM_DATA")
   if [[ -n "$CDP_PORT" ]]; then ARGS+=(--remote-debugging-address=127.0.0.1 "--remote-debugging-port=$CDP_PORT"); fi
 fi
 

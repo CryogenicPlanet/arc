@@ -3,12 +3,12 @@
 // 1.168.0, else the copy in bin/).
 //   - own bundle id (company.thebrowser.Browser.mod) and Sparkle auto-update disabled
 //   - arm64 executable, required ArcMod.dylib, fingerprinted local UI/URL/single-Little-Arc patches
-//   - every nested binary re-signed ad hoc, inside-out, WITHOUT hardened runtime (so no library
-//     validation) and without Arc's restricted entitlements (iCloud, keychain groups, push)
+//   - every nested binary re-signed inside-out (ad hoc, or the everyday ArcMod with this Mac's own Apple
+//     Development certificate), WITHOUT hardened runtime (so no library validation) and without Arc's restricted entitlements (iCloud, keychain groups, push)
 // /Applications/Arc.app is never modified.
 //
 //   bun tools/build-mod.ts [--source /Applications/Arc.app] [--validation | --agent <slug>]
-//                          [--engine <ArcCore.framework> | --engine release]   (Arc Engine; see README)
+//                          [--engine <ArcCore.framework> | release | arc]   (Arc Engine; see README)
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -16,12 +16,15 @@ import { homedir } from "node:os";
 import { hostResolverRules, servicePolicyHeader } from "./service-policy";
 import { shortcutPolicyHeader } from "./shortcut-policy";
 import { defaultArcSource } from "./arc-source";
-import { fetchEngine } from "./fetch-engine";
+import { engineRelease, fetchEngine } from "./fetch-engine";
 import { finalApp, installedApp, runningAt, stagedApp, swapInStagedApp } from "./build-paths";
 import { describeArgs } from "./update";
+import { buildImportApp } from "./build-import-app";
+import { writeAppIcon } from "./app-icon";
 import { verifyShippedShortcutCoverage } from "./shortcut-coverage";
 import { parseBuildOptions } from "./agent-session";
 import { acquireLease } from "./agent-lease";
+import { liveTestVerdict } from "./live/results";
 
 // All bundles share generated headers/dylib, so serialize complete builds.
 const buildLease = acquireLease("global", join(homedir(), ".arcmod", "build-locks"));
@@ -29,8 +32,32 @@ process.on("exit", () => buildLease.release());
 const root = join(import.meta.dir, "..");
 const options = parseBuildOptions(Bun.argv.slice(2));
 const { session } = options;
+// The everyday ArcMod, installed or --debug: both open the user's own profile.
+const EVERYDAY = session.agent === undefined && session.appName === "ArcMod" && !options.dist;
+// Which engine an ArcMod app was built with: "arc", "release", "custom" or the path it came from.
+const engineName = (app: string): string | undefined => {
+  const result = Bun.spawnSync(["plutil", "-extract", "ArcModBuildEngine", "raw", join(app, "Contents/Info.plist")], { stdout: "pipe", stderr: "ignore" });
+  return result.success ? result.stdout.toString().trim() : undefined;
+};
+// The installed ArcMod's engine. A path may hold a newer compile by now, so take the copy inside the app itself.
+const installedEngine = (): string | undefined => {
+  const engine = engineName(installedApp());
+  return engine === undefined || engine === "arc" || engine === "release" ? engine : join(installedApp(), "Contents/Frameworks/ArcCore.framework");
+};
+// ArcMod's own changes to Arc: the patches and what goes into ArcMod.dylib.
+const APP_CHANGES = ((): string => {
+  const files = [...["hello", "local"].flatMap((name) => readdirSync(join(root, "mods", name)).filter((file) => /(?<!\.test)\.[mh]$/.test(file)).map((file) => join("mods", name, file))),
+    ...readdirSync(join(root, "tools")).filter((file) => /^(patch-local-mode|insert-dylib|service-policy|shortcut-policy|[a-z-]+-bridge)\.ts$/.test(file)).map((file) => join("tools", file))].toSorted();
+  const hash = new Bun.CryptoHasher("sha256");
+  files.forEach((file) => { hash.update(`${file}\n`).update(readFileSync(join(root, file))); });
+  return hash.digest("hex").slice(0, 16);
+})();
+const installedChanges = (): string => Bun.spawnSync(["plutil", "-extract", "ArcModAppChanges", "raw", join(installedApp(), "Contents/Info.plist")], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
+const requested = options.engine ?? (EVERYDAY ? installedEngine() : undefined);
+const engineChoice = requested === "arc" ? undefined : requested;
 // --engine release: the Arc Engine release this commit pins, downloaded and checked by tools/fetch-engine.ts.
-const ENGINE = options.engine === "release" ? await fetchEngine() : options.engine === undefined ? undefined : resolve(options.engine);
+// --engine arc: Arc's own. Without --engine, the everyday ArcMod keeps the engine it has.
+const ENGINE = engineChoice === "release" ? await fetchEngine() : engineChoice === undefined ? undefined : resolve(engineChoice);
 // Without --source: the installed Arc while it's still 1.168.0, else the copy in bin/.
 const SOURCE = Bun.argv.includes("--source") ? options.source : defaultArcSource();
 const { appName, bundleId: MOD_BUNDLE_ID } = session;
@@ -94,6 +121,29 @@ sh([
   join(root, "mods/local/ShortcutPolicy.m"), join(root, "mods/local/TidyTabs.m"),
 ]);
 
+// Chromium upgrades a profile in place, and an older one then drops what it can't read.
+const major = (version: string): number => Number.parseInt(version, 10);
+if (EVERYDAY) {
+  const framework = ENGINE ?? join(SOURCE, "Contents/Frameworks/ArcCore.framework");
+  const version = sh(["plutil", "-extract", "CFBundleShortVersionString", "raw", join(framework, "Versions/A/Resources/Info.plist")]).trim();
+  const last = join(homedir(), "Library/Application Support/ArcMod/User Data/Last Version");
+  const profile = existsSync(last) ? readFileSync(last, "utf8").trim() : "";
+  if (major(version) < major(profile)) {
+    throw new Error(`your ArcMod profile was last opened by Chromium ${profile}, and this engine is ${version}: going back would lose data. Use --engine with that version or a newer one`);
+  }
+}
+
+// A new engine goes into the everyday ArcMod, or a release, only after it has passed the live tests.
+if ((EVERYDAY || options.dist) && ENGINE !== undefined && options.untested !== true) {
+  const engineId = (framework: string): string => Bun.spawnSync(["dwarfdump", "--uuid", "--arch", "arm64", join(framework, "Versions/A/ArcCore")]).stdout.toString().split(/\s+/)[1] ?? "unknown";
+  const current = join(installedApp(), "Contents/Frameworks/ArcCore.framework");
+  const id = engineId(ENGINE);
+  if (options.dist || !existsSync(current) || engineId(current) !== id || installedChanges() !== APP_CHANGES) {
+    const verdict = liveTestVerdict(id, APP_CHANGES);
+    if (verdict !== undefined) throw new Error(`${verdict}. Build the test app with it (--validation --engine ${ENGINE}), then run: bun run test:live. To skip this, add --untested`);
+  }
+}
+
 step(`APFS-clone app → ${relative(root, OUT)}`);
 rmSync(OUT, { recursive: true, force: true });
 sh(["cp", "-cR", SOURCE, OUT]);
@@ -112,7 +162,13 @@ if (ENGINE !== undefined) {
     throw new Error(`this engine keeps keys under "Chromium Safe Storage", so the everyday ArcMod couldn't read its profile; `
       + "use Arc's engine or an Arc Engine build from eabe48ea on (`./package-engine.sh`)");
   }
-  step(`engine → ${ENGINE}`);
+  // Arc Engine v0.2.0 can't read a profile that Arc's engine wrote: it would sign you out and reset your extensions.
+  if (MOD_BUNDLE_ID === "company.thebrowser.Browser.mod" && engineChoice === "release" && engineRelease.tag === "v0.2.0") {
+    throw new Error("Arc Engine v0.2.0 is for test builds only (--validation); the everyday ArcMod needs a newer one");
+  }
+  const uuid = (binary: string): string => Bun.spawnSync(["dwarfdump", "--uuid", binary]).stdout.toString().split(" ")[1] ?? "unknown";
+  const before = join(FINAL, "Contents/Frameworks/ArcCore.framework/Versions/A/ArcCore");
+  step(`engine → ${ENGINE} (${uuid(engineBinary)}${existsSync(before) ? uuid(before) === uuid(engineBinary) ? ", unchanged" : `, was ${uuid(before)}` : ""})`);
   const frameworks = join(OUT, "Contents/Frameworks/ArcCore.framework");
   rmSync(frameworks, { recursive: true, force: true });
   sh(["cp", "-cR", ENGINE, frameworks]);
@@ -137,6 +193,11 @@ plutil("-replace", "SUFeedURL", "-string", "https://127.0.0.1:9/arcmod-updates-d
 // tells it about changes by a notification name the real Arc's plug-in also receives. ArcMod's dylib
 // badges the bundle's own custom icon instead, which the Dock uses once the plug-in is gone.
 plutil("-remove", "NSDockTilePlugIn");
+// ArcMod's own icon, which Finder, the DMG and the Dock show before ArcMod has run. Arc's asset catalog icon
+// (CFBundleIconName) would win over it.
+writeAppIcon(join(OUT, "Contents/Resources/ArcModIcon.icns"));
+plutil("-replace", "CFBundleIconFile", "-string", "ArcModIcon");
+plutil("-remove", "CFBundleIconName");
 // The shown name is the localized CFBundleName (ArcMod menu → Rename App…). Arc names its data folder after
 // the unlocalized CFBundleName, so renaming never moves the data. Only the normal ArcMod can be renamed.
 plutil("-insert", "LSHasLocalizedDisplayName", "-bool", "YES");
@@ -144,7 +205,8 @@ plutil("-insert", "LSHasLocalizedDisplayName", "-bool", "YES");
 const describe = options.version
   ?? Bun.spawnSync(["git", "-C", root, "describe", "--tags", "--always", "--dirty", ...describeArgs]).stdout.toString().trim();
 plutil("-insert", "ArcModVersion", "-string", describe || "unknown");
-plutil("-insert", "ArcModBuildEngine", "-string", options.engine === "release" ? "release" : options.dist ? (ENGINE ? "custom" : "arc") : ENGINE ?? "arc");
+plutil("-insert", "ArcModBuildEngine", "-string", engineChoice === "release" ? "release" : options.dist ? (ENGINE ? "custom" : "arc") : ENGINE ? engineName(resolve(ENGINE, "../../..")) ?? ENGINE : "arc");
+plutil("-insert", "ArcModAppChanges", "-string", APP_CHANGES);
 if (!options.dist) plutil("-insert", "ArcModRepository", "-string", root);
 // The everyday ArcMod uses the Keychain, not Chromium's test key (tools/keychain-profile.ts checks for this).
 if (MOD_BUNDLE_ID === "company.thebrowser.Browser.mod") plutil("-insert", "ArcModKeychain", "-bool", "YES");
@@ -174,8 +236,25 @@ console.log(`  ${sh(["bun", join(root, "tools/patch-local-mode.ts"), exe]).trim(
 console.log(`  ${sh(["bun", join(root, "tools/insert-dylib.ts"), exe, DYLIB_INSTALL, "--strong"]).trim()}`);
 sh(["cp", dylib, join(OUT, "Contents/Frameworks/ArcMod.dylib")]);
 
+// Test and agent builds never hold real sessions, so only the everyday ArcMod can import.
+if (MOD_BUNDLE_ID === "company.thebrowser.Browser.mod") {
+  step("import window → Contents/Helpers");
+  buildImportApp(join(OUT, "Contents/Helpers"), join(OUT, "Contents/Resources/ArcModIcon.icns"));
+}
+
 // Inside-out: loose Mach-O files that aren't a bundle's main executable, then bundles deepest first.
-step("re-sign ad hoc, inside-out (no hardened runtime, no entitlements)");
+// macOS recognizes an ad hoc app only by the hash of that one build, so "Always Allow" for the Keychain, and camera and
+// microphone permission, would end with every build. With a certificate they carry over. A certificate holds a person's
+// name, so builds for others (--dist) never use one. ARCMOD_SIGN_IDENTITY picks another; "-" is ad hoc.
+const signingIdentity = (): string => {
+  if (options.dist) return "-";
+  const chosen = process.env.ARCMOD_SIGN_IDENTITY;
+  if (chosen !== undefined && chosen !== "") return chosen;
+  if (!EVERYDAY) return "-";
+  return /\b([0-9A-F]{40}) "Apple Development: /.exec(sh(["security", "find-identity", "-v", "-p", "codesigning"], { quiet: true }))?.[1] ?? "-";
+};
+const IDENTITY = signingIdentity();
+step(`re-sign ${IDENTITY === "-" ? "ad hoc" : "with this Mac's Apple Development certificate"}, inside-out (no hardened runtime, no entitlements)`);
 const all = walk(OUT);
 const bundles = all.filter((p) => CODE_BUNDLE.test(p) && statSync(p).isDirectory() && p !== OUT);
 const bundleMains = new Set(
@@ -186,7 +265,7 @@ const bundleMains = new Set(
 );
 const loose = all.filter((p) => !bundleMains.has(p) && !p.startsWith(exe) && isMachO(p));
 const ordered = [...loose.toSorted((a, b) => depth(b) - depth(a)), ...bundles.toSorted((a, b) => depth(b) - depth(a)), OUT];
-const sign = (p: string): void => void sh(["codesign", "--force", "--sign", "-", "--timestamp=none", p], { quiet: true });
+const sign = (p: string): void => void sh(["codesign", "--force", "--sign", IDENTITY, "--timestamp=none", p], { quiet: true });
 ordered.forEach((p) => {
   sign(p);
   console.log(`  signed ${relative(OUT, p) || "ArcMod.app"}`);
