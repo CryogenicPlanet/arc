@@ -231,6 +231,20 @@ browsers don't take focus or touch your own ArcMod windows. To turn the tools of
 **Settings → ArcMod → Agent browser tools**; `open_session` then refuses.
 [computer-use-tools.md](notes/computer-use-tools.md) covers every tool and its limits.
 
+### Playwright, on ArcMod instead of Chrome
+
+`tools/playwright-arcmod.ts` runs Playwright's MCP server ([`@playwright/mcp`](https://github.com/microsoft/playwright-mcp))
+on an agent ArcMod instead of Chrome. Use it in place of the Playwright plugin:
+
+```sh
+claude plugin disable playwright@claude-plugins-official
+claude mcp add -s user playwright -- /absolute/path/to/bun /absolute/path/to/arc/tools/playwright-arcmod.ts
+```
+
+On first use it builds the agent ArcMod `playwright` on the release engine. Then it starts it in the background with
+its own profile and attaches Playwright over CDP on port 9333 (`ARCMOD_PLAYWRIGHT_PORT` picks another). The agent
+browser never takes focus, and it stays running for the next session. Your own ArcMod isn't touched.
+
 ### Your own ArcMod, from DevTools tools
 
 Tools that drive a running Chrome over the DevTools protocol, such as
