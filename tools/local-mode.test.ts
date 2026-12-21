@@ -6,8 +6,10 @@ import { hostResolverRules } from "./service-policy";
 import { shortcutBridge, shortcutBridgeOffset, shortcutBridgeSymbol } from "./shortcut-bridge";
 import { localCloseBridge, localCloseBridgeOffset } from "./local-close-bridge";
 import { littleArcBridge, littleArcBridgeAddress, littleArcVariable } from "./little-arc-bridge";
+import { savedIconsBridge, savedIconsBridgeAddress } from "./saved-icons-bridge";
 
 const littleArcBridgeOffset = Number(littleArcBridgeAddress - 0x100000000n);
+const savedIconsBridgeOffset = Number(savedIconsBridgeAddress - 0x100000000n);
 
 const binary = join(import.meta.dir, "../bin/Arc.arm64");
 describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () => {
@@ -20,8 +22,8 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
     expect(Bun.hash(original)).toBe(originalDigest);
     const changed: number[] = [];
     original.forEach((byte, i) => { if (byte !== patched[i]) changed.push(i); });
-    expect(changed.length).toBe(321);
-    expect(changed.every((i) => i === 0x186b3ec || i === 0x1af800 || i === 0x31cb04 || (i >= 0x313cd0 && i < 0x313cd4) || (i >= shortcutBridgeOffset && i < shortcutBridgeOffset + shortcutBridge.length) || (i >= localCloseBridgeOffset && i < localCloseBridgeOffset + localCloseBridge.length) || (i >= 0x2a3ade8 && i < 0x2a3adec) || (i >= 0x2ab2f48 && i < 0x2ab2f4c) || (i >= 0x2a75744 && i < 0x2a75770) || (i >= 0x2a7cb60 && i < 0x2a7cb64) || (i >= littleArcBridgeOffset && i < littleArcBridgeOffset + littleArcBridge.length) || (i >= 0xdab528 && i < 0xdab52c) || i === 0x143426c || (i >= 0x1f5f79c && i < 0x1f5f7a4) || (i >= 0x1eee7f0 && i < 0x1eee7f4) || (i >= 0x29ce544 && i < 0x29ce548) || (i >= 0x1dd7c6c && i < 0x1dd7c70) || (i >= 0x290c870 && i < 0x290c874) || (i >= 0x2a98a78 && i < 0x2a98a7c) || (i >= 0xf81a9c && i < 0xf81aa0) || (i >= 0xfcc078 && i < 0xfcc07c))).toBe(true);
+    expect(changed.length).toBe(411);
+    expect(changed.every((i) => i === 0x186b3ec || i === 0x1af800 || i === 0x31cb04 || (i >= 0x313cd0 && i < 0x313cd4) || (i >= shortcutBridgeOffset && i < shortcutBridgeOffset + shortcutBridge.length) || (i >= localCloseBridgeOffset && i < localCloseBridgeOffset + localCloseBridge.length) || (i >= 0x2a3ade8 && i < 0x2a3adec) || (i >= 0x2ab2f48 && i < 0x2ab2f4c) || (i >= 0x2a75744 && i < 0x2a75770) || (i >= 0x2a7cb60 && i < 0x2a7cb64) || (i >= littleArcBridgeOffset && i < littleArcBridgeOffset + littleArcBridge.length) || (i >= 0x2dd24ac && i < 0x2dd24b0) || (i >= 0x23113c && i < 0x231140) || (i >= savedIconsBridgeOffset && i < savedIconsBridgeOffset + savedIconsBridge.length) || (i >= 0xdab528 && i < 0xdab52c) || i === 0x143426c || (i >= 0x1f5f79c && i < 0x1f5f7a4) || (i >= 0x1eee7f0 && i < 0x1eee7f4) || (i >= 0x29ce544 && i < 0x29ce548) || (i >= 0x1dd7c6c && i < 0x1dd7c70) || (i >= 0x290c870 && i < 0x290c874) || (i >= 0x2a98a78 && i < 0x2a98a7c) || (i >= 0xf81a9c && i < 0xf81aa0) || (i >= 0xfcc078 && i < 0xfcc07c))).toBe(true);
     // The new call must destroy the optional session, and the branch must reach local bootstrap.
     const target = (offset: number): number => {
       const immediate = patched.readUInt32LE(offset) & 0x3ffffff;
@@ -30,6 +32,18 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
     };
     expect(target(0x2a75758)).toBe(0x733c);
     expect(target(0x2a7575c)).toBe(0x2a75868);
+    // Saved icons: only the last step of the no-session path changes, and the bridge rejoins at the function's return.
+    expect(target(0x2dd24ac)).toBe(savedIconsBridgeOffset);
+    expect(target(savedIconsBridgeOffset + 0x10)).toBe(0x5134);
+    expect(target(savedIconsBridgeOffset + 0x30)).toBe(target(0x2dd4a04)); // the same allocation and enum tag calls
+    expect(target(savedIconsBridgeOffset + 0x54)).toBe(target(0x2dd4a34)); // as Arc's own sender, with the same tag
+    expect(patched.readUInt32LE(savedIconsBridgeOffset + 0x50)).toBe(original.readUInt32LE(0x2dd4a30));
+    expect(target(savedIconsBridgeOffset + 0x58)).toBe(0x2dd27b0);
+    expect(savedIconsBridge.length).toBe(0x5c);
+    // The quit warning: one skipped account check.
+    expect(patched.readUInt32LE(0x23113c)).toBe(0xd503201f);
+    expect(savedIconsBridgeOffset).toBeGreaterThanOrEqual(littleArcBridgeOffset + littleArcBridge.length);
+    expect(savedIconsBridgeOffset + savedIconsBridge.length).toBeLessThanOrEqual(0x4154000);
     // Little Arc: the site branches to the bridge; one Little Arc by default, Arc's own check when the variable is set.
     expect(target(0x2a7cb60)).toBe(littleArcBridgeOffset);
     expect(target(littleArcBridgeOffset + 4)).toBe(0x35ad864); // getenv stub
@@ -149,7 +163,7 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
   });
 
   test("rejects drift in either performance fingerprint", () => {
-    for (const offset of [0xdab524, 0x1434264, 0xf81a9c, 0xfcc078, 0x313cd0, 0x2a3ade8, 0x2ab2f48]) {
+    for (const offset of [0xdab524, 0x2dd2494, 0x1434264, 0xf81a9c, 0xfcc078, 0x313cd0, 0x2a3ade8, 0x2ab2f48]) {
       const mismatch = Buffer.from(original);
       mismatch[offset] = 0;
       const digest = Bun.hash(mismatch);

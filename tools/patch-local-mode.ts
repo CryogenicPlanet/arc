@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { shortcutBridge, shortcutBridgeOffset } from "./shortcut-bridge";
 import { localCloseBridge, localCloseBridgeOffset } from "./local-close-bridge";
 import { finalApp, stagedApp } from "./build-paths";
+import { savedIconsBridge, savedIconsBridgeAddress, savedIconsOriginal, savedIconsReplacement, savedIconsSite } from "./saved-icons-bridge";
 import { littleArcBridge, littleArcBridgeAddress, littleArcOriginal, littleArcSiteReplacement } from "./little-arc-bridge";
 
 type Patch = { readonly address: bigint; readonly original: Buffer; readonly replacement: Buffer };
@@ -129,11 +130,18 @@ disabledSentryStart.set(Buffer.from("1f2003d5", "hex"), 12); // nop (was bl Sent
 const analyticsLiveInit = Buffer.from("ff0302d1fd7b07a9fdc30191e80300910e000094a8b201b008812e91", "hex");
 const noopAnalyticsLiveInit = Buffer.from(analyticsLiveInit);
 noopAnalyticsLiveInit.writeUInt32LE(branch(0x100fcc078n, 0x100fcde50n, true), 16);
+// "Warn before quitting": Arc asks only when a user is signed in. The setting and the open-windows checks stay.
+const quitWarning = Buffer.from("44f6cd94a80356381f0500714102005448f901f0087546f9", "hex");
+const localQuitWarning = Buffer.from(quitWarning);
+localQuitWarning.set(Buffer.from("1f2003d5", "hex"), 12); // nop (was b.ne: not authenticated)
 const patches: readonly Patch[] = [
+  { address: 0x100231130n, original: quitWarning, replacement: localQuitWarning },
   { address: 0x10186b3b0n, original: onboarding, replacement: localOnboarding },
   { address: windowAddress, original: Buffer.from("000080d2678f8697f40300aa08805ff8081940f9e00316aa21008052e20314aa00013fd61f04007101070054", "hex"), replacement: localWindow },
   { address: 0x102a7cb50n, original: littleArc, replacement: settableLittleArc },
   { address: littleArcBridgeAddress, original: Buffer.alloc(littleArcBridge.length), replacement: littleArcBridge },
+  { address: savedIconsSite, original: savedIconsOriginal, replacement: savedIconsReplacement },
+  { address: savedIconsBridgeAddress, original: Buffer.alloc(savedIconsBridge.length), replacement: savedIconsBridge },
   { address: 0x1001af7e8n, original: externalURL, replacement: localExternalURL },
   { address: 0x100dab520n, original: storableFormatting, replacement: compactFormatting },
   { address: 0x10143425cn, original: launchDarklyConfig, replacement: offlineLaunchDarklyConfig },
