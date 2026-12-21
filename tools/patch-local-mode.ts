@@ -134,7 +134,20 @@ noopAnalyticsLiveInit.writeUInt32LE(branch(0x100fcc078n, 0x100fcde50n, true), 16
 const quitWarning = Buffer.from("44f6cd94a80356381f0500714102005448f901f0087546f9", "hex");
 const localQuitWarning = Buffer.from(quitWarning);
 localQuitWarning.set(Buffer.from("1f2003d5", "hex"), 12); // nop (was b.ne: not authenticated)
+// The command bar's most visited sites: Arc builds them (AppAction.indexSearchClient: Chromium's top sites and site
+// engagement, local data) when its network process connects, but only if the signed-in path flagged it. Always do
+// it. Arc sends the action through a Combine delay of 1 s in the same chain of effects that restores windows, so any
+// delay there holds windows back (30 s left them undrawn for 30 s): send it on the next turn of the main queue
+// instead. Arc then repeats it every 4 hours by itself.
+const searchIndexGate = Buffer.from("497d80b9c86a69381f05007181130054", "hex");
+const localSearchIndexGate = Buffer.from(searchIndexGate);
+localSearchIndexGate.set(Buffer.from("1f2003d5", "hex"), 12); // nop (was b.ne: not flagged by the signed-in path)
+const searchIndexDelay = Buffer.from("797a42f9e80319aa20008052a736d294", "hex");
+const soonSearchIndexDelay = Buffer.from(searchIndexDelay);
+soonSearchIndexDelay.set(Buffer.from("00008052", "hex"), 8); // mov w0, #0 (was #1): seconds
 const patches: readonly Patch[] = [
+  { address: 0x10011b520n, original: searchIndexGate, replacement: localSearchIndexGate },
+  { address: 0x10011b55cn, original: searchIndexDelay, replacement: soonSearchIndexDelay },
   { address: 0x100231130n, original: quitWarning, replacement: localQuitWarning },
   { address: 0x10186b3b0n, original: onboarding, replacement: localOnboarding },
   { address: windowAddress, original: Buffer.from("000080d2678f8697f40300aa08805ff8081940f9e00316aa21008052e20314aa00013fd61f04007101070054", "hex"), replacement: localWindow },

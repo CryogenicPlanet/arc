@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
-import { attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page } from "./harness";
+import { attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, port, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page } from "./harness";
 import type { Result } from "./results";
 import type { Window } from "./harness";
 
@@ -251,6 +251,23 @@ const forms: Group = { name: "forms", run: async (site, report) => {
     ["save a card, then use it", "/card", { ccname: "Test Person", cc: "4111111111111111", exp: "12/2031", cvc: "123" }],
   ];
   for (const [name, path, values] of cases) await steadily(report, await watch(name, () => fill(path, values)), start);
+  // Arc Engine's status issue: quitting after a save offer took more than 15 s in its tests. Those tests leave Arc's
+  // prompt unanswered, and Arc's own engine is just as slow there; this is what a person does.
+  // Arc shows these offers as sheets, and AppKit cancelled Quit while one was open (ArcModInstallSheetQuitFix).
+  await start();
+  const page = await openTab(`${site.url}/login`);
+  await page.send("Runtime.evaluate", { expression: typing({ user: "someone else", pass: "a new password 456" }), userGesture: true });
+  await Bun.sleep(2500);
+  page.close();
+  const offered = (await windows()).some((window) => window.sheet || window.attached || /Sheet/.test(window.class));
+  const began = Date.now();
+  const quitInTime = await quit();
+  const took = Date.now() - began;
+  await start();
+  report(await watch("Quit works while a save offer is showing", async () => {
+    if (!offered) return "no save offer was showing";
+    return quitInTime ? undefined : `ArcMod was still open ${Math.round(took / 1000)} s after Quit`;
+  }));
 } };
 
 // Arc's own menu bar. Left out: items that quit, change the Mac's settings or other apps, or leave the test app.
@@ -380,8 +397,12 @@ const extensionWindows: readonly (readonly [string, string, (answer: string) => 
   ["open a window, then close it", "chrome.windows.create({url:GREEN}).then(w=>wait(1000).then(()=>chrome.windows.remove(w.id))).then(()=>0)", async (answer) => answer !== "0" ? `the extension got ${answer}` : await browserWindows() === 1 ? await unexpectedWindow() : "the window is still there"],
   ["open a pop-up window", "chrome.windows.create({url:GREEN,type:'popup',width:400,height:400}).then(w=>w.type)", async (answer) => answer === '"popup"' ? await popUp(400) : `the extension got ${answer}`],
   ["web sign-in", "(chrome.identity.launchWebAuthFlow({url:GREEN,interactive:true}).catch(String),wait(1500))", async () => {
-    const strangers = chromeWindows(await windows());
-    return strangers.length === 1 && await greenIn(strangers[0]?.class ?? "", 0.5) ? undefined : "no sign-in window showing the page";
+    // The window and its page can take a few seconds when the Mac is busy.
+    const shown = await waitFor(async () => {
+      const strangers = chromeWindows(await windows());
+      return strangers.length === 1 && await greenIn(strangers[0]?.class ?? "", 0.5) ? true : undefined;
+    }, 8);
+    return shown === true ? undefined : "no sign-in window showing the page";
   }],
 ];
 const extensionFolder = (): string => {
@@ -441,6 +462,21 @@ const tabState: Group = { name: "what a tab shows", run: async (site, report) =>
     await askExtension("chrome.tabs.query({active:true}).then(t=>chrome.windows.create({tabId:t[0].id})).then(()=>0)");
     await Bun.sleep(2500);
     return await pixels("ff0000") > red ? await unexpectedWindow() : "the icon is gone";
+  }));
+  await start();
+  // Arc Engine's status issue: Archive Tab once did nothing after a tab that was in the background was selected.
+  report(await watch("Archive Tab closes a tab you switched back to", async () => {
+    const first = await openTab(`${site.url}/color/2040c0?archive`);
+    first.close();
+    (await openTab(`${site.url}/color/20c040`)).close();
+    await fetch(`http://127.0.0.1:${port}/json/activate/${first.target.id}`, { signal: AbortSignal.timeout(6000) });
+    if (await waitFor(async () => await onScreen("2040c0", 0.5) ? true : undefined, 8) === undefined) return "the first tab didn't come back on screen";
+    const archive = ((await probe({ do: "menuBar" }, 20))?.items as readonly MenuItem[] | undefined ?? []).find((item) => item.path.endsWith("> Archive Tab"));
+    if (archive === undefined) return "there is no Archive Tab item";
+    await probe({ do: "focus" });
+    await probe({ do: "press", item: archive.path });
+    const gone = await waitFor(async () => (await targets()).some((target) => target.id === first.target.id) ? undefined : true, 8);
+    return gone ? undefined : "the tab is still open";
   }));
   await start();
   report(await watch("the app hears about a new zoom level", async () => {
@@ -758,6 +794,109 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
   }));
 } };
 
+
+// The command bar suggests the most visited sites. Arc fetches them (AppAction.indexSearchClient) when its network
+// process connects, only for a signed-in user; ArcMod always does, without Arc's 1 s delay, which held back restoring
+// windows (tools/patch-local-mode.ts). The probe sees Arc ask the engine for them, and what it got.
+const mostVisited: Group = { name: "most visited sites", run: async (site, report) => {
+  await start({ restore: true });
+  for (const turn of [1, 2, 3]) (await openTab(`${site.url}/color/a0a0${String(turn).padStart(2, "0")}?zebrafish`)).close();
+  const page = await openTab(`${site.url}/color/20c040`);
+  for (const turn of [1, 2, 3]) {
+    await page.evaluate(`location='/color/20c040?visit${turn}'`);
+    await Bun.sleep(800);
+  }
+  page.close();
+  const quitInTime = await quit();
+  const broken = quitInTime ? await start({ keepData: true, restore: true }).then(() => undefined, (error: unknown) => `it didn't start again: ${String(error)}`) : "it didn't quit";
+  report(await watch("Arc gets the most visited sites without an account, and restores windows as usual", async () => {
+    if (broken !== undefined) return broken;
+    if (!await onScreen("20c040", 0.5)) return "the open tab isn't on screen after the restart";
+    const reply = await waitFor(async () => {
+      const found = await probe({ do: "topSites" });
+      return typeof found?.calls === "number" && found.calls > 0 && typeof found.sites === "number" && found.sites >= 0 ? found : undefined;
+    }, 20);
+    if (reply === undefined) return "Arc never asked the engine for them";
+    return Number(reply.sites) > 0 ? undefined : "the engine had none";
+  }));
+} };
+
+// AppleScript's execute javascript: Arc never ran the script on Arc Engine (the engine reported every live page as
+// crashed), and ArcMod runs it only when "Let apps run JavaScript in tabs" is on.
+const appleScript: Group = { name: "AppleScript", run: async (site, report) => {
+  const run = async (javascript: string): Promise<Readonly<Record<string, unknown>> | undefined> => {
+    await probe({ do: "executeJavascript", javascript });
+    return await waitFor(async () => {
+      const reply = await probe({ do: "executeJavascript" });
+      return reply?.done === true ? reply : undefined;
+    }, 40);
+  };
+  await start({ settings: { ArcModAppleScriptJavaScript: true } });
+  report(await watch("execute javascript runs in the tab and answers", async () => {
+    (await openTab(`${site.url}/color/2080c0`)).close();
+    const reply = await run("document.title + '-' + (6 * 7)");
+    if (reply === undefined) return "no answer within 40 s";
+    return String(reply.value).includes("2080c0-42") ? undefined : `it answered ${JSON.stringify(reply)}`;
+  }));
+  await start();
+  report(await watch("execute javascript is refused while the setting is off", async () => {
+    (await openTab(`${site.url}/color/2080c0`)).close();
+    const reply = await run("document.title");
+    if (reply === undefined) return "no answer within 40 s";
+    return String(reply.error).includes("is off") && !String(reply.value).includes("2080c0") ? undefined : `it answered ${JSON.stringify(reply)}`;
+  }));
+  report(await watch("a javascript: address set from AppleScript is refused while the setting is off", async () => {
+    const page = await openTab(`${site.url}/color/2080c0`);
+    const reply = await probe({ do: "script", source: `tell application id "${bundleId}" to set URL of active tab of front window to "javascript:document.title='changed'"` }, 8);
+    await Bun.sleep(1500);
+    const title = await page.evaluate("document.title");
+    page.close();
+    if (title === "changed") return "the script ran in the page";
+    return String(reply?.error).includes("is off") ? undefined : `AppleScript answered ${JSON.stringify(reply)}`;
+  }));
+} };
+
+// Agents drive pages by their DevTools target (ArcMod's agent tools and Playwright), not by whichever tab you have
+// selected. Computer Use on Arc's window followed your selection instead (notes/computer-use-concurrency-2026-10-25.md).
+// These check an agent's page stays its own while you use the browser: same URL in two tabs, and Little Arc.
+const agentPages: Group = { name: "agent pages while you browse", run: async (site, report) => {
+  const field = "<input id=f>";
+  const typeInto = async (page: Page, text: string): Promise<void> => {
+    await page.evaluate("document.getElementById('f').focus()");
+    await page.send("Input.insertText", { text });
+  };
+  await start();
+  report(await watch("an agent types into its own tab while you look at another with the same URL", async () => {
+    const agent = await openTab(`${site.url}/form?same`);
+    await agent.evaluate(`document.body.innerHTML=${JSON.stringify(field)}`);
+    const yours = await openTab(`${site.url}/form?same`);
+    await yours.evaluate(`document.body.innerHTML=${JSON.stringify(field)}`);
+    await typeInto(agent, "from the agent");
+    const [agentValue, yourValue, yourState] = [await agent.evaluate("document.getElementById('f').value"), await yours.evaluate("document.getElementById('f').value"), await yours.evaluate("document.visibilityState")];
+    agent.close();
+    yours.close();
+    if (agentValue !== "from the agent") return `the agent's page has "${String(agentValue)}"`;
+    if (yourValue !== "") return `your tab got "${String(yourValue)}"`;
+    return yourState === "visible" ? undefined : "your tab stopped being the one on screen";
+  }));
+  await start();
+  report(await watch("an agent drives a page in Little Arc while you use the main window", async () => {
+    openFromOutside(`${site.url}/form?little`);
+    const target = await waitFor(async () => (await targets()).find((candidate) => candidate.url.endsWith("?little")), 10);
+    if (target === undefined) return "Little Arc's page never appeared";
+    const agent = await attach(target.webSocketDebuggerUrl);
+    await agent.evaluate(`document.body.innerHTML=${JSON.stringify(field)}`);
+    const yours = await openTab(`${site.url}/form?main`);
+    await yours.evaluate(`document.body.innerHTML=${JSON.stringify(field)}`);
+    await typeInto(agent, "in little arc");
+    const [agentValue, yourValue] = [await agent.evaluate("document.getElementById('f').value"), await yours.evaluate("document.getElementById('f').value")];
+    agent.close();
+    yours.close();
+    if (agentValue !== "in little arc") return `Little Arc's page has "${String(agentValue)}"`;
+    return yourValue === "" ? undefined : `your tab got "${String(yourValue)}"`;
+  }));
+} };
+
 // Developer tools that attach to the browser you already have open, such as chrome-devtools-mcp --autoConnect. After
 // "Allow remote debugging" is on in chrome://inspect, Chrome writes the port to DevToolsActivePort and asks before
 // each connection. ArcMod has to show that question, and the agent has to see the tabs once it's allowed.
@@ -832,6 +971,27 @@ const withoutAccount: Group = { name: "Arc without an account", run: async (site
     // `watch` reports it when the app is gone.
     return (await windows()).length > before ? undefined : "no question appeared";
   }));
+  // Arc's own questions are sheets of the class ArcMod lets Quit through (ArcModInstallSheetQuitFix): Quit again while
+  // one is showing must neither ask twice nor quit over a running download.
+  await start();
+  report(await watch("Quit again while Arc asks about a running download keeps the one question", async () => {
+    const page = await openTab(`${site.url}/next`);
+    await page.evaluate("location='/slow.bin'");
+    await Bun.sleep(3000);
+    page.close();
+    const item = (await menu()).find((candidate) => /> Quit /.test(candidate.path));
+    if (item === undefined) return "there is no Quit item";
+    const sheets = async (): Promise<number> => (await windows()).filter((window) => window.sheet).length;
+    await probe({ do: "press", item: item.path });
+    await Bun.sleep(2500);
+    if (await sheets() !== 1) return `the first Quit showed ${await sheets()} questions`;
+    await probe({ do: "press", item: item.path });
+    await tell("quit");
+    await Bun.sleep(2500);
+    // `watch` reports it when the app is gone.
+    return await sheets() === 1 ? undefined : `${await sheets()} questions after quitting again`;
+  }));
+  await start();
 } };
 
 // One check for each bug that reached the everyday ArcMod, or that a review found before it did.
@@ -903,7 +1063,7 @@ const regressions: Group = { name: "past bugs", run: async (site, report) => {
   }), start);
 } };
 
-export const groups: readonly Group[] = [regressions, restarts, developerTools, withoutAccount, screens, contextMenus, pageRequests, forms, menuBar, builtIn, tabState, extensions];
+export const groups: readonly Group[] = [regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, screens, contextMenus, pageRequests, forms, menuBar, builtIn, tabState, extensions];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

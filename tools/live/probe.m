@@ -7,6 +7,20 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
+// The probe's execute javascript command, and the answer Arc gave it.
+static NSScriptCommand *javascriptCommand;
+static NSDictionary *javascriptAnswer;
+static void (*resumeCommand)(id, SEL, id);
+// Arc answers once, empty, while the command starts; ArcMod holds that answer back. Only later answers count.
+static BOOL javascriptStarting;
+static void noteResumedCommand(NSScriptCommand *self, SEL command, id result) {
+  if (self == javascriptCommand && !javascriptAnswer && !javascriptStarting) {
+    javascriptAnswer = @{@"done": @YES, @"value": [result isKindOfClass:NSString.class] ? result : [result description] ?: @"",
+      @"error": self.scriptErrorString ?: @"", @"number": @(self.scriptErrorNumber)};
+  }
+  resumeCommand(self, command, result);
+}
+
 static NSString *folder;
 static NSString *armedItem;          // the context menu item to press next, or nil to only list them
 static NSMutableArray *menuItems;    // what the last context menu offered
@@ -18,6 +32,26 @@ static NSPasteboard *testPasteboard(id self, SEL command) {
   static dispatch_once_t once;
   dispatch_once(&once, ^{ board = [NSPasteboard pasteboardWithUniqueName]; });
   return board;
+}
+
+// When Arc asks the engine for the most visited sites (to build the command bar's suggestions), and how many it got.
+static NSInteger topSitesCalls, topSitesCount = -1;
+static void (*getTopSites)(id, SEL, void (^)(NSArray *));
+static void logTopSites(id self, SEL command, void (^completion)(NSArray *)) {
+  topSitesCalls++;
+  void (^original)(NSArray *) = [completion copy];
+  getTopSites(self, command, ^(NSArray *sites) {
+    topSitesCount = (NSInteger)sites.count;
+    if (original) original(sites);
+  });
+}
+static void watchTopSites(void) {
+  static BOOL tried;
+  if (tried) return;
+  tried = YES;
+  Method method = class_getInstanceMethod(NSClassFromString(@"ArcBrowserContextHistory"), NSSelectorFromString(@"getTopSitesFromHistory:"));
+  if (method && strcmp(method_getTypeEncoding(method), "v24@0:8@?16") == 0)
+    getTopSites = (void (*)(id, SEL, void (^)(NSArray *)))method_setImplementation(method, (IMP)logTopSites);
 }
 
 static BOOL walk(NSMenu *menu, NSString *prefix, NSString *wanted, NSMutableArray *found) {
@@ -283,6 +317,36 @@ static NSDictionary *answer(NSDictionary *request) {
     walk(NSApp.mainMenu, @"", nil, offered);
     return @{@"pressed": @([offered containsObject:@{@"path": item, @"enabled": @YES}])};
   }
+  // AppleScript's execute javascript for the front window's active tab, built the way Cocoa builds it from a script's
+  // event and run through Arc's own handler, reducer and engine. A real event can't be used: one the app sends itself
+  // can't wait for a later answer, and one from another process needs permission to control the app.
+  if ([action isEqual:@"executeJavascript"]) {
+    if (!request[@"javascript"]) return javascriptAnswer ?: @{@"done": @NO};
+    javascriptAnswer = nil;
+    if (!resumeCommand) {
+      Method resume = class_getInstanceMethod(NSScriptCommand.class, @selector(resumeExecutionWithResult:));
+      resumeCommand = (void (*)(id, SEL, id))method_setImplementation(resume, (IMP)noteResumedCommand);
+    }
+    NSScriptSuiteRegistry *registry = NSScriptSuiteRegistry.sharedScriptSuiteRegistry;
+    NSScriptClassDescription *application = [NSScriptClassDescription classDescriptionForClass:NSApp.class];
+    NSScriptClassDescription *window = [registry classDescriptionWithAppleEventCode:'WiND'];
+    NSScriptCommandDescription *execute = [registry commandDescriptionWithAppleEventClass:'CrSu' andAppleEventCode:'ExJa'];
+    if (!application || !window || !execute) return @{@"done": @YES, @"error": @"Arc's scripting dictionary isn't loaded"};
+    NSIndexSpecifier *front = [[NSIndexSpecifier alloc] initWithContainerClassDescription:application containerSpecifier:nil key:@"appleScriptWindows" index:0];
+    NSPropertySpecifier *tab = [[NSPropertySpecifier alloc] initWithContainerClassDescription:window containerSpecifier:front key:@"activeTab"];
+    NSScriptCommand *command = [execute createCommandInstance];
+    command.receiversSpecifier = tab;
+    command.arguments = @{@"javascript": request[@"javascript"]};
+    javascriptCommand = command;
+    javascriptStarting = YES;
+    [command executeCommand];
+    javascriptStarting = NO;
+    // Refused or failed at once: the error is on the command already.
+    if (!javascriptAnswer && command.scriptErrorNumber != 0)
+      javascriptAnswer = @{@"done": @YES, @"value": @"", @"error": command.scriptErrorString ?: @"", @"number": @(command.scriptErrorNumber)};
+    return @{@"done": @NO};
+  }
+  if ([action isEqual:@"topSites"]) return @{@"calls": @(topSitesCalls), @"sites": @(topSitesCount)};
   if ([action isEqual:@"script"]) {
     // Run inside the app, so it needs no permission to control another app.
     NSDictionary *error;
@@ -307,6 +371,8 @@ __attribute__((constructor)) static void start(void) {
   if (!folder || ![NSProcessInfo.processInfo.processName isEqual:@"Arc"]) return;
   method_setImplementation(class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard)), (IMP)testPasteboard);
   replace(NSMenu.class, NSSelectorFromString(@"_popUpContextMenu:withEvent:forView:withFont:"), (IMP)popUpContextMenu);
+  // Before the app's own code runs: Arc asks for them as soon as its network process connects.
+  watchTopSites();
   NSTimer *timer = [NSTimer timerWithTimeInterval:.05 repeats:YES block:^(NSTimer *ignored) {
     logFavicons();
     NSString *inbox = [folder stringByAppendingPathComponent:@"in"];

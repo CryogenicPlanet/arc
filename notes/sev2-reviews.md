@@ -49,6 +49,73 @@ person first), hidden buttons on Chromium's own pages, and anything that needs a
 | An extension's pop-up and web sign-in windows are drawn by Chrome | They have a size and no sidebar, which Arc's windows don't offer. Arc's own engine quits when an extension opens one |
 | Quitting with unsaved DevTools edits doesn't ask | Arc's engine doesn't ask either |
 
+## 2026-12-21: the known problems, worked through
+
+### AppleScript's execute javascript never ran a script
+
+1. **Why no answer?** Arc's app asks ADK to run the script, and ADK first checks `-[ArcWebContents errorStatus]`.
+   Any status there means "the web content process crashed" unless it maps to 8, so ADK answered nil at once.
+2. **Why a status for a live page?** Arc's engine returns nil while the renderer runs (ArcCore 1.168 `0x419d3f0`,
+   status 4). Arc Engine always returned an object.
+3. **Why wasn't that seen?** Nothing visible depends on it: the crashed-tab screen reads it only after a crash.
+   Every Arc feature that runs JavaScript through ADK was refused the same way, silently.
+4. **Why did no test catch it?** No check ran JavaScript through Arc's app. The engine's scenarios compared calls, and
+   errorStatus was never in a recorded transcript.
+5. **Why was it filed as Arc's own behaviour?** The October note said it failed on Arc's engine too, which was never
+   rechecked; the October benchmark on stock Arc shows it did run there.
+
+**Fix:** `errorStatus` is nil while the renderer runs (engine `arc_web_contents_page.mm`). ArcMod runs it only when
+"Let apps run JavaScript in tabs" is on (off by default, on in agent builds): Arc never checked Chrome's "Allow
+JavaScript from Apple Events". The same setting covers `set URL of tab to "javascript:…"`. **Check:** "AppleScript" group (the probe runs the command through Arc's handler, as
+Cocoa does for a script's event; a real event can't be used, see the group's comment).
+
+### Quit did nothing while a save offer was open
+
+1. **Why?** `-[NSApplication terminate:]` cancels Quit while a sheet that "prevents application termination when
+   modal" is open, before asking Arc's delegate. Arc's save offers (password, address, card, extensions) are sheets
+   of its own `Dialogs.SheetWindow` class, which keeps AppKit's default, so Quit only beeped.
+2. **Why didn't Arc see it?** It happens on Arc's own engine too; most people answer the offer first.
+3. **Why did the engine's tests blame the engine?** Their quit timed out at 15 s and was put down to termination; the
+   recordings show Arc's engine never got `tryToTerminate:` either.
+
+**Fix:** ArcMod adds `preventsApplicationTerminationWhenModal` = NO to that class only (`ArcModInstallSheetQuitFix`).
+The class is also used for Arc's own questions, like downloads in progress at Quit; Arc already ignores a second Quit
+while one shows. **Checks:** "Quit works while a save offer is showing" (forms), and "Quit again while Arc asks about a
+running download keeps the one question". Quitting takes about 8 s in the harness on both engines.
+
+### The command bar never suggested most visited sites
+
+Arc builds the list (`AppAction.indexSearchClient`: Chromium's top sites and site engagement) where the network process
+connects (`0x10011b520`), only when the signed-in path has asked for it, and sends it as
+`Just(action).delay(for: 1 s, scheduler: .main)` in the same chain of effects that restores windows. Whatever delay is
+there, windows wait for it.
+
+1. **Why did the first try (at launch) fail?** It was a launch action, run before windows are restored.
+2. **Why did the second (30 s after the connect) fail?** Restored windows stayed undrawn for those 30 s. "The open tab
+   comes back after a restart" and "pinned tabs and favorites keep their icons after a restart" failed with it and
+   passed without it (same engine, same tools).
+3. **Why wasn't that seen at once?** The harness read the undrawn window as a locked Mac (now told apart), and the
+   check had only been run on the group, not with a restart.
+
+**Fix:** always built, with no delay (`mov w0, #0`, `tools/patch-local-mode.ts`), so the action goes out on the next
+turn of the main queue and holds nothing back. Arc repeats it every 4 hours. **Check:** "Arc gets the most visited
+sites without an account, and restores windows as usual" (visits, a restart, then Arc asks the engine and gets sites).
+The list itself lives in Arc's memory; the check sees the engine's answer, not the command bar.
+
+The harness now says "the app hasn't drawn them" when every window is blank and the screen isn't locked.
+
+### Also closed
+
+- **Archive Tab after selecting a background tab** works on the current engine. **Check:** "Archive Tab closes a tab you
+  switched back to".
+- **Computer Use followed your selected tab.** It drives Arc's window, which shares your selection. ArcMod's agent tools
+  and Playwright address pages by their DevTools target. **Check:** "agent pages while you browse" (same URL in two tabs,
+  Little Arc).
+- **Engine:** the first camera and microphone states are sent (zeros included), and a tab's thumbnail is taken when its
+  window is covered as well as when it's hidden, as in Arc's engine's recordings (and when a covered tab is hidden).
+- **iCloud Passwords** stays impossible without Apple's `com.apple.developer.web-browser.public-key-credential`
+  entitlement, which would also enable Touch ID passkeys.
+
 ## 2026-12-16: a tab goes dead and can't reload
 
 Reported in daily use: a tab, often the first one, wouldn't open or reload, and ⌘R acted as if it had no address.

@@ -6,8 +6,9 @@
 // run at launch, and an empty list when there is no session. On that path only, the bridge returns a list with that one
 // action. It reads local files; no session, account or sync state is touched.
 //
-// Don't add .indexSearchClient (the command bar's most visited sites) here, and don't force it where the network process
-// connects (0x10011b52c): it runs before windows are restored, so the last open tab comes back late or not at all.
+// Don't add .indexSearchClient (the command bar's most visited sites) here: as a launch action it runs before windows
+// are restored, so the last open tab comes back late or not at all. tools/patch-local-mode.ts sends it where the network
+// process connects, with no delay.
 export const savedIconsSite = 0x102dd2494n;
 export const savedIconsBridgeAddress = 0x104153e80n;
 

@@ -145,6 +145,7 @@ static NSString *const ArcModHideIconBadgeKey = @"ArcModHideIconBadge";
 static NSString *const ArcModAppNameKey = @"ArcModAppName";
 static NSString *const ArcModLittleArcPerLinkKey = @"ArcModLittleArcPerLink";
 static NSString *const ArcModAgentToolsKey = @"ArcModAgentToolsEnabled";
+static NSString *const ArcModAppleScriptJavaScriptKey = @"ArcModAppleScriptJavaScript";
 
 // Off unless someone turns it on in Settings: it looked out of place in a fresh install. Agent tools find an agent
 // build's windows by its marker, so agent builds always show it.
@@ -249,6 +250,13 @@ static BOOL ArcModAgentToolsOn(void) {
 
 static void ArcModSetAgentToolsOn(BOOL on) {
 	[NSUserDefaults.standardUserDefaults setBool:on forKey:ArcModAgentToolsKey];
+}
+
+// AppleScript's execute javascript reads and changes your signed-in pages, so, as in Chrome, it's off until you turn it
+// on. Agent builds, which hold no real sessions, have it on.
+static BOOL ArcModAppleScriptJavaScriptOn(void) {
+	id value = [NSUserDefaults.standardUserDefaults objectForKey:ArcModAppleScriptJavaScriptKey];
+	return value ? [value boolValue] : ArcModAgentSession().length > 0;
 }
 
 static void ArcModSetOneLittleArc(BOOL one) {
@@ -1229,6 +1237,8 @@ static NSView *ArcModBuildSettingsPane(void) {
 		ArcModSettingsGroup(@[
 			ArcModSettingsRow(@"Agent browser tools", @"Lets coding agents open their own background ArcMod browsers through the local MCP server (tools/agent-mcp.ts). Your windows aren't affected either way.",
 				ArcModSettingsSwitch(ArcModAgentToolsOn(), @selector(setAgentTools:), ArcModIsEverydayBuild())),
+			ArcModSettingsRow(@"Let apps run JavaScript in tabs", @"AppleScript's execute javascript, for apps you've let control ArcMod. It can read and change any page you're signed in to.",
+				ArcModSettingsSwitch(ArcModAppleScriptJavaScriptOn(), @selector(setAppleScriptJavaScript:), YES)),
 		]),
 		ArcModSettingsLabel(@"Your data", 13, NSFontWeightSemibold, NSColor.labelColor),
 		ArcModSettingsGroup(@[
@@ -1361,6 +1371,9 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 }
 - (void)setTidyTitles:(NSSwitch *)sender { ArcModSetTidyTitlesOn(sender.state == NSControlStateValueOn); }
 - (void)setAgentTools:(NSSwitch *)sender { ArcModSetAgentToolsOn(sender.state == NSControlStateValueOn); }
+- (void)setAppleScriptJavaScript:(NSSwitch *)sender {
+	[NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:ArcModAppleScriptJavaScriptKey];
+}
 - (void)setAutomaticUpdates:(NSSwitch *)sender { ArcModSetAutomaticUpdateChecks(sender.state == NSControlStateValueOn); }
 - (void)rename:(id)sender { if (self.nameField) ArcModRename(self.nameField.stringValue); }
 - (void)importFromArc:(id)sender { ArcModImportFromArc(); }
@@ -1628,16 +1641,17 @@ static void ArcModEnsureKeychainProfile(void) {
 }
 
 // AppleScript's "execute javascript". Arc answers the command (with no result) before it pauses it, so the script
-// waited for an answer that had already gone. Why Arc gives no result isn't known yet: it happens with Chromium's
-// "Allow JavaScript from Apple Events" on, with --enable-applescript-javascript, and on Arc's own engine, and the
-// engine is never asked. ArcMod keeps that early answer until Arc has paused the command, then gives it, with an
-// error instead of a hang.
+// waited for an answer that had already gone. ArcMod keeps that early answer until Arc has paused the command, then
+// gives it, with an error instead of a hang. When the engine runs the script (Arc Engine since its errorStatus is nil
+// for a live page), Arc answers later with the result. It runs only while "Let apps run JavaScript in tabs" is on.
 typedef void (*ExecuteJavascriptIMP)(id, SEL, NSScriptCommand *);
 typedef void (*ResumeCommandIMP)(id, SEL, id);
 static ExecuteJavascriptIMP gOriginalExecuteJavascript;
 static ResumeCommandIMP gOriginalResumeCommand;
 // Main thread only: AppleScript commands and their handlers run there.
 static NSScriptCommand *gJavaScriptCommand;
+// Set on an execute javascript command that's waiting for its answer, then to YES once it has it.
+static const void *const ArcModJavaScriptAnsweredKey = &ArcModJavaScriptAnsweredKey;
 static BOOL gJavaScriptAnsweredEarly;
 static id gJavaScriptEarlyResult;
 
@@ -1647,16 +1661,23 @@ static void ArcModResumeCommand(NSScriptCommand *self, SEL command, id result) {
 		gJavaScriptEarlyResult = result;
 		return;
 	}
+	if (self && objc_getAssociatedObject(self, ArcModJavaScriptAnsweredKey))
+		objc_setAssociatedObject(self, ArcModJavaScriptAnsweredKey, @YES, OBJC_ASSOCIATION_RETAIN);
 	gOriginalResumeCommand(self, command, result);
 }
 
 static void ArcModFailJavaScript(NSScriptCommand *script) {
 	script.scriptErrorNumber = -10004; // errAEPrivilegeError
-	script.scriptErrorString = @"ArcMod couldn't run JavaScript in this tab: AppleScript's execute javascript doesn't work "
-		@"in ArcMod yet.";
+	script.scriptErrorString = @"ArcMod couldn't run JavaScript in this tab. It may not be loaded yet: select it, then try again.";
 }
 
 static void ArcModExecuteJavascript(id self, SEL command, NSScriptCommand *script) {
+	if (!ArcModAppleScriptJavaScriptOn()) {
+		script.scriptErrorNumber = -10004; // errAEPrivilegeError
+		script.scriptErrorString = @"Running JavaScript from AppleScript is off. Turn on \"Let apps run JavaScript in tabs\" "
+			@"in ArcMod's Settings → ArcMod.";
+		return;
+	}
 	// Saved and put back, in case Arc runs another script command inside this one.
 	NSScriptCommand *outerCommand = gJavaScriptCommand;
 	BOOL outerAnswered = gJavaScriptAnsweredEarly;
@@ -1671,17 +1692,56 @@ static void ArcModExecuteJavascript(id self, SEL command, NSScriptCommand *scrip
 	gJavaScriptAnsweredEarly = outerAnswered;
 	gJavaScriptEarlyResult = outerResult;
 	if (!answered) {
-		// Arc has a path that pauses the command and never answers. Resuming a command that has already finished does
-		// nothing, so this only ends one that is still waiting.
+		// Arc has a path that pauses the command and never answers. This ends one that is still waiting after 20 s.
+		objc_setAssociatedObject(script, ArcModJavaScriptAnsweredKey, @NO, OBJC_ASSOCIATION_RETAIN);
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+			if ([objc_getAssociatedObject(script, ArcModJavaScriptAnsweredKey) boolValue]) return;
 			ArcModFailJavaScript(script);
-			gOriginalResumeCommand(script, @selector(resumeExecutionWithResult:), nil);
+			[script resumeExecutionWithResult:nil];
 		});
 		return;
 	}
 	if (!result) ArcModFailJavaScript(script);
 	ArcModLog(@"applescript: answered execute javascript after Arc paused it (%@)", result ? @"result" : @"no result");
-	dispatch_async(dispatch_get_main_queue(), ^{ gOriginalResumeCommand(script, @selector(resumeExecutionWithResult:), result); });
+	// Sent, not called directly, so anything else watching commands sees the answer too.
+	dispatch_async(dispatch_get_main_queue(), ^{ [script resumeExecutionWithResult:result]; });
+}
+
+// "set URL of tab to "javascript:…"" runs the script in the page too, so it's held to the same setting. Chrome checks
+// its "Allow JavaScript from Apple Events" there as well.
+typedef void (*SetURLIMP)(id, SEL, NSString *);
+static SetURLIMP gOriginalSetURL;
+
+static void ArcModSetTabURL(id self, SEL command, NSString *url) {
+	NSString *trimmed = [url isKindOfClass:NSString.class]
+		? [url stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+	if (trimmed && [trimmed.lowercaseString hasPrefix:@"javascript:"] && !ArcModAppleScriptJavaScriptOn()) {
+		NSScriptCommand *script = NSScriptCommand.currentCommand;
+		script.scriptErrorNumber = -10004; // errAEPrivilegeError
+		script.scriptErrorString = @"Running JavaScript from AppleScript is off. Turn on \"Let apps run JavaScript in tabs\" "
+			@"in ArcMod's Settings → ArcMod.";
+		return;
+	}
+	gOriginalSetURL(self, command, url);
+}
+
+// Quit did nothing while a "Save password?" (or address, card or extension) offer was open: Arc shows these as sheets
+// of its own class, and AppKit cancels Quit while a sheet whose window "prevents application termination when modal",
+// the default, is open. Arc never turns that off, so Quit only beeps, on Arc's own engine too. ArcMod turns it off for
+// that class: Quit reaches Arc's usual path ("Warn before quitting", downloads in progress), and an offer left
+// unanswered is dropped, like "Not now".
+static BOOL ArcModSheetDoesntBlockQuit(__unused id self, __unused SEL command) { return NO; }
+
+static void ArcModInstallSheetQuitFix(void) {
+	Class sheet = NSClassFromString(@"_TtC7DialogsP33_D3E23F5C4A9395F588C0F2B6C5FBC04C11SheetWindow");
+	SEL prevents = NSSelectorFromString(@"preventsApplicationTerminationWhenModal");
+	if (!sheet || ![sheet isSubclassOfClass:NSWindow.class] || ![NSWindow instancesRespondToSelector:prevents]) {
+		ArcModLog(@"sheets: Arc's sheet class or AppKit's property not found; Quit still waits for open offers");
+		return;
+	}
+	// Only a method of its own: one inherited from NSWindow is replaced for this class, not for every window.
+	if (!class_addMethod(sheet, prevents, (IMP)ArcModSheetDoesntBlockQuit, "B16@0:8"))
+		ArcModLog(@"sheets: Arc's sheet class already decides this; left as is");
 }
 
 static void ArcModInstallAppleScriptFix(void) {
@@ -1695,6 +1755,11 @@ static void ArcModInstallAppleScriptFix(void) {
 	if (gOriginalExecuteJavascript) return;
 	gOriginalResumeCommand = (ResumeCommandIMP)method_setImplementation(resume, (IMP)ArcModResumeCommand);
 	gOriginalExecuteJavascript = (ExecuteJavascriptIMP)method_setImplementation(execute, (IMP)ArcModExecuteJavascript);
+	Method setURL = class_getInstanceMethod(tab, @selector(setURL:));
+	if (setURL && strcmp(method_getTypeEncoding(setURL), "v24@0:8@16") == 0)
+		gOriginalSetURL = (SetURLIMP)method_setImplementation(setURL, (IMP)ArcModSetTabURL);
+	else
+		ArcModLog(@"applescript: a tab's set URL not found; javascript: addresses aren't held to the setting");
 }
 
 __attribute__((constructor)) static void ArcModInit(void) {
@@ -1741,6 +1806,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		ArcModInstallHooks();
 		ArcModInstallReopenHook();
 		ArcModInstallAppleScriptFix();
+		ArcModInstallSheetQuitFix();
 		ArcModRefreshAppIcon(NO);
 		ArcModApplyAppName();
 		// At most one release check a day: 15 s after launch, then whenever the hourly timer finds the last one stale.

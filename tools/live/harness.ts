@@ -19,7 +19,7 @@ export const bundleId = "company.thebrowser.Browser.mod.validation";
 const data = join(homedir(), "Library/Application Support/ArcModValidation");
 export const userData = join(data, "User Data");
 const crashReports = join(homedir(), "Library/Application Support/Chromium/Crashpad/pending");
-const port = 19496;
+export const port = 19496;
 
 export const output = (command: readonly string[]): string => Bun.spawnSync([...command], { stderr: "ignore" }).stdout.toString().trim();
 export const waitFor = async <T>(read: () => Promise<T | undefined> | T | undefined, seconds: number): Promise<T | undefined> => {
@@ -109,13 +109,18 @@ export const probe = async (request: { readonly do: string; readonly [key: strin
     return isRecord(reply) && reply.id === id ? reply : undefined;
   }, seconds);
 };
+const locked = (): boolean => /CGSSessionScreenIsLocked"\s*=\s*Yes/.test(output(["ioreg", "-n", "Root", "-d1"]));
 // How much of each window shows this color, from 0 to 1. Displays change colors a little, so close is enough.
 export const shows = async (color: string): Promise<readonly { readonly window: string; readonly part: number }[]> => {
   const channels = (hex: string): readonly number[] => [0, 2, 4].map((at) => Number.parseInt(hex.slice(at, at + 2), 16));
   const wanted = channels(color);
   const seen = ((await probe({ do: "look" }))?.windows ?? []) as readonly { readonly class: string; readonly colors: readonly string[] }[];
-  // A locked or sleeping Mac gives black pictures of every window.
-  if (seen.length > 0 && seen.every((window) => window.colors.every((found) => found === "000000"))) throw new Error("this Mac's screen is locked or asleep, so the test can't see the windows; unlock it and run again");
+  // A locked or sleeping Mac gives black pictures of every window, and so does a window the app never drew.
+  if (seen.length > 0 && seen.every((window) => window.colors.every((found) => found === "000000"))) {
+    throw new Error(locked()
+      ? "this Mac's screen is locked or asleep, so the test can't see the windows; unlock it and run again"
+      : "every window is blank although the screen is unlocked: the app hasn't drawn them");
+  }
   return seen.map((window) => ({
     window: window.class,
     part: window.colors.filter((found) => channels(found).every((value, at) => Math.abs(value - (wanted[at] ?? 0)) < 48)).length / Math.max(1, window.colors.length),
