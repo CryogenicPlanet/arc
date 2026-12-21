@@ -2,7 +2,7 @@
 // Builds a distributable ArcMod DMG (Apple Silicon, ad-hoc signed) without touching /Applications/ArcMod.app.
 //   bun tools/build-dmg.ts [--version v0.1.0] [--engine release|<ArcCore.framework>]
 //                          [--source /Applications/Arc.app] [--out build/ArcMod-arm64.dmg]
-import { existsSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { stagedApp } from "./build-paths";
 
@@ -55,6 +55,12 @@ const formatBytes = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixe
 const options = parseArgs(Bun.argv.slice(2));
 const exactTag = Bun.spawnSync(["git", "-C", root, "describe", "--tags", "--exact-match", "--match", "v[0-9]*"], { stderr: "pipe" }).stdout.toString().trim();
 const version = options.version ?? (exactTag || "dev");
+// A release of ArcMod has the version of the Arc Engine release it ships (resources/engine-release.json), so the two
+// can be matched at a glance.
+if (options.engine === "release" && version !== "dev") {
+  const engineTag = (JSON.parse(readFileSync(join(root, "resources/engine-release.json"), "utf8")) as { readonly tag?: unknown }).tag;
+  if (engineTag !== version) throw new Error(`ArcMod ${version} would ship Arc Engine ${String(engineTag)}; release them with the same version`);
+}
 const outPath = options.out ?? join(root, "build/ArcMod-arm64.dmg");
 const dmgStage = join(root, "build/dmg-stage");
 
