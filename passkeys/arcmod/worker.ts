@@ -3,13 +3,26 @@ import { HOST_NAME, parseFromChrome, parseToChrome, passkeyOrigin } from "../pro
 
 let host: chrome.runtime.Port | undefined;
 // Request ID → the page waiting for it. The open host port keeps this worker alive while it isn't empty.
-const pages = new Map<string, chrome.runtime.Port>();
+const pages = new Map<string, { readonly page: chrome.runtime.Port; readonly kind: "request" | "status" }>();
+
+const closeIdleHost = (): void => {
+  if (pages.size === 0) { host?.disconnect(); host = undefined; }
+};
+
+const TITLE = "Use a passkey from Chrome on this page";
+// The page falls back to the browser without a word when Chrome can't help, so the toolbar button says why.
+const showProblem = (reason: string | undefined): void => {
+  void chrome.action.setBadgeText({ text: reason === undefined ? "" : "!" });
+  void chrome.action.setTitle({ title: reason === undefined ? TITLE : `Passkeys from Chrome aren't available: ${reason}` });
+};
 
 const reply = (id: string, message: object): void => {
-  const page = pages.get(id);
+  const answer = parseFromChrome(message);
+  if (answer?.type === "result") showProblem(answer.outcome.tag === "unavailable" ? answer.outcome.reason : undefined);
+  const waiting = pages.get(id);
   pages.delete(id);
-  page?.postMessage(message);
-  if (pages.size === 0) { host?.disconnect(); host = undefined; }
+  waiting?.page.postMessage(message);
+  closeIdleHost();
 };
 
 const connectHost = (): chrome.runtime.Port => {
@@ -22,7 +35,9 @@ const connectHost = (): chrome.runtime.Port => {
   opened.onDisconnect.addListener(() => {
     const reason = chrome.runtime.lastError?.message ?? "the passkey host stopped";
     if (host === opened) host = undefined;
-    for (const id of pages.keys()) reply(id, { type: "result", id, outcome: { tag: "unavailable", reason } });
+    for (const [id, { kind }] of pages) {
+      reply(id, kind === "status" ? { type: "status", id, available: false } : { type: "result", id, outcome: { tag: "unavailable", reason } });
+    }
   });
   host = opened;
   return opened;
@@ -37,20 +52,22 @@ chrome.runtime.onConnect.addListener((page) => {
     const message = parseToChrome(typeof value === "object" ? { ...value, origin, path } : value);
     if (message === undefined) return;
     if (message.type === "cancel") {
-      if (pages.get(message.id) !== page) return;
+      if (pages.get(message.id)?.page !== page) return;
       host?.postMessage(message);
       pages.delete(message.id);
+      closeIdleHost();
       return;
     }
-    pages.set(message.id, page);
+    pages.set(message.id, { page, kind: message.type });
     connectHost().postMessage(message);
   });
   page.onDisconnect.addListener(() => {
-    for (const [id, owner] of pages) {
-      if (owner !== page) continue;
+    for (const [id, waiting] of pages) {
+      if (waiting.page !== page) continue;
       host?.postMessage({ type: "cancel", id });
       pages.delete(id);
     }
+    closeIdleHost();
   });
 });
 
