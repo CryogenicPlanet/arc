@@ -274,7 +274,8 @@ export const pinEverywhere = async (url: string, options: { readonly spread?: bo
   await start({ keepData: true, restore: options.restore === true });
 };
 // Opens an address the way another app does, which Arc shows in a Little Arc window.
-export const openFromOutside = (url: string): void => { output(["open", "-g", "-b", bundleId, url]); };
+// By path: a Mac that keeps other copies of the test build (same bundle id) may hand the link to one of those.
+export const openFromOutside = (url: string): void => { output(["open", "-g", "-a", app, url]); };
 
 export const cleanUp = async (): Promise<void> => {
   await stop();

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { attach, browserPage, chromeWindows, closeTab, endColorPickers, openFromOutside, openTab, overrideFlags, pinEverywhere, pixels, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page } from "./harness";
 import type { Result } from "./results";
+import type { Window } from "./harness";
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAHgAAABaCAIAAADytinCAAAAhUlEQVR4nO3QQQkAIADAQLuJ/VOYxhIivuQQFuBjc+2hB0R8VNDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8FHQz6UtDBoC8dHz1uWvvVVoMAAAAASUVORK5CYII=", "base64");
 // A plain red picture, easy to find on screen when it's as small as an icon.
@@ -64,9 +65,9 @@ const steadily = async (report: (result: Result) => void, result: Result, again:
   report(result);
   if (result.outcome === "crash" || result.outcome === "stuck") await again();
 };
-const unexpectedWindow = async (): Promise<string | undefined> => {
-  const strangers = chromeWindows(await windows());
-  return strangers.length === 0 ? undefined : `a Chrome window is on screen: ${strangers.map((window) => `${window.class} ${window.width}x${window.height}`).join(", ")}`;
+const unexpectedWindow = async (expected: (window: Window) => boolean = () => false): Promise<string | undefined> => {
+  const strangers = chromeWindows(await windows()).filter((window) => !expected(window));
+  return strangers.length === 0 ? undefined : `a Chrome window is on screen: ${strangers.map((window) => `${window.class} "${window.title}" ${window.width}x${window.height}`).join(", ")}`;
 };
 
 export const menuKinds = ["link", "image", "video", "selection", "input", "page"] as const;
@@ -299,7 +300,8 @@ const builtIn: Group = { name: "built-in pages", run: async (_site, report) => {
         page.close();
       }
       await probe({ do: "dismiss" });
-      const wrong = await unexpectedWindow();
+      // Its Inspect buttons open DevTools for a service worker, which has no tab, in a Chrome window, as in Chrome.
+      const wrong = path === "serviceworker-internals" ? await unexpectedWindow((window) => window.title === "DevTools") : await unexpectedWindow();
       for (const open of (await targets()).filter((candidate) => /^(chrome|arc|devtools):/.test(candidate.url))) await closeTab(open);
       return wrong;
     });
