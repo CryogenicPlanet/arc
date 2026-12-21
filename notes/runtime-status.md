@@ -8,13 +8,38 @@ changes are listed first. It is not a known-good shortcut baseline.
 
 ## Since 2026-10-13
 
-- `tools/import-arc-data.ts` copies a stock Arc profile's cookies, site storage,
-  extensions, history and permissions into ArcMod (2026-10-22).
+- `tools/import-arc-data.ts` moves all of stock Arc over, sidebar included (2026-12-16). Checked live in an agent
+  build with a scrambled copy of a real Arc 1.177.0 sidebar (titles and addresses replaced): 5 spaces, 22 folders,
+  132 tabs, 2,082 archived tabs and an added second profile all loaded and survived a restart. Custom profiles
+  carry the install's `machineID`; without translating it, or without the profile in `Local State`, Arc shows
+  "Missing Profile!" and moves the space to Default. Arc 1.177.0 is on Chromium 159, ArcMod on 155: `Web Data`,
+  `Account Web Data` and `DIPS` need a newer engine, so ArcMod keeps its own.
+- **Import from Arc…** opens a window of its own, `Contents/Helpers/ArcMod Import.app` (2026-12-16), because ArcMod has
+  to be closed while its profile is replaced. `tools/build-import-app.ts` builds it: `mods/import/ImportWindow.swift`
+  plus `tools/import-arc-data.ts` compiled with Bun (137 MB, 67 MB compressed), so it needs no Terminal, Bun or
+  checkout. With `--importer <executable>` it builds one that runs a stand-in and never closes real browsers; every
+  page, cancelling and a full import into a disposable home folder were checked that way. Opening it from the menu,
+  quitting the real browsers and opening ArcMod at the end haven't been tried live.
+- Clicking the Dock icon with no window open opens one. Arc keeps the closed window, hidden, and its own handler
+  relies on account state (2026-12-16).
+- Performance, from the `neon-perf` branch (2026-12-15): the app icon is written only when it changed, Sentry never
+  starts, analytics uses Arc's own no-op client, and the Metal window background is on. Measured on a heavy
+  synthetic profile, 5 runs each: engine ready 802 → 556 ms, about 8% less CPU switching tabs, 183 → 0 blocked
+  telemetry requests, 12 MB less memory at launch; sidebar scrolling is about 3% slower with the Metal background.
 - `bun tools/build-mod.ts --engine <ArcCore.framework>` builds ArcMod on another engine,
   such as [Arc Engine](https://github.com/CryogenicPlanet/arc-engine), our engine built
   from Chromium (2026-10-23). Its status is in that repo's README and `NEXT.md`.
 - Agent native tools can perform an element's advertised accessibility action, and
   `agent-cdp activate` selects a tab through DevTools (2026-10-23).
+
+- 2026-12-16: on Arc Engine, every launch signed out of Google on the web. Arc's app sets
+  `GOOGLE_DEFAULT_CLIENT_ID` and `GOOGLE_DEFAULT_CLIENT_SECRET`, which made Chromium manage Google accounts and
+  log out those without a browser sign-in. The engine now turns browser sign-in off (arc-engine 7e67bb58).
+  `bun run test:google-signin` checks it on the validation build against a fake Google server: the fixed engine
+  sends no logout and stays signed in after a restart; the engine before it fails. Also confirmed once with a
+  real sign-in on the everyday ArcMod. Extensions' `chrome.identity.getAuthToken` is refused as a result.
+- 2026-12-16: pages now take keyboard focus on Arc Engine, so full-screen video works in every tab. Leaving
+  full screen while the window is still entering isn't checked live.
 
 ## Agent sessions
 
