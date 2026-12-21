@@ -205,6 +205,7 @@
                   <input id="cmd-input" type="text" placeholder="Search ArcMod or enter a command…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="cmd-list" aria-autocomplete="list">
                   <ul class="cmd-list" id="cmd-list" role="listbox" aria-label="Commands">
                     <li role="option" data-cmd="download" data-keywords="download dmg install mac"><span class="cmd-ico">↓</span>Download ArcMod<small>DMG · <span data-release="size">335 MB</span></small></li>
+                    <li role="option" data-cmd="copy-install" data-keywords="copy install terminal curl one line"><span class="cmd-ico">⌘</span>Copy the install command<small>Terminal</small></li>
                     <li role="option" data-cmd="copy-xattr" data-keywords="copy quarantine gatekeeper xattr terminal"><span class="cmd-ico">⌘</span>Copy the quarantine command<small>Terminal</small></li>
                     <li role="option" data-cmd="open" data-href="https://github.com/CryogenicPlanet/arc" data-keywords="github source code repo open"><span class="cmd-ico">↗</span>View the source on GitHub<small>CryogenicPlanet/arc</small></li>
                     <li role="option" data-cmd="open" data-href="https://github.com/CryogenicPlanet/arc-engine" data-keywords="engine chromium security arccore"><span class="cmd-ico">↗</span>Arc Engine<small>Chromium security updates</small></li>
@@ -225,7 +226,12 @@
           Download ArcMod for free
           <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.5v10m0 0L4 8.5m4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </a>
-        <p class="hero-note">For Apple Silicon Macs · <span data-release="tag">v0.1.0</span> · <span data-release="size">335 MB</span> · Open source</p>
+        <div class="codeline install-line">
+          <code id="install-cmd">curl -fsSL https://arc.cryo.wtf/install.sh | bash</code>
+          <button class="copy" type="button" data-copy-target="install-cmd" aria-label="Copy the install command">Copy</button>
+        </div>
+        <p class="hero-note">Or paste that in Terminal: it installs the latest release, no quarantine step.</p>
+        <p class="hero-note">For Apple Silicon Macs · <span data-release="tag">v0.2.0</span> · <span data-release="size">335 MB</span> · Open source</p>
         <div class="picker" role="radiogroup" aria-label="Try a Space theme">
           <span class="picker-label">Try a Space</span>
           <button type="button" role="radio" aria-checked="true" data-space="cobalt" aria-label="Cobalt"></button>
@@ -348,9 +354,16 @@
     <!-- ───────── Install ───────── -->
     <section class="section" id="install" aria-labelledby="install-title">
       <div class="center-head">
-        <h2 id="install-title">Install in three steps.</h2>
-        <p>ArcMod is ad-hoc signed rather than notarized by Apple, so the first launch needs one Terminal command.</p>
+        <h2 id="install-title">Install in one line.</h2>
+        <p>Paste this in Terminal. It downloads the latest release, checks its SHA-256 and puts ArcMod in Applications.
+          A download made this way isn't quarantined, so it opens straight away.</p>
       </div>
+
+      <div class="codeline install-line install-wide">
+        <code id="install-cmd-2">curl -fsSL https://arc.cryo.wtf/install.sh | bash</code>
+        <button class="copy" type="button" data-copy-target="install-cmd-2" aria-label="Copy the install command">Copy</button>
+      </div>
+      <p class="install-or">Or use the DMG. ArcMod is signed ad hoc rather than notarized by Apple, so it takes three steps:</p>
 
       <ol class="steps">
         <li class="card step">
@@ -399,6 +412,7 @@
         <ul class="plain">
           <li>Arc account features: sync across devices, Arc Max, and calendar and email previews.</li>
           <li>iCloud Keychain and Touch ID passkeys, iCloud and push notifications. Apple ties them to Arc's original signature. Passkeys on your phone, hardware keys and password-manager extensions don't need it.</li>
+          <li>The iCloud Passwords extension. macOS only starts its helper for browsers Apple lists. ArcMod's own password manager has your logins from Arc.</li>
           <li>Intel Macs. ArcMod needs Apple Silicon and macOS 13 or later.</li>
         </ul>
         <a class="card-link" href="https://github.com/CryogenicPlanet/arc/issues/1" target="_blank" rel="noopener">Known problems ↗</a>
@@ -412,7 +426,7 @@
         </div>
         <p class="fine-links">
           <a href="/sha256">SHA-256 file</a>
-          <a href="https://github.com/CryogenicPlanet/arc/releases/tag/v0.1.0" data-release="url" target="_blank" rel="noopener">Release notes</a>
+          <a href="https://github.com/CryogenicPlanet/arc/releases/tag/v0.2.0" data-release="url" target="_blank" rel="noopener">Release notes</a>
           <a href="/releases" target="_blank" rel="noopener">All releases</a>
         </p>
       </div>
@@ -424,7 +438,7 @@
           <pre><code id="build-cmd">git lfs install
 git clone https://github.com/CryogenicPlanet/arc.git
 cd arc &amp;&amp; bun install
-bun tools/build-mod.ts
+bun tools/build-mod.ts --engine release
 open -a ArcMod</code></pre>
           <button class="copy" type="button" data-copy-target="build-cmd" aria-label="Copy the build commands">Copy</button>
         </div>

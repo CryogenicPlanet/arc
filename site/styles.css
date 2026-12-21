@@ -620,6 +620,11 @@ section h2 {
 .kc-btn { flex: 1; text-align: center; padding: 4px 0; border-radius: 6px; background: #f4f2ec; font-size: 11px; }
 .kc-always { background: var(--cobalt); color: #fff; font-weight: 600; }
 
+.install-line { max-width: 520px; margin: 16px auto 0; }
+.install-line code { flex: 1; min-width: 0; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; text-align: left; }
+.install-wide { margin-top: 36px; }
+.install-or { max-width: 620px; margin: 28px auto 0; text-align: center; color: var(--ink-2); font-size: 15px; }
+
 /* Copy buttons */
 .copy {
   all: unset;

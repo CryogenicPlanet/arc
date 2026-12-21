@@ -1,33 +1,56 @@
 # ArcMod
 
-ArcMod is a modified copy of the [Arc browser](https://arc.net) for macOS that you can use
-without an Arc account. Arc's own services are blocked, it's a little lighter, and coding
-agents (Codex, Claude Code) get browser tools of their own.
+<p align="center"><a href="https://arc.cryo.wtf"><img src="site/og.png" alt="The Browser Company is closing Arc on December 22, 2026. Keep using Arc." width="720"></a></p>
 
-> **Work in progress.** This is an experimental mod I use day to day. Expect rough edges.
-> Known problems are tracked in the pinned [status issue](https://github.com/CryogenicPlanet/arc/issues/1).
+ArcMod is [Arc](https://arc.net) for macOS without the Arc account. It's Arc 1.168.0's own app,
+patched to run on its own, and it keeps getting Chromium security updates after Arc shuts down on
+2026-12-22.
 
-ArcMod builds a **separate app** next to your normal Arc. Your installed Arc and its data are
-never modified.
+- **Your Arc, moved over.** One window brings your spaces, tabs, themes, logins and site data
+  across from Arc. See [Move over from Arc](#move-over-from-arc).
+- **No account, no Arc servers.** Nothing asks you to sign in, and requests to The Browser
+  Company's services are blocked. No fake account or token is created.
+- **Kept up to date.** The download runs on [Arc Engine](#arc-engine), our rebuild of Arc's engine
+  from current Chromium (159 today), and updates come from this repo.
+- **Made for coding agents.** Codex and Claude Code get background browsers of their own, and
+  DevTools-based tools can attach to the ArcMod you're using. See [Agent tools](#agent-tools).
 
-ArcMod runs on Arc's own engine by default. Its sister repo,
-[**Arc Engine**](https://github.com/CryogenicPlanet/arc-engine), rebuilds that engine
-(Arc's `ArcCore.framework`) from Chromium source, so ArcMod can keep getting Chromium security
-updates after Arc shuts down on 2026-12-22. See [Arc Engine](#arc-engine-experimental).
+ArcMod is a **separate app** next to Arc: your installed Arc and its data are never changed. I use
+it as my everyday browser; known problems are in the pinned
+[status issue](https://github.com/CryogenicPlanet/arc/issues/1).
 
 Not affiliated with The Browser Company.
 
 ## Quick start
 
-### Download the DMG
+### Install with one line
 
-Grab the latest Apple Silicon build from **[arc.cryo.wtf](https://arc.cryo.wtf)** (or [GitHub Releases](https://github.com/CryogenicPlanet/arc/releases)), drag **ArcMod** into **Applications**, and clear macOS quarantine once (builds are ad-hoc signed, not notarized):
+Paste this in Terminal (Apple Silicon only):
 
 ```sh
-xattr -dr com.apple.quarantine /Applications/ArcMod.app
+curl -fsSL https://arc.cryo.wtf/install.sh | bash
 ```
 
-Then open ArcMod like any other app.
+It downloads the latest release from GitHub, checks its SHA-256, puts ArcMod in Applications
+(moving any older one to the Trash) and opens it. A download made this way isn't quarantined, so
+there's no extra step. When macOS asks to let ArcMod use **"Arc Safe Storage"**, choose **Always
+Allow**. Then choose **ArcMod → Import from Arc…** to bring your Arc over. The script is
+[`site/install.sh`](site/install.sh).
+
+### Or download the DMG
+
+1. Download the latest Apple Silicon build from **[arc.cryo.wtf](https://arc.cryo.wtf)** (or
+   [GitHub Releases](https://github.com/CryogenicPlanet/arc/releases)) and drag **ArcMod** into
+   **Applications**.
+2. Builds are ad hoc signed, not notarized, so clear macOS quarantine once:
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/ArcMod.app
+   ```
+
+3. Open ArcMod. macOS asks to let it use the Keychain item **"Arc Safe Storage"**, which keeps your
+   cookies and passwords encrypted as Arc does: choose **Always Allow**.
+4. To bring your Arc with you, choose **ArcMod → Import from Arc…**.
 
 ### Build from source
 
@@ -39,7 +62,7 @@ git lfs install
 git clone https://github.com/CryogenicPlanet/arc.git
 cd arc
 bun install
-bun tools/build-mod.ts   # builds ArcMod and puts it in /Applications
+bun tools/build-mod.ts --engine release   # builds ArcMod on Arc Engine and puts it in /Applications
 open -a ArcMod
 ```
 
@@ -57,10 +80,8 @@ to `/Applications`).
   Storage". The first time a new build opens, macOS asks to let ArcMod use it: enter your login
   password and choose **Always Allow**. Each build is signed on your Mac, so macOS asks again
   after you rebuild or update.
-- ArcMod builds from before October 25, 2026 used Chromium's fixed test key instead. The first
-  time a newer build opens on that data, it opens Terminal and moves your saved cookies and
-  passwords to the Keychain (`bun tools/keychain-profile.ts`; macOS asks to let `security` read
-  "Arc Safe Storage"), then reopens.
+- Builds from before October 25, 2026 encrypted with Chromium's fixed test key. A newer build moves
+  that data to the Keychain the first time it opens it (`bun tools/keychain-profile.ts`).
 - The clone downloads about 730 MB through Git LFS: about 380 MB of Arc in `bin/` and about
   350 MB of reverse-engineering files. To skip the latter, clone with
   `GIT_LFS_SKIP_SMUDGE=1`, then run `git lfs pull --include="bin/*"`.
@@ -99,12 +120,12 @@ Arc 1.168.0's app.
   time. Turn it off in **Settings → ArcMod** to get Arc's behavior back.
 - **Lighter.** State files are written as compact JSON, LaunchDarkly starts offline and some
   background telemetry is turned off.
-- **Arc's app icons.** All seven icons in **Settings → Icon** are available, not just the
-  Original. Each one gets a small **MOD** badge so you can tell ArcMod from Arc.
+- **Its own app icon, or any of Arc's.** ArcMod has its own icon. Prefer one of Arc's? Pick any of the seven in
+  **Settings → Icon**; those get a small **MOD** badge so you can tell ArcMod from Arc.
 - **Tidy Tabs and Tidy Tab Titles, without Arc's servers.** Groups your Today tabs and shortens the titles of tabs
   you pin, using the Codex or Claude Code you already have. Off until you turn them on. See [Tidy Tabs](#tidy-tabs).
-- **Agent browser tools.** A local MCP server gives each coding agent its own isolated
-  background browser. See [Agent browser tools](#agent-browser-tools).
+- **Agent tools.** A local MCP server gives each coding agent its own isolated background
+  browser, and DevTools-based tools can attach to your own ArcMod. See [Agent tools](#agent-tools).
 - **Separate data.** ArcMod keeps everything in `~/Library/Application Support/ArcMod`.
 
 ## Settings
@@ -112,8 +133,9 @@ Arc 1.168.0's app.
 ArcMod's own settings are in **Settings → ArcMod** (also **ArcMod → ArcMod Settings…** in the
 menu bar):
 
-- **Show ARC MOD in the sidebar** and **Show the MOD badge on the app icon** turn the marker at
-  the bottom of the sidebar and the badge on the Dock and Finder icon on or off.
+- **Show ARC MOD in the sidebar** turns the marker at the bottom of the sidebar on or off.
+- **Use ArcMod's app icon** switches between ArcMod's icon and the one chosen in **Settings → Icon**; choosing a
+  different one there also switches. **Show the MOD badge on Arc's icons** is for Arc's icons only.
 - **App name** changes the name in the menu bar, Dock and Finder, for example back to "Arc". It
   takes effect the next time ArcMod starts, and rebuilds keep it. ArcMod's data stays in
   `~/Library/Application Support/ArcMod` whatever you call it.
@@ -134,28 +156,43 @@ We're working on bringing back what we can.
 - iCloud and push notifications. Passkeys in iCloud Keychain or with Touch ID need Google Chrome's help (see
   [Passkeys](#passkeys)). The copy is re-signed on your Mac, and Apple ties those features to
   Arc's original signature.
+- The iCloud Passwords extension. Its helper app only starts for browsers that Apple lists (Chrome, Edge, Arc's
+  original copy and a few others) or that have Apple's passkey entitlement, so macOS stops it as ArcMod opens it.
+  ArcMod's own password manager has the logins brought over from Arc; Apple's Passwords app has the rest.
 - Arc's own updates. ArcMod stays on Arc 1.168.0's app and updates only from this repo.
 
-> **Security updates.** By default ArcMod runs on Arc's own engine, which stops getting Chromium
-> security fixes when Arc shuts down on 2026-12-22. [Arc Engine](#arc-engine-experimental) is how
-> ArcMod keeps getting them: each Chromium security release becomes a new Arc Engine build, an
-> ArcMod release pins it, and updating ArcMod picks it up. Until Arc Engine is ready for daily
-> use, it's something you opt into.
+> **Security updates.** Arc's own engine stops getting Chromium security fixes when Arc shuts down
+> on 2026-12-22. [Arc Engine](#arc-engine) is how ArcMod keeps getting them: each Chromium
+> security release becomes a new Arc Engine build, an ArcMod release pins it, and updating ArcMod
+> picks it up. The DMG has it; a build from source needs `--engine release`.
 
-## Bring your logins over
+<a id="bring-your-logins-over"></a>
 
-ArcMod starts with an empty profile. To keep your sites signed in, copy your normal Arc
-profile into it: choose **ArcMod → Import from Arc…**. Terminal asks ArcMod to quit, waits for
-you to quit Arc, copies your data and reopens ArcMod.
+## Move over from Arc
 
-This copies cookies, site storage, extensions, history and permissions. Sidebar spaces and Arc
-account data aren't copied. To run it from a terminal instead, quit both browsers, then run
-`bun tools/import-arc-data.ts`.
+ArcMod starts empty. To bring your Arc with you, choose **ArcMod → Import from Arc…**. A window shows what
+will come over, closes Arc and ArcMod while it copies, and opens ArcMod again at the end. No Arc account is needed.
 
-- Your Arc data is only read, and nothing is decrypted: ArcMod uses Arc's own Keychain item, so
-  the copy works as it is. ArcMod's previous profile is kept as `Default.pre-import-<timestamp>`.
-- Test (`--validation`) and agent builds keep their data under Chromium's fixed test key, so
-  importing into them isn't offered. Don't sign in to real accounts in them.
+| Comes over | Stays behind |
+| --- | --- |
+| Logins (cookies and saved passwords), site storage, permissions | Arc account and sync |
+| Spaces with their themes, favorites, folders, pinned and Today tabs | Live folders' updates (their tabs do come over) |
+| Every Arc profile, extensions, history, archived tabs | Passkeys saved in iCloud Keychain or a password manager |
+| Link rules, custom shortcuts and the choices you made in Arc's Settings | Arc Max settings |
+
+You can also run it from a terminal: quit both browsers, then run `bun tools/import-arc-data.ts`. Add `--check` to see what
+would come over without changing anything, or `--logins-only` to leave ArcMod's spaces, tabs and settings alone.
+
+- **Importing replaces what's in ArcMod**, including tabs you added to spaces that came from Arc. A space you made
+  in ArcMod is kept after Arc's if it has tabs in it.
+  What was there before goes to `pre-import-<time>` in `~/Library/Application Support/ArcMod`; delete that folder
+  once you're happy.
+- **Arc isn't changed.** Its files are only copied, and nothing is decrypted: ArcMod uses Arc's own Keychain item,
+  so the copies work as they are.
+- **Arc may be on a newer engine than ArcMod.** Databases that ArcMod's engine can't open (so far `Web Data`, which
+  holds autofill and search shortcuts) stay ArcMod's own, with Arc's entries added where they fit.
+- Test (`--validation`) and agent builds keep their data under Chromium's fixed test key, so importing into them
+  isn't offered. Don't sign in to real accounts in them.
 
 ## Tidy Tabs
 
@@ -175,7 +212,11 @@ name. Each pin sends that tab's title and site, on the same terms:
 - The model gets no tools and can only name groups or a tab, so the worst a page's title can do is get an odd name or group.
 - If neither can answer, your tabs stay as they were.
 
-## Agent browser tools
+<a id="agent-browser-tools"></a>
+
+## Agent tools
+
+### A browser of their own
 
 `tools/agent-mcp.ts` is a local stdio MCP server. Register it with your client, for example
 Codex:
@@ -189,6 +230,27 @@ Call `open_session` to get a fresh background browser with its own profile, then
 browsers don't take focus or touch your own ArcMod windows. To turn the tools off, use
 **Settings → ArcMod → Agent browser tools**; `open_session` then refuses.
 [computer-use-tools.md](notes/computer-use-tools.md) covers every tool and its limits.
+
+### Your own ArcMod, from DevTools tools
+
+Tools that drive a running Chrome over the DevTools protocol, such as
+[chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp), can use the ArcMod
+you're browsing in, with your tabs and logins:
+
+1. Open `chrome://inspect/#remote-debugging` in ArcMod and turn on **Allow remote debugging for
+   this browser instance**.
+2. Point the tool at ArcMod's data folder instead of Chrome's, for example:
+
+   ```sh
+   claude mcp add arcmod-devtools -- npx chrome-devtools-mcp@latest --autoConnect \
+     --userDataDir "$HOME/Library/Application Support/ArcMod/User Data"
+   ```
+
+3. When the tool connects, ArcMod asks **Allow remote debugging?**. Allow it. chrome-devtools-mcp
+   connects twice, so you're asked twice.
+
+An allowed tool can read and change everything in that browser, including your logins. Turn the
+setting off again when you're done.
 
 ## Passkeys
 
@@ -237,18 +299,21 @@ Then it:
    the bytes don't match Arc 1.168.0 exactly.
 3. Injects `ArcMod.dylib`, an Objective-C module that filters service requests, enables local
    menu actions and adds the ArcMod menu.
-4. Re-signs the copy ad hoc.
+4. Re-signs the copy: your own ArcMod with your Apple Development certificate if this Mac has one, so the Keychain and
+   camera permissions survive an update, and ad hoc otherwise. Copies made with `--dist` never hold a certificate.
 
 Arc's engine is left as it is unless you build with `--engine`.
 [local-mode.md](notes/local-mode.md) and the
 [account-guard audit](notes/local-guard-audit.md) describe every patch.
 
-## Arc Engine (experimental)
+<a id="arc-engine-experimental"></a>
+
+## Arc Engine
 
 Arc is two pieces: the Swift app that this repo patches, and `ArcCore.framework`, its engine.
 ArcCore is The Browser Company's build of Chromium plus an Objective-C API that the app calls.
-Arc shuts down on 2026-12-22, and its engine stops at Chromium 156 with no security updates
-after that.
+ArcMod is built from Arc 1.168.0, whose engine is Chromium 155, and Arc's engine gets no
+security updates after Arc shuts down on 2026-12-22.
 
 [**Arc Engine**](https://github.com/CryogenicPlanet/arc-engine) is our replacement ArcCore,
 built from Google's Chromium source. It isn't a fork of Chromium: the repo holds our own
@@ -256,22 +321,25 @@ implementation of Arc's engine API and a few small Chromium patches, and its scr
 into an unmodified Chromium. Its behavior is checked against Arc's own engine, call by call.
 It's included here as the `engine/` submodule.
 
-> **Not ready for your daily profile yet.** Most of Arc behaves like it does on Arc's own
-> engine in tests, but a few gaps remain. [Arc Engine's status issue](https://github.com/CryogenicPlanet/arc-engine/issues/1) has the list.
-
-To try it, build a separate test copy of ArcMod on the prebuilt engine:
+ArcMod v0.2.0 is the first release that ships on it, and it's in daily use with a real profile.
+Each engine passes ArcMod's live tests before a release uses it. Known gaps are in
+[Arc Engine's status issue](https://github.com/CryogenicPlanet/arc-engine/issues/1).
 
 ```sh
-bun tools/build-mod.ts --validation --engine release   # downloads about 175 MB once
-open build/ArcModValidation.app
+bun tools/build-mod.ts --engine release   # downloads about 175 MB once
 ```
 
 `--engine release` downloads the engine release this commit pins
-(`resources/engine-release.json`), checks its SHA-256 and swaps it in for Arc's engine. The
-test copy, ArcModValidation, keeps its own data. Keep it that way for now: Arc's engine for
-1.168.0 is Chromium 155, and opening a profile with Arc Engine (Chromium 159 since v0.2.0)
-upgrades it for good. The everyday ArcMod also refuses an engine that keeps its keys under
-"Chromium Safe Storage" instead of Arc's item, as v0.1.0 did; v0.2.0 uses Arc's item.
+(`resources/engine-release.json`), checks its SHA-256 and swaps it in for Arc's engine.
+
+> **One way only.** Opening an ArcMod profile with Arc Engine (Chromium 159) upgrades it from
+> Arc's Chromium 155 for good, so you can't go back to Arc's engine with the same
+> data afterwards. To try it on the side first, build a separate test copy with its own data:
+> `bun tools/build-mod.ts --validation --engine release`, then `open build/ArcModValidation.app`.
+
+The everyday ArcMod refuses an engine that keeps its keys under "Chromium Safe Storage" instead
+of Arc's item, as Arc Engine v0.1.0 did, and Arc Engine v0.2.0, which signed you out and reset
+your extensions when it opened a profile Arc's engine wrote.
 
 To build the engine yourself, see
 [Arc Engine's README](https://github.com/CryogenicPlanet/arc-engine#build-it), then pass its
@@ -282,8 +350,12 @@ framework: `--engine engine/chromium/src/out/Release/Chromium.app/Contents/Frame
 ```sh
 bun run typecheck
 bun run lint
-bun run test
+bun run test        # unit and binary tests
+bun run test:live   # drives a test build on screen (about 35 minutes); needs an unlocked Mac
 ```
+
+A new engine or a change to ArcMod's app goes into the everyday ArcMod, or a release, only after
+`test:live` has passed on that exact build: `build-mod.ts` checks.
 
 `bun tools/build-mod.ts --debug` keeps ArcMod in `build/ArcMod.app` instead of installing it;
 launch that one with `tools/run-mod.sh --debug`.

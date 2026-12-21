@@ -255,6 +255,9 @@
     closeCmd();
     if (cmd === "download") {
       window.location.href = "/download";
+    } else if (cmd === "copy-install") {
+      const text = $("#install-cmd")?.textContent?.trim() ?? "";
+      toast((await copyText(text)) ? "Copied the install command" : text);
     } else if (cmd === "copy-xattr") {
       const text = $("#xattr-cmd")?.textContent?.trim() ?? "";
       toast((await copyText(text)) ? "Copied the quarantine command" : text);
