@@ -1,6 +1,6 @@
 {
-  "tag": "v0.2.0",
+  "tag": "v0.2.1",
   "chromium": "159.0.8154.59",
-  "url": "https://github.com/CryogenicPlanet/arc-engine/releases/download/v0.2.0/ArcCore-159.0.8154.59-arm64.zip",
-  "sha256": "e2f0962d6fe5c4b14012535364aadff23311a9d36bbe0e0357134b126bd9c149"
+  "url": "https://github.com/CryogenicPlanet/arc-engine/releases/download/v0.2.1/ArcCore-159.0.8154.59-arm64.zip",
+  "sha256": "f945fdd9d3a1eaeb64e03327b804091367c4ad5d400d0af0a3a2526155a62c18"
 }
