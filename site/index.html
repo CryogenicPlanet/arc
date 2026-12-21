@@ -106,7 +106,7 @@
               </div>
 
               <div class="sb-foot">
-                <span class="mod-marker" id="mod-marker">ARC MOD</span>
+                <span class="mod-marker is-off" id="mod-marker">ARC MOD</span>
                 <div class="sb-bar">
                   <svg class="sb-bar-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.5 6.5h11" stroke="currentColor" stroke-width="1.4"/></svg>
                   <div class="space-dots" role="radiogroup" aria-label="Spaces">
@@ -145,7 +145,7 @@
 
                   <label class="set-row">
                     <span><b>Show ARC MOD in the sidebar</b><small>The marker at the bottom of the sidebar</small></span>
-                    <input type="checkbox" id="opt-marker" checked><i class="sw" aria-hidden="true"></i>
+                    <input type="checkbox" id="opt-marker"><i class="sw" aria-hidden="true"></i>
                   </label>
                   <label class="set-row">
                     <span><b>Show the MOD badge on the app icon</b><small>Tells ArcMod from Arc in the Dock</small></span>
@@ -204,7 +204,7 @@
                 <div class="cmd-box">
                   <input id="cmd-input" type="text" placeholder="Search ArcMod or enter a command…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="cmd-list" aria-autocomplete="list">
                   <ul class="cmd-list" id="cmd-list" role="listbox" aria-label="Commands">
-                    <li role="option" data-cmd="download" data-keywords="download dmg install mac"><span class="cmd-ico">↓</span>Download ArcMod<small>DMG · <span data-release="size">299 MB</span></small></li>
+                    <li role="option" data-cmd="download" data-keywords="download dmg install mac"><span class="cmd-ico">↓</span>Download ArcMod<small>DMG · <span data-release="size">298 MB</span></small></li>
                     <li role="option" data-cmd="copy-install" data-keywords="copy install terminal curl one line"><span class="cmd-ico">⌘</span>Copy the install command<small>Terminal</small></li>
                     <li role="option" data-cmd="copy-xattr" data-keywords="copy quarantine gatekeeper xattr terminal"><span class="cmd-ico">⌘</span>Copy the quarantine command<small>Terminal</small></li>
                     <li role="option" data-cmd="open" data-href="https://github.com/CryogenicPlanet/arc" data-keywords="github source code repo open"><span class="cmd-ico">↗</span>View the source on GitHub<small>CryogenicPlanet/arc</small></li>
@@ -231,7 +231,7 @@
           <button class="copy" type="button" data-copy-target="install-cmd" aria-label="Copy the install command">Copy</button>
         </div>
         <p class="hero-note">Or paste that in Terminal: it installs the latest release, no quarantine step.</p>
-        <p class="hero-note">For Apple Silicon Macs · <span data-release="tag">v0.2.0</span> · <span data-release="size">299 MB</span> · Open source</p>
+        <p class="hero-note">For Apple Silicon Macs · <span data-release="tag">v0.2.2</span> · <span data-release="size">298 MB</span> · Open source</p>
         <div class="picker" role="radiogroup" aria-label="Try a Space theme">
           <span class="picker-label">Try a Space</span>
           <button type="button" role="radio" aria-checked="true" data-space="cobalt" aria-label="Cobalt"></button>
@@ -298,7 +298,7 @@
           <div class="card-art art-toggles" aria-hidden="true">
             <span><b>Account</b><i>None needed</i></span>
             <span><b>One Little Arc</b><em class="tog on"></em></span>
-            <span><b>Show ARC MOD in the sidebar</b><em class="tog on"></em></span>
+            <span><b>Show ARC MOD in the sidebar</b><em class="tog"></em></span>
             <span><b>Agent browser tools</b><em class="tog on"></em></span>
           </div>
         </article>
@@ -421,12 +421,12 @@
       <div class="card fine-card">
         <span class="card-label">Verify the download</span>
         <div class="codeline">
-          <code id="dmg-sha256" class="hash" data-release="sha">99a6e130374d7679f75944f6d887ebe2c39ad22531529244a6bf6a50dd1e9ba4</code>
+          <code id="dmg-sha256" class="hash" data-release="sha">c41f80eb653454941b890174a2c4732978fc2f836fa74d727660c7d2163a5ba9</code>
           <button class="copy" type="button" data-copy-target="dmg-sha256" aria-label="Copy the SHA-256 checksum">Copy</button>
         </div>
         <p class="fine-links">
           <a href="/sha256">SHA-256 file</a>
-          <a href="https://github.com/CryogenicPlanet/arc/releases/tag/v0.2.0" data-release="url" target="_blank" rel="noopener">Release notes</a>
+          <a href="https://github.com/CryogenicPlanet/arc/releases/tag/v0.2.2" data-release="url" target="_blank" rel="noopener">Release notes</a>
           <a href="/releases" target="_blank" rel="noopener">All releases</a>
         </p>
       </div>
