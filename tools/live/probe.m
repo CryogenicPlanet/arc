@@ -4,6 +4,7 @@
 // The test build gets a clipboard of its own, and page context menus are answered without opening.
 #import <AppKit/AppKit.h>
 #import <dlfcn.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 
 static NSString *folder;
@@ -139,6 +140,18 @@ static void logFavicons(void) {
 
 // Presses the button with this title in a window, through accessibility as VoiceOver would. Chrome's own dialogs
 // have no AppKit buttons.
+// AppKit's own alerts don't list their buttons to accessibility while they're modal, so look through the views too.
+static BOOL clickButton(NSView *view, NSString *title) {
+  if ([view isKindOfClass:NSButton.class] && [((NSButton *)view).title isEqual:title]) {
+    [(NSButton *)view performClick:nil];
+    // A modal loop stopped from a timer ends only when the next event comes.
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+    return YES;
+  }
+  for (NSView *child in view.subviews) if (clickButton(child, title)) return YES;
+  return NO;
+}
+
 static BOOL pressButton(id element, NSString *title, int depth) {
   if (!element || depth > 40) return NO;
   NSString *role = [element respondsToSelector:@selector(accessibilityRole)] ? [element accessibilityRole] : nil;
@@ -228,6 +241,22 @@ static NSDictionary *answer(NSDictionary *request) {
     [board clearContents];
     return contents;
   }
+  // Runs a script in the first Safari-engine view (WKWebView) on screen, as a page would.
+  if ([action isEqual:@"webkit"]) {
+    NSMutableArray *found = [NSMutableArray new];
+    Class webkit = NSClassFromString(@"WKWebView");
+    NSMutableArray *queue = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) if (window.visible && window.contentView) [queue addObject:window.contentView];
+    while (queue.count && !found.count) {
+      NSView *view = queue.firstObject;
+      [queue removeObjectAtIndex:0];
+      if ([view isKindOfClass:webkit] && !view.hiddenOrHasHiddenAncestor) [found addObject:view];
+      [queue addObjectsFromArray:view.subviews];
+    }
+    if (!found.count) return @{@"ran": @NO};
+    ((void (*)(id, SEL, NSString *, id))objc_msgSend)(found.firstObject, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), request[@"script"], nil);
+    return @{@"ran": @YES};
+  }
   if ([action isEqual:@"views"]) {
     NSMutableArray *views = [NSMutableArray new];
     for (NSWindow *window in NSApp.windows) if (window.visible) countViews(window.contentView, request[@"match"], views);
@@ -262,7 +291,7 @@ static NSDictionary *answer(NSDictionary *request) {
   }
   if ([action isEqual:@"button"]) {
     for (NSWindow *window in NSApp.windows.copy)
-      if (window.visible && [window.title isEqual:request[@"window"]] && pressButton(window, request[@"title"], 0)) return @{@"pressed": @YES};
+      if (window.visible && [window.title isEqual:request[@"window"]] && (pressButton(window, request[@"title"], 0) || clickButton(window.contentView, request[@"title"]))) return @{@"pressed": @YES};
     return @{@"pressed": @NO};
   }
   if ([action isEqual:@"focus"]) focusBrowserWindow();

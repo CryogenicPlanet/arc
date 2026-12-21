@@ -15,7 +15,7 @@ export type Target = { readonly id: string; readonly type: string; readonly url:
 
 const app = finalApp("ArcModValidation");
 const executable = join(app, "Contents/MacOS/Arc");
-const bundleId = "company.thebrowser.Browser.mod.validation";
+export const bundleId = "company.thebrowser.Browser.mod.validation";
 const data = join(homedir(), "Library/Application Support/ArcModValidation");
 export const userData = join(data, "User Data");
 const crashReports = join(homedir(), "Library/Application Support/Chromium/Crashpad/pending");
@@ -155,7 +155,7 @@ const freePort = async (): Promise<void> => {
   process.kill(Number(pid), "SIGKILL");
   if (await waitFor(() => portOwner() === "" ? true : undefined, 10) === undefined) throw new Error(`an earlier test app (${pid}) still holds port ${port}`);
 };
-export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean } = {}, tries = 3): Promise<void> => {
+export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean>> } = {}, tries = 3): Promise<void> => {
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
   await stop();
@@ -166,6 +166,7 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   }
   // Menu names differ between kinds of English.
   output(["defaults", "write", bundleId, "AppleLanguages", "-array", "en-US"]);
+  for (const [key, value] of Object.entries(options.settings ?? {})) output(["defaults", "write", bundleId, key, "-bool", value ? "YES" : "NO"]);
   // After a crash, macOS asks whether to reopen the windows, and that alert keeps the browser from starting. `restore`
   // is for a start after quit(), where the open tab has to come back as it does in the everyday app.
   output(["defaults", "write", bundleId, "ApplePersistenceIgnoreState", "-bool", options.restore === true ? "NO" : "YES"]);

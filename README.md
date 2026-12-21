@@ -70,8 +70,10 @@ A few things to know:
 
 ArcMod checks for a new release once a day. When there is one, **Update to vX.Y.Z…** appears in the **ArcMod** menu.
 
-- **Installed with the one-line command or the DMG?** The menu item opens the download page. Run the install command
-  again to update.
+- **Installed with the one-line command or the DMG?** Choose the menu item, then **Update**. ArcMod downloads the
+  release and checks it, closes, and opens again on the new version with your windows and tabs. The old app goes to
+  the Trash. On v0.2.0, the menu item only opens the download page: quit ArcMod and run the install command again,
+  once.
 - **Built from source?** The menu item updates your checkout and rebuilds ArcMod while you keep browsing, then
   restarts it. From a terminal, that's `bun tools/update.ts`.
 
@@ -108,14 +110,31 @@ ArcMod's own settings are in **Settings → ArcMod**:
 
 | Setting | What it does |
 | --- | --- |
-| **Show ARC MOD in the sidebar** | Shows the marker at the bottom of the sidebar. |
+| **Show ARC MOD in the sidebar** | Shows a marker at the bottom of the sidebar. Off by default. |
 | **Use ArcMod's app icon** | Switches between ArcMod's icon and the one chosen in **Settings → Icon**. |
 | **Show the MOD badge on Arc's icons** | Marks Arc's icons so you can tell ArcMod from Arc. |
 | **App name** | Renames the app in the menu bar, Dock and Finder, for example back to "Arc". Applies at the next launch. |
 | **One Little Arc** | Makes links reuse the open Little Arc. Turn it off for Arc's behavior. |
 | **Group Today tabs with AI** | Turns on [Tidy Tabs](#tidy-tabs). |
 | **Shorten titles when you pin a tab** | Turns on Tidy Tab Titles. |
+| **Play Netflix and Spotify with Safari's engine** | See [Netflix and Spotify](#netflix-and-spotify). |
+| **Sites** | The sites that play in Safari's engine. |
 | **Agent browser tools** | Lets coding agents open their own background browsers. |
+
+## Netflix and Spotify
+
+Protected video and music play in ArcMod: Max and Prime Video play like in any browser. Netflix and Spotify license
+their DRM only to browsers that Google has signed, which Arc Engine isn't, so ArcMod plays those two in Safari's engine
+with Apple's FairPlay, inside the tab.
+
+- **It's still your tab.** It keeps its place in the sidebar. Reload, back, forward and mute work on it, and a link to
+  another site goes back to the usual engine.
+- **You sign in once more.** Safari's engine keeps its own logins for these sites, apart from everything else.
+- **Your extensions don't run there.**
+- **Another site that won't play?** When a site's protected media stalls, ArcMod offers to switch it over. You can also
+  add sites in **Settings → ArcMod → Sites**.
+
+On Arc's own engine, which Google signed for The Browser Company, everything plays in the usual engine.
 
 ## Tidy Tabs
 
@@ -260,7 +279,8 @@ Arc shuts down.
 
 [**Arc Engine**](https://github.com/CryogenicPlanet/arc-engine) is our replacement ArcCore, built from Google's
 Chromium source (159 today). It's our own implementation of Arc's engine API plus a few small Chromium patches, checked
-against Arc's engine call by call. Every engine passes ArcMod's live tests before a release ships it.
+against Arc's engine call by call. Every engine passes ArcMod's live tests before a release ships it, and each ArcMod
+release has the version of the Arc Engine it ships: ArcMod v0.2.2 runs on Arc Engine v0.2.2.
 
 `--engine release` downloads the engine that this commit pins (`resources/engine-release.json`), about 175 MB, and
 checks its SHA-256. To build the engine yourself, see [Arc Engine's README](https://github.com/CryogenicPlanet/arc-engine#build-it).

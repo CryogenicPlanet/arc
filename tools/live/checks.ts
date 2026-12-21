@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
-import { attach, browserPage, chromeWindows, closeTab, endColorPickers, openFromOutside, openTab, overrideFlags, pinEverywhere, pixels, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page } from "./harness";
+import { attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page } from "./harness";
 import type { Result } from "./results";
 import type { Window } from "./harness";
 
@@ -37,8 +37,9 @@ export const serve = () => Bun.serve({
   port: 0,
   fetch: (request) => {
     const path = new URL(request.url).pathname;
-    // A page in one plain color, so a test can see whether it is really on screen.
-    const color = /^\/color\/([0-9a-f]{6})$/.exec(path)?.[1];
+    // A page in one plain color, so a test can see whether it is really on screen. With `safari`, Safari's engine gets another one.
+    const safari = /^[0-9a-f]{6}$/.exec(new URL(request.url).searchParams.get("safari") ?? "")?.[0];
+    const color = safari !== undefined && !(request.headers.get("user-agent") ?? "").includes("Chrome/") ? safari : /^\/color\/([0-9a-f]{6})$/.exec(path)?.[1];
     if (color !== undefined) return html(color, `<style>html{background:#${color}}a{position:fixed;inset:0 50% 50% 0;display:block}</style><a id=a></a><script>const q=new URLSearchParams(location.search);a.href=q.get('to')??'';a.target=q.get('target')??''</script>`);
     if (path === "/film") return html("film", `<style>html{background:#123}</style><canvas id=c width=320 height=180></canvas><video id=v width=320 muted autoplay></video><script>const x=c.getContext('2d');setInterval(()=>{x.fillStyle='#e02080';x.fillRect(0,0,320,180)},50);v.srcObject=c.captureStream()</script>`);
     if (path === "/menu") return html("menus", menuPage);
@@ -614,6 +615,59 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     await closeTab(page.target);
     return asked !== "entered" ? `the page was told: ${String(asked)}` : !full ? "the window isn't full screen" : !filled ? "the video doesn't fill the screen" : left === undefined ? "the window stayed full screen" : undefined;
   }), start);
+  // Netflix and Spotify play in Safari's engine over the tab (mods/local/SafariStreaming.m). The test page stands in for them.
+  await start({ settings: { ArcModStreamingTestSite: true } });
+  report(await watch("Netflix and Spotify open in Safari's engine inside the tab, and leave it for other sites", async () => {
+    const safari = async (): Promise<boolean> => ((await probe({ do: "views", match: "WKWebView" }))?.views as { width: number; height: number }[] | undefined ?? [])
+      .some((view) => view.width > 300 && view.height > 300);
+    const away = encodeURIComponent(`http://localhost:${new URL(site.url).port}/color/20c040`);
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/color/20c0a0?stream&safari=a020c0&to=${away}"}`);
+    if (await waitFor(async () => await safari() ? true : undefined, 15) === undefined) return "no Safari view over the tab";
+    // Safari's engine gets its own color, so this sees which engine is on top.
+    if (!await onScreen("a020c0", 0.5)) return "the Safari view isn't on top of the tab";
+    await probe({ do: "webkit", script: "document.getElementById('a').click()" });
+    if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after a link to another site";
+    if (!await onScreen("20c040", 0.5)) return "the other site doesn't show after the link";
+    await tell(`set URL of active tab of front window to "${site.url}/color/20c0a0?stream&safari=a020c0"`);
+    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 15) === undefined) return "the Safari view didn't come back for the site";
+    await tell(`set URL of active tab of front window to "${site.url}/color/20c040"`);
+    if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after the tab went to another site";
+    return await onScreen("20c040", 0.5) ? undefined : "the other site doesn't show after the Safari view left";
+  }));
+  await start();
+  report(await watch("a site whose protected media stalls is offered Safari's engine, and joins the list", async () => {
+    // A player that recovers from waiting for a key is fine: it keeps playing.
+    const film = await openTab(`${site.url}/film`);
+    await Bun.sleep(5000);
+    await film.evaluate("v.play().then(()=>{v.dispatchEvent(new Event('encrypted'));v.dispatchEvent(new Event('waitingforkey'))})");
+    await Bun.sleep(15000);
+    const wrongOffer = (await windows()).some((window) => /Alert|Sheet/.test(window.class) && window.title === "");
+    film.close();
+    if (wrongOffer) return "a player that kept playing was offered Safari's engine";
+    await closeTab(film.target);
+    const page = await openTab(`${site.url}/color/20c0b0`);
+    await Bun.sleep(5000);
+    // What Spotify's player does in Chromium: encrypted media starts playing, then waits for a key that never comes.
+    await page.evaluate("(()=>{const v=document.createElement('video');document.body.append(v);v.play().catch(()=>0);v.dispatchEvent(new Event('encrypted'));v.dispatchEvent(new Event('waitingforkey'));return 1})()");
+    const sheet = await waitFor(async () => (await windows()).find((window) => /Alert|Sheet/.test(window.class) && window.title === ""), 25);
+    page.close();
+    if (sheet === undefined) return "no offer after the media stalled";
+    const pressed = await probe({ do: "button", window: "", title: "Use Safari's Engine" });
+    if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Use Safari's Engine button";
+    await Bun.sleep(1000);
+    const sites = output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]);
+    return sites.includes("127.0.0.1") ? undefined : `the site wasn't added to the list: ${sites.replace(/\s+/g, " ")}`;
+  }));
+  await start();
+  // DRM video (Netflix, Spotify and others) needs Chromium's Widevine module, which only Google-branded builds have
+  // unless the engine is built with enable_widevine. Chromium downloads the module itself; the build has to list it.
+  await steadily(report, await watch("protected video: the Widevine module is part of the engine", async () => {
+    const page = await openTab("chrome://components");
+    const listed = await waitFor(async () => String(await page.evaluate("document.body.innerText")).includes("Widevine Content Decryption Module") ? true : undefined, 8);
+    page.close();
+    await closeTab(page.target);
+    return listed === true ? undefined : "chrome://components doesn't list the Widevine module, so DRM video can't play";
+  }), start);
   await steadily(report, await watch("picture in picture", async () => {
     const page = await openTab(`${site.url}/film`);
     await pageClick(page);
@@ -649,6 +703,19 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
     if (!await quit()) return "it didn't quit";
     return await start({ keepData: true, restore: true }).then(() => undefined, (error: unknown) => `it didn't start again: ${String(error)}`);
   };
+  // A new install offers the import once (test builds only when asked; their Import button does nothing).
+  const offers = async (): Promise<Window | undefined> => (await windows()).find((window) => /Alert/.test(window.class) && window.title === "");
+  await start({ restore: true, settings: { ArcModOfferImportInTests: true } });
+  report(await watch("a new install offers the import from Arc", async () => {
+    if (await waitFor(offers, 70) === undefined) return "no import offer on the first launch";
+    const pressed = await probe({ do: "button", window: "", title: "Not Now" });
+    if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Not Now button";
+    return await waitFor(async () => await offers() === undefined ? true : undefined, 5) === undefined ? "the offer stayed open after Not Now" : undefined;
+  }));
+  const offerRestart = await restart();
+  await Bun.sleep(8000);
+  report(await watch("the import offer doesn't come back on the next launch", async () =>
+    offerRestart ?? (await offers() === undefined ? undefined : "the offer came back on the second launch")));
   // With `restore` off, macOS doesn't save the window either.
   await start({ restore: true });
   (await openTab(`${site.url}/color/20c040`)).close();

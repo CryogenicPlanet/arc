@@ -10,7 +10,7 @@
 //   bun tools/build-mod.ts [--source /Applications/Arc.app] [--validation | --agent <slug>]
 //                          [--engine <ArcCore.framework> | release | arc]   (Arc Engine; see README)
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { homedir } from "node:os";
 import { hostResolverRules, servicePolicyHeader } from "./service-policy";
@@ -47,7 +47,8 @@ const installedEngine = (): string | undefined => {
 // ArcMod's own changes to Arc: the patches and what goes into ArcMod.dylib.
 const APP_CHANGES = ((): string => {
   const files = [...["hello", "local"].flatMap((name) => readdirSync(join(root, "mods", name)).filter((file) => /(?<!\.test)\.[mh]$/.test(file)).map((file) => join("mods", name, file))),
-    ...readdirSync(join(root, "tools")).filter((file) => /^(patch-local-mode|insert-dylib|service-policy|shortcut-policy|[a-z-]+-bridge)\.ts$/.test(file)).map((file) => join("tools", file))].toSorted();
+    ...readdirSync(join(root, "tools")).filter((file) => /^(patch-local-mode|insert-dylib|service-policy|shortcut-policy|[a-z-]+-bridge)\.ts$/.test(file)).map((file) => join("tools", file)),
+    "site/install.sh"].toSorted();
   const hash = new Bun.CryptoHasher("sha256");
   files.forEach((file) => { hash.update(`${file}\n`).update(readFileSync(join(root, file))); });
   return hash.digest("hex").slice(0, 16);
@@ -116,9 +117,10 @@ const dylib = join(root, "build/ArcMod.dylib");
 step("compile mods/hello/ArcMod.m → build/ArcMod.dylib");
 sh([
   "clang", "-dynamiclib", "-arch", "arm64", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=13.0",
-  "-framework", "AppKit", "-framework", "CoreServices", "-I", join(root, "build"), "-install_name", DYLIB_INSTALL, "-o", dylib,
+  "-framework", "AppKit", "-framework", "CoreServices", "-framework", "WebKit", "-I", join(root, "build"), "-install_name", DYLIB_INSTALL, "-o", dylib,
   join(root, "mods/hello/ArcMod.m"), join(root, "mods/local/ServicePolicy.m"),
   join(root, "mods/local/ShortcutPolicy.m"), join(root, "mods/local/TidyTabs.m"),
+  join(root, "mods/local/SafariStreaming.m"),
 ]);
 
 // Chromium upgrades a profile in place, and an older one then drops what it can't read.
@@ -196,6 +198,8 @@ plutil("-remove", "NSDockTilePlugIn");
 // ArcMod's own icon, which Finder, the DMG and the Dock show before ArcMod has run. Arc's asset catalog icon
 // (CFBundleIconName) would win over it.
 writeAppIcon(join(OUT, "Contents/Resources/ArcModIcon.icns"));
+// ArcMod's Update button runs the same installer as the one-line install (site/install.sh), from inside the app.
+copyFileSync(join(root, "site/install.sh"), join(OUT, "Contents/Resources/arcmod-install.sh"));
 plutil("-replace", "CFBundleIconFile", "-string", "ArcModIcon");
 plutil("-remove", "CFBundleIconName");
 // The shown name is the localized CFBundleName (ArcMod menu → Rename App…). Arc names its data folder after

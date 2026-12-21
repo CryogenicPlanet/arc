@@ -12,6 +12,7 @@
 #import "../local/ServicePolicy.h"
 #import "../local/ShortcutPolicy.h"
 #import "../local/TidyTabs.h"
+#import "../local/SafariStreaming.h"
 
 static NSString *ArcModLogPath(void) {
 	NSString *session = [NSBundle.mainBundle objectForInfoDictionaryKey:@"ArcModAgentSession"];
@@ -145,9 +146,11 @@ static NSString *const ArcModAppNameKey = @"ArcModAppName";
 static NSString *const ArcModLittleArcPerLinkKey = @"ArcModLittleArcPerLink";
 static NSString *const ArcModAgentToolsKey = @"ArcModAgentToolsEnabled";
 
-// Agent tools find an agent build's windows by its marker, so agent builds always show it.
+// Off unless someone turns it on in Settings: it looked out of place in a fresh install. Agent tools find an agent
+// build's windows by its marker, so agent builds always show it.
 static BOOL ArcModSidebarMarkerShown(void) {
-	return ArcModAgentSession().length || ![NSUserDefaults.standardUserDefaults boolForKey:ArcModHideSidebarMarkerKey];
+	id hidden = [NSUserDefaults.standardUserDefaults objectForKey:ArcModHideSidebarMarkerKey];
+	return ArcModAgentSession().length || (hidden != nil && ![hidden boolValue]);
 }
 
 static BOOL ArcModIconBadgeShown(void) {
@@ -181,6 +184,7 @@ static void ArcModRemoveWindowBadges(void);
 static void ArcModCheckForUpdates(BOOL userInitiated);
 static void ArcModInstallUpdate(void);
 static void ArcModImportFromArc(void);
+static void ArcModImportOfferDone(void);
 static NSString *gAvailableUpdate;
 static void ArcModRefreshAppIcon(BOOL rewriteBundle);
 
@@ -901,21 +905,89 @@ static void ArcModRunInTerminal(NSString *repository, NSString *command, NSStrin
 }
 
 // The update runs from the source checkout when present; DMG installs open the download page instead.
+// While the installer downloads and checks the update, a small window says so. ArcMod quits once the installer is ready;
+// if it fails, the installer explains in its own alert.
+static BOOL gUpdating;
+
+static void ArcModWaitForUpdateDownload(NSString *log) {
+	NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 320, 84) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+	panel.title = @"Updating ArcMod";
+	panel.releasedWhenClosed = NO;
+	NSTextField *label = [NSTextField labelWithString:@"Downloading the update…"];
+	NSProgressIndicator *bar = [NSProgressIndicator new];
+	bar.indeterminate = YES;
+	bar.style = NSProgressIndicatorStyleBar;
+	[bar startAnimation:nil];
+	NSStackView *stack = [NSStackView stackViewWithViews:@[label, bar]];
+	stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+	stack.alignment = NSLayoutAttributeLeading;
+	stack.edgeInsets = NSEdgeInsetsMake(16, 20, 16, 20);
+	[bar.widthAnchor constraintEqualToConstant:280].active = YES;
+	panel.contentView = stack;
+	[panel center];
+	[panel makeKeyAndOrderFront:nil];
+	// The installer reports failures itself (an alert), and gives up if ArcMod stays open for 10 minutes. If quitting
+	// is cancelled (Arc asks about downloads in progress), the panel says what's left, and the installer still waits.
+	__block BOOL asked = NO;
+	[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
+		NSString *text = [NSString stringWithContentsOfFile:log encoding:NSUTF8StringEncoding error:nil] ?: @"";
+		if ([text containsString:@"ARCMOD-UPDATE-FAILED"]) {
+			[timer invalidate];
+			[panel close];
+			gUpdating = NO;
+			return;
+		}
+		if (![text containsString:@"ARCMOD-UPDATE-READY"] || asked) return;
+		asked = YES;
+		label.stringValue = @"Quit ArcMod to finish the update.";
+		[bar stopAnimation:nil];
+		bar.hidden = YES;
+		[NSApp terminate:nil];
+	}];
+}
+
 static void ArcModInstallUpdate(void) {
 	NSString *version = gAvailableUpdate;
 	NSURL *updateURL = gAvailableUpdateURL;
 	if (!version) return;
 	NSString *repository = ArcModRepositoryPath();
 	if (!repository) {
+		// The installer in the app downloads the release and checks its SHA-256 while ArcMod stays open, then waits for
+		// ArcMod to quit, swaps the app (the old one goes to the Trash) and opens the new one. Windows and tabs come back.
+		if (gUpdating) return;
+		NSString *installer = [NSBundle.mainBundle pathForResource:@"arcmod-install" ofType:@"sh"];
 		NSAlert *alert = [NSAlert new];
-		alert.messageText = [NSString stringWithFormat:@"ArcMod %@ is available", version];
-		alert.informativeText = @"Download the latest ArcMod DMG and replace ArcMod in Applications.";
-		[alert addButtonWithTitle:@"Download"];
+		alert.messageText = [NSString stringWithFormat:@"Update ArcMod to %@?", version];
+		alert.informativeText = installer
+			? @"ArcMod downloads the update, then closes and opens again with it. Your windows and tabs come back.\n\n"
+				@"macOS then asks again to let ArcMod use \"Arc Safe Storage\": choose Always Allow."
+			: @"Download the latest ArcMod DMG and replace ArcMod in Applications.";
+		[alert addButtonWithTitle:installer ? @"Update" : @"Download"];
+		[alert addButtonWithTitle:@"Release Notes"];
 		[alert addButtonWithTitle:@"Later"];
-		if ([alert runModal] == NSAlertFirstButtonReturn) {
-			NSURL *target = updateURL ?: [NSURL URLWithString:@"https://arc.cryo.wtf"];
-			[NSWorkspace.sharedWorkspace openURL:target];
+		NSModalResponse choice = [alert runModal];
+		if (choice == NSAlertSecondButtonReturn || (choice == NSAlertFirstButtonReturn && !installer))
+			[NSWorkspace.sharedWorkspace openURL:updateURL ?: [NSURL URLWithString:@"https://github.com/CryogenicPlanet/arc/releases/latest"]];
+		if (choice != NSAlertFirstButtonReturn || !installer) return;
+		NSString *log = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"arcmod-update-%@.log", NSUUID.UUID.UUIDString]];
+		NSTask *task = [NSTask new];
+		task.executableURL = [NSURL fileURLWithPath:@"/bin/bash"];
+		// Detached, so it outlives ArcMod.
+		task.arguments = @[@"-c", @"nohup /bin/bash \"$0\" > \"$1\" 2>&1 &", installer, log];
+		NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
+		environment[@"ARCMOD_UPDATE_PID"] = [NSString stringWithFormat:@"%d", getpid()];
+		environment[@"ARCMOD_TAG"] = version;
+		environment[@"ARCMOD_APP"] = NSBundle.mainBundle.bundlePath;
+		[environment removeObjectForKey:@"DYLD_INSERT_LIBRARIES"];
+		task.environment = environment;
+		NSError *error = nil;
+		if (![task launchAndReturnError:&error]) {
+			ArcModAlert(@"Couldn't start the update", error.localizedDescription);
+			return;
 		}
+		gUpdating = YES;
+		// Quits once the download is checked: the installer waits for this process to end.
+		ArcModWaitForUpdateDownload(log);
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
@@ -935,12 +1007,72 @@ static void ArcModInstallUpdate(void) {
 // The import replaces ArcMod's profile while ArcMod and Arc are closed, so its window is a small app of its own
 // (mods/import/ImportWindow.swift) that asks both to quit and opens ArcMod again at the end.
 static void ArcModImportFromArc(void) {
+	// Asking for the import answers the first-launch offer too, so it can't come up while ArcMod closes for it.
+	ArcModImportOfferDone();
 	if (!ArcModIsEverydayBuild()) return;
 	NSURL *window = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/ArcMod Import.app"];
 	[NSWorkspace.sharedWorkspace openApplicationAtURL:window configuration:[NSWorkspaceOpenConfiguration configuration]
 		completionHandler:^(__unused NSRunningApplication *app, NSError *error) {
 			if (error) dispatch_async(dispatch_get_main_queue(), ^{ ArcModAlert(@"Couldn't open the import window", error.localizedDescription); });
 		}];
+}
+
+// On the first launch of a new install, offer the import once: a fresh ArcMod is empty, and the menu item is easy to
+// miss. "New" is decided before anything creates ArcMod's data folder (ArcModInit) and kept as ArcModImportPending
+// until the offer shows, so quitting early only moves it to the next launch. Test builds can't import (they use
+// Chromium's test key), so they show the offer only when a live test asks with ArcModOfferImportInTests, and its
+// Import button does nothing there.
+static NSString *const ArcModImportOfferedKey = @"ArcModImportOffered";
+static NSString *const ArcModImportPendingKey = @"ArcModImportPending";
+static BOOL gOfferImport;
+static BOOL gQuitting;
+
+static void ArcModImportOfferDone(void) {
+	gOfferImport = NO;
+	[NSUserDefaults.standardUserDefaults setBool:YES forKey:ArcModImportOfferedKey];
+	[NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModImportPendingKey];
+}
+
+static void ArcModNoteNewInstall(void) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	BOOL test = [defaults boolForKey:@"ArcModOfferImportInTests"];
+	if ((!ArcModIsEverydayBuild() && !test) || ArcModAgentSession().length || [defaults boolForKey:ArcModImportOfferedKey]) return;
+	if ([defaults boolForKey:ArcModImportPendingKey]) { gOfferImport = YES; return; }
+	NSFileManager *files = NSFileManager.defaultManager;
+	NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+	NSString *mine = [support stringByAppendingPathComponent:NSBundle.mainBundle.infoDictionary[@"CFBundleName"]];
+	BOOL fresh = ![files fileExistsAtPath:[mine stringByAppendingPathComponent:@"User Data"]] &&
+		![files fileExistsAtPath:[mine stringByAppendingPathComponent:@"StorableSidebar.json"]];
+	BOOL arc = test || [files fileExistsAtPath:[support stringByAppendingPathComponent:@"Arc/User Data/Default"]];
+	// Anyone who already has data, or no Arc, is never asked.
+	if (fresh && arc) [defaults setBool:YES forKey:ArcModImportPendingKey];
+	else [defaults setBool:YES forKey:ArcModImportOfferedKey];
+	gOfferImport = fresh && arc;
+}
+
+// The importer needs the data ArcMod writes on its first launch (its sidebar), so wait for that, up to a minute, and
+// for a browser window. Otherwise the offer waits for the next launch. Never while ArcMod is quitting.
+static void ArcModOfferImport(int triesLeft) {
+	if (!gOfferImport || gQuitting) return;
+	NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+	NSString *sidebar = [[support stringByAppendingPathComponent:NSBundle.mainBundle.infoDictionary[@"CFBundleName"]] stringByAppendingPathComponent:@"StorableSidebar.json"];
+	BOOL window = NO;
+	for (NSWindow *candidate in NSApp.windows)
+		window |= candidate.visible && [NSStringFromClass(candidate.class) isEqualToString:@"Arc.BrowserWindow"];
+	if (![NSFileManager.defaultManager fileExistsAtPath:sidebar] || !window || NSApp.modalWindow) {
+		if (triesLeft > 0)
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModOfferImport(triesLeft - 1); });
+		return;
+	}
+	ArcModImportOfferDone();
+	NSAlert *alert = [NSAlert new];
+	alert.messageText = @"Bring your Arc over?";
+	alert.informativeText = @"ArcMod can import your spaces, tabs, logins, history and extensions from Arc. "
+		@"It closes while it copies and opens again when it's done. Arc isn't changed.\n\n"
+		@"You can also do this later with ArcMod → Import from Arc….";
+	[alert addButtonWithTitle:@"Import…"];
+	[alert addButtonWithTitle:@"Not Now"];
+	if ([alert runModal] == NSAlertFirstButtonReturn && !gQuitting) ArcModImportFromArc();
 }
 
 #pragma mark - Settings → ArcMod
@@ -1084,6 +1216,15 @@ static NSView *ArcModBuildSettingsPane(void) {
 			ArcModSettingsRow(@"Shorten titles when you pin a tab", @"Sends that tab's title and site the same way. A name you typed yourself stays.",
 				ArcModSettingsSwitch(ArcModTidyTitlesOn(), @selector(setTidyTitles:), (ArcModTidyTabsAvailable() && tidyProvider) || ArcModTidyTitlesOn())),
 		]),
+		ArcModSettingsLabel(@"Video and music", 13, NSFontWeightSemibold, NSColor.labelColor),
+		ArcModSettingsGroup(@[
+			ArcModSettingsRow(@"Play Netflix and Spotify with Safari's engine", !ArcModSafariStreamingAvailable()
+				? @"Only for Arc Engine. Arc's own engine plays them itself."
+				: @"They only play protected video and music in browsers Google has signed. In Safari's engine, Apple's protection plays them. You sign in to them there once; your extensions don't run on them.",
+				ArcModSettingsSwitch(ArcModSafariStreamingOn(), @selector(setSafariStreaming:), ArcModSafariStreamingAvailable())),
+			ArcModSettingsRow(@"Sites", [ArcModSafariStreamingSites() componentsJoinedByString:@", "],
+				ArcModSettingsButton(@"Edit…", @selector(editStreamingSites:), ArcModSafariStreamingAvailable())),
+		]),
 		ArcModSettingsLabel(@"Agents", 13, NSFontWeightSemibold, NSColor.labelColor),
 		ArcModSettingsGroup(@[
 			ArcModSettingsRow(@"Agent browser tools", @"Lets coding agents open their own background ArcMod browsers through the local MCP server (tools/agent-mcp.ts). Your windows aren't affected either way.",
@@ -1189,6 +1330,35 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 - (void)setIconBadge:(NSSwitch *)sender { ArcModSetIconBadgeShown(sender.state == NSControlStateValueOn); }
 - (void)setOneLittleArc:(NSSwitch *)sender { ArcModSetOneLittleArc(sender.state == NSControlStateValueOn); }
 - (void)setTidyTabs:(NSSwitch *)sender { ArcModSetTidyTabsOn(sender.state == NSControlStateValueOn); }
+- (void)setSafariStreaming:(NSSwitch *)sender { ArcModSetSafariStreamingOn(sender.state == NSControlStateValueOn); }
+- (void)editStreamingSites:(id)sender {
+	(void)sender;
+	NSAlert *alert = [NSAlert new];
+	alert.messageText = @"Sites that play in Safari's engine";
+	alert.informativeText = @"One site per line (or separated by commas), like disneyplus.com. Its subdomains count too.";
+	NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 300, 140)];
+	scroll.hasVerticalScroller = YES;
+	scroll.borderType = NSBezelBorder;
+	NSTextView *text = [[NSTextView alloc] initWithFrame:scroll.bounds];
+	text.font = [NSFont systemFontOfSize:NSFont.systemFontSize];
+	text.richText = NO;
+	text.automaticSpellingCorrectionEnabled = NO;
+	text.automaticTextReplacementEnabled = NO;
+	text.string = [[ArcModSafariStreamingSites() componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
+	text.autoresizingMask = NSViewWidthSizable;
+	scroll.documentView = text;
+	alert.accessoryView = scroll;
+	[alert addButtonWithTitle:@"Save"];
+	[alert addButtonWithTitle:@"Cancel"];
+	[alert addButtonWithTitle:@"Reset"];
+	alert.window.initialFirstResponder = text;
+	NSModalResponse answer = [alert runModal];
+	NSArray<NSString *> *rejected = answer == NSAlertFirstButtonReturn ? ArcModSetSafariStreamingSites(text.string) : @[];
+	if (answer == NSAlertThirdButtonReturn) [NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModSafariStreamingSitesKey];
+	ArcModRefreshSettingsPane();
+	if (rejected.count)
+		ArcModAlert(@"Some entries aren't sites", [NSString stringWithFormat:@"These were left out: %@. A site looks like netflix.com.", [rejected componentsJoinedByString:@", "]]);
+}
 - (void)setTidyTitles:(NSSwitch *)sender { ArcModSetTidyTitlesOn(sender.state == NSControlStateValueOn); }
 - (void)setAgentTools:(NSSwitch *)sender { ArcModSetAgentToolsOn(sender.state == NSControlStateValueOn); }
 - (void)setAutomaticUpdates:(NSSwitch *)sender { ArcModSetAutomaticUpdateChecks(sender.state == NSControlStateValueOn); }
@@ -1529,11 +1699,13 @@ static void ArcModInstallAppleScriptFix(void) {
 
 __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModEnsureSingleInstance();
+	ArcModNoteNewInstall();
 	ArcModEnsureKeychainProfile();
 	ArcModApplyLittleArcSetting();
 	ArcModAddLaunchSwitches();
 	ArcModInstallSettingsPane();
 	ArcModInstallTidyTabs();
+	ArcModInstallSafariStreaming();
 	ArcModInstallServicePolicy();
 	ArcModInstallAppIconHooks();
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
@@ -1585,6 +1757,9 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		// Arc rebuilds its main menu after launch; install once it has settled, and again later as a fallback.
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModInstallMenu(); ArcModInstallWindowBadges(); });
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModInstallMenu(); ArcModInstallWindowBadges(); });
+		// After the window is up and the menu has its Import item.
+		[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(__unused NSNotification *quit) { gQuitting = YES; }];
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModOfferImport(60); });
 		[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event) {
 			ArcModConsolidateLittleWindows(event.object);
 			ArcModInstallWindowBadge(event.object);
