@@ -20,8 +20,8 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
     expect(Bun.hash(original)).toBe(originalDigest);
     const changed: number[] = [];
     original.forEach((byte, i) => { if (byte !== patched[i]) changed.push(i); });
-    expect(changed.length).toBe(315);
-    expect(changed.every((i) => i === 0x186b3ec || i === 0x1af800 || i === 0x31cb04 || (i >= 0x313cd0 && i < 0x313cd4) || (i >= shortcutBridgeOffset && i < shortcutBridgeOffset + shortcutBridge.length) || (i >= localCloseBridgeOffset && i < localCloseBridgeOffset + localCloseBridge.length) || (i >= 0x2a3ade8 && i < 0x2a3adec) || (i >= 0x2ab2f48 && i < 0x2ab2f4c) || (i >= 0x2a75744 && i < 0x2a75770) || (i >= 0x2a7cb60 && i < 0x2a7cb64) || (i >= littleArcBridgeOffset && i < littleArcBridgeOffset + littleArcBridge.length) || (i >= 0xdab528 && i < 0xdab52c) || i === 0x143426c || (i >= 0x1f5f79c && i < 0x1f5f7a4) || (i >= 0x1eee7f0 && i < 0x1eee7f4) || (i >= 0x29ce544 && i < 0x29ce548) || (i >= 0x1dd7c6c && i < 0x1dd7c70) || (i >= 0x290c870 && i < 0x290c874) || (i >= 0x2a98a78 && i < 0x2a98a7c))).toBe(true);
+    expect(changed.length).toBe(321);
+    expect(changed.every((i) => i === 0x186b3ec || i === 0x1af800 || i === 0x31cb04 || (i >= 0x313cd0 && i < 0x313cd4) || (i >= shortcutBridgeOffset && i < shortcutBridgeOffset + shortcutBridge.length) || (i >= localCloseBridgeOffset && i < localCloseBridgeOffset + localCloseBridge.length) || (i >= 0x2a3ade8 && i < 0x2a3adec) || (i >= 0x2ab2f48 && i < 0x2ab2f4c) || (i >= 0x2a75744 && i < 0x2a75770) || (i >= 0x2a7cb60 && i < 0x2a7cb64) || (i >= littleArcBridgeOffset && i < littleArcBridgeOffset + littleArcBridge.length) || (i >= 0xdab528 && i < 0xdab52c) || i === 0x143426c || (i >= 0x1f5f79c && i < 0x1f5f7a4) || (i >= 0x1eee7f0 && i < 0x1eee7f4) || (i >= 0x29ce544 && i < 0x29ce548) || (i >= 0x1dd7c6c && i < 0x1dd7c70) || (i >= 0x290c870 && i < 0x290c874) || (i >= 0x2a98a78 && i < 0x2a98a7c) || (i >= 0xf81a9c && i < 0xf81aa0) || (i >= 0xfcc078 && i < 0xfcc07c))).toBe(true);
     // The new call must destroy the optional session, and the branch must reach local bootstrap.
     const target = (offset: number): number => {
       const immediate = patched.readUInt32LE(offset) & 0x3ffffff;
@@ -129,6 +129,13 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
     expect(patched.readUInt32LE(0x143426c)).toBe(0x38286abf); // only startOnline's store becomes false
     expect(patched.subarray(0x143425c, 0x143426c)).toEqual(original.subarray(0x143425c, 0x143426c));
     expect(patched.subarray(0x1434270, 0x143427c)).toEqual(original.subarray(0x1434270, 0x143427c));
+    expect(patched.readUInt32LE(0xf81a9c)).toBe(0xd503201f); // nop SentrySDK.startWithConfigureOptions:
+    expect(patched.subarray(0xf81a90, 0xf81a9c)).toEqual(original.subarray(0xf81a90, 0xf81a9c));
+    expect(patched.subarray(0xf81aa0, 0xf81aa8)).toEqual(original.subarray(0xf81aa0, 0xf81aa8));
+    // AnalyticsClient.liveValue branches to Arc's built-in no-op initializer (0x100fcde50).
+    expect(patched.readUInt32LE(0xfcc078)).toBe(0x94000776);
+    expect(patched.subarray(0xfcc068, 0xfcc078)).toEqual(original.subarray(0xfcc068, 0xfcc078));
+    expect(patched.subarray(0xfcc07c, 0xfcc084)).toEqual(original.subarray(0xfcc07c, 0xfcc084));
   });
 
   test("is idempotent", () => expect(patchLocalMode(patched)).toEqual(patched));
@@ -142,7 +149,7 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
   });
 
   test("rejects drift in either performance fingerprint", () => {
-    for (const offset of [0xdab524, 0x1434264, 0x313cd0, 0x2a3ade8, 0x2ab2f48]) {
+    for (const offset of [0xdab524, 0x1434264, 0xf81a9c, 0xfcc078, 0x313cd0, 0x2a3ade8, 0x2ab2f48]) {
       const mismatch = Buffer.from(original);
       mismatch[offset] = 0;
       const digest = Bun.hash(mismatch);

@@ -510,6 +510,9 @@ static void ArcModApplyPerformanceDefaults(NSUserDefaults *defaults) {
 		@"analytics-interaction-instrumentation-client-enabled": @"false",
 		@"windows-layout-cycle-tracing-enabled": @"false",
 		@"sidebar-snapshot-analytics-enabled": @"false",
+		@"enable-git-hub-live-folders": @"false",
+		// Offline LaunchDarkly drops Arc's Metal window background renderer to its false code default.
+		@"metal-window-background-rendering-enabled": @"true",
 	}];
 	NSMutableArray<NSString *> *pairs = [NSMutableArray new];
 	for (NSString *key in [[overrides allKeys] sortedArrayUsingSelector:@selector(compare:)])

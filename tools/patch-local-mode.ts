@@ -112,6 +112,23 @@ localTidyTitlesGate.set(Buffer.from("1f2003d5", "hex"), 4); // nop (was tbz w22,
 const tidyTitlesPinGate = Buffer.from("7a1600f97b09003660da00d000400391816a00d0", "hex");
 const localTidyTitlesPinGate = Buffer.from(tidyTitlesPinGate);
 localTidyTitlesPinGate.set(Buffer.from("1f2003d5", "hex"), 4); // nop (was tbz w27, #0)
+// Sentry: ArcMod blocks Sentry's host locally, but SentrySDK.startWithConfigureOptions: still
+// spawns two SentryCrash handler threads, swizzles NSData/NSFileManager for file I/O tracing,
+// writes io.sentry caches, and attaches SentryCrashScopeObserver (which JSON-encodes the full
+// scope on every SentrySDK.configureScope: tag update during tab switches). Skipping the
+// startWithConfigureOptions: call leaves SentryHub._client nil so configureScope:/addBreadcrumb:
+// fast-return; the copied options block is still released immediately at 0x100f81aa4.
+const sentryStart = Buffer.from("ecb39894e00314aae2031aaa995c9994e0031aaaedaa9894", "hex");
+const disabledSentryStart = Buffer.from(sentryStart);
+disabledSentryStart.set(Buffer.from("1f2003d5", "hex"), 12); // nop (was bl SentrySDK.startWithConfigureOptions:)
+// AnalyticsClient.liveValue (0x100fcc068) initializes Segment (30s flush timer, disk queue, and
+// tight retry loop against blocked api.segment.io) plus DatadogCore/Logs (FeatureDataStore disk
+// queues and unblocked UDP NTP polling to *.datadog.pool.ntp.org). Redirect its single call from
+// FUN_100fcc0b0 to Arc's built-in no-op AnalyticsClient initializer (FUN_100fcde50), which writes
+// the same 0x70-byte struct of 7 (ret, nil) closures into the indirect result buffer x8.
+const analyticsLiveInit = Buffer.from("ff0302d1fd7b07a9fdc30191e80300910e000094a8b201b008812e91", "hex");
+const noopAnalyticsLiveInit = Buffer.from(analyticsLiveInit);
+noopAnalyticsLiveInit.writeUInt32LE(branch(0x100fcc078n, 0x100fcde50n, true), 16);
 const patches: readonly Patch[] = [
   { address: 0x10186b3b0n, original: onboarding, replacement: localOnboarding },
   { address: windowAddress, original: Buffer.from("000080d2678f8697f40300aa08805ff8081940f9e00316aa21008052e20314aa00013fd61f04007101070054", "hex"), replacement: localWindow },
@@ -132,6 +149,8 @@ const patches: readonly Patch[] = [
   { address: 0x10290c86cn, original: tidyTitlesGate, replacement: localTidyTitlesGate },
   { address: 0x1029ce544n, original: tidyTabsGate, replacement: localTidyTabsGate },
   { address: 0x101eee7dcn, original: appIconAvailability, replacement: localAppIconAvailability },
+  { address: 0x100f81a90n, original: sentryStart, replacement: disabledSentryStart },
+  { address: 0x100fcc068n, original: analyticsLiveInit, replacement: noopAnalyticsLiveInit },
 ];
 
 export const patchLocalMode = (source: Buffer): Buffer => {
