@@ -1,0 +1,294 @@
+// Loaded into the test build only (tools/live/harness.ts), never into an installed ArcMod.
+// It reports what is on screen and presses menu items, so tests can check what a person would see.
+// Commands arrive as JSON in $ARCMOD_PROBE/in and answers go to $ARCMOD_PROBE/out, one at a time.
+// The test build gets a clipboard of its own, and page context menus are answered without opening.
+#import <AppKit/AppKit.h>
+#import <dlfcn.h>
+#import <objc/runtime.h>
+
+static NSString *folder;
+static NSString *armedItem;          // the context menu item to press next, or nil to only list them
+static NSMutableArray *menuItems;    // what the last context menu offered
+static NSString *menuResult = @"none";
+static NSWindow *focusedWindow;
+
+static NSPasteboard *testPasteboard(id self, SEL command) {
+  static NSPasteboard *board;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ board = [NSPasteboard pasteboardWithUniqueName]; });
+  return board;
+}
+
+static BOOL walk(NSMenu *menu, NSString *prefix, NSString *wanted, NSMutableArray *found) {
+  if ([menu.delegate respondsToSelector:@selector(menuNeedsUpdate:)]) [menu.delegate menuNeedsUpdate:menu];
+  [menu update];
+  for (NSInteger i = 0; i < menu.numberOfItems; i++) {
+    NSMenuItem *item = [menu itemAtIndex:i];
+    if (item.separatorItem || item.hidden) continue;
+    NSString *path = [prefix stringByAppendingString:item.title];
+    if (item.submenu) {
+      if (walk(item.submenu, [path stringByAppendingString:@" > "], wanted, found)) return YES;
+    } else if (!wanted) {
+      [found addObject:@{@"path": path, @"enabled": @(item.enabled)}];
+    } else if ([path isEqual:wanted] && item.enabled) {
+      [menu performActionForItemAtIndex:i];
+      return YES;
+    }
+  }
+  return NO;
+}
+
+static void popUpContextMenu(NSMenu *menu, SEL command, id event, id view, id font, id extra) {
+  menuItems = [NSMutableArray new];
+  NSString *wanted = armedItem;
+  armedItem = nil;
+  walk(menu, @"", nil, menuItems);
+  menuResult = wanted ? @"pressing" : @"listed";
+  if (wanted) menuResult = walk(menu, @"", wanted, nil) ? @"pressed" : @"missing";
+}
+
+static BOOL isFocused(NSWindow *self, SEL command) { return self == focusedWindow; }
+static BOOL isActive(id self, SEL command) { return YES; }
+static NSWindow *focused(id self, SEL command) { return focusedWindow; }
+static void replace(Class owner, SEL selector, IMP implementation) {
+  method_setImplementation(class_getInstanceMethod(owner, selector), implementation);
+}
+// The test build stays in the background, so its window is told it has focus.
+static void focusBrowserWindow(void) {
+  // The app observes these two, and AppKit throws when a value changes without notice.
+  for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp willChangeValueForKey:key];
+  for (NSWindow *window in NSApp.windows) {
+    if (window.visible && [NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) focusedWindow = window;
+  }
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    replace(NSWindow.class, @selector(isKeyWindow), (IMP)isFocused);
+    replace(NSWindow.class, @selector(isMainWindow), (IMP)isFocused);
+    replace(NSApplication.class, @selector(isActive), (IMP)isActive);
+    replace(NSApplication.class, @selector(keyWindow), (IMP)focused);
+    replace(NSApplication.class, @selector(mainWindow), (IMP)focused);
+  });
+  for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp didChangeValueForKey:key];
+  [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
+  [focusedWindow becomeKeyWindow];
+  [focusedWindow becomeMainWindow];
+}
+
+static void countViews(NSView *view, NSString *match, NSMutableArray *found) {
+  if (view.hiddenOrHasHiddenAncestor) return;
+  if ([NSStringFromClass(view.class) containsString:match]) {
+    NSRect inWindow = [view convertRect:view.bounds toView:nil];
+    [found addObject:@{@"class": NSStringFromClass(view.class), @"width": @(inWindow.size.width), @"height": @(inWindow.size.height)}];
+  }
+  for (NSView *child in view.subviews) countViews(child, match, found);
+}
+
+static void dismissDialogs(void) {
+  for (NSWindow *window in NSApp.windows.copy) {
+    NSWindow *sheet = window.attachedSheet ?: (NSApp.modalWindow == window ? window : nil);
+    if ([window isKindOfClass:NSSavePanel.class] && window.visible) sheet = window;
+    if (!sheet) continue;
+    if ([sheet isKindOfClass:NSSavePanel.class]) [(NSSavePanel *)sheet cancel:nil];
+    else if (window.attachedSheet) [window endSheet:sheet returnCode:NSModalResponseCancel];
+    else [NSApp abortModal];
+  }
+}
+
+// The colors a person would see in a window, as a grid of "rrggbb". An app may always look at its own windows. The
+// function is gone from newer SDKs but not from macOS.
+static NSArray *look(NSWindow *window) {
+  static CGImageRef (*capture)(CGRect, uint32_t, uint32_t, uint32_t);
+  if (!capture) capture = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+  CGImageRef image = capture ? capture(CGRectNull, 1 << 3, (uint32_t)window.windowNumber, 1) : NULL;
+  if (!image) return @[];
+  enum { side = 24 };
+  uint8_t pixels[side * side * 4] = {0};
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = CGBitmapContextCreate(pixels, side, side, 8, side * 4, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+  CGContextSetInterpolationQuality(context, kCGInterpolationNone);
+  CGContextDrawImage(context, CGRectMake(0, 0, side, side), image);
+  NSMutableArray *colors = [NSMutableArray new];
+  for (int i = 0; i < side * side; i++) [colors addObject:[NSString stringWithFormat:@"%02x%02x%02x", pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2]]];
+  CGContextRelease(context);
+  CGColorSpaceRelease(space);
+  CGImageRelease(image);
+  return colors;
+}
+
+// Every icon the engine gave the app for a page: which page, and whether there was a picture.
+static NSMutableArray *iconLog;
+static void (*setFavicon)(id, SEL, NSImage *);
+static void logFavicon(id self, SEL command, NSImage *image) {
+  NSURL *url = [self valueForKey:@"url"];
+  [iconLog addObject:@{@"page": url.absoluteString ?: @"", @"icon": @(image != nil)}];
+  setFavicon(self, command, image);
+}
+static void (*setZoomLevel)(id, SEL, float);
+static void logZoomLevel(id self, SEL command, float level) {
+  [iconLog addObject:@{@"zoom": @(level)}];
+  setZoomLevel(self, command, level);
+}
+static void logFavicons(void) {
+  Method method = class_getInstanceMethod(NSClassFromString(@"ArcWebContents"), NSSelectorFromString(@"setFavicon:"));
+  if (iconLog || !method) return;
+  iconLog = [NSMutableArray new];
+  setFavicon = (void (*)(id, SEL, NSImage *))method_setImplementation(method, (IMP)logFavicon);
+  Method zoom = class_getInstanceMethod(NSClassFromString(@"ArcWebContents"), NSSelectorFromString(@"setZoomLevel:"));
+  if (zoom) setZoomLevel = (void (*)(id, SEL, float))method_setImplementation(zoom, (IMP)logZoomLevel);
+}
+
+// Presses the button with this title in a window, through accessibility as VoiceOver would. Chrome's own dialogs
+// have no AppKit buttons.
+static BOOL pressButton(id element, NSString *title, int depth) {
+  if (!element || depth > 40) return NO;
+  NSString *role = [element respondsToSelector:@selector(accessibilityRole)] ? [element accessibilityRole] : nil;
+  if ([role isEqual:NSAccessibilityButtonRole]) {
+    NSString *name = [element accessibilityTitle] ?: [element accessibilityLabel];
+    if ([name isEqual:title]) return [element accessibilityPerformPress];
+  }
+  if (![element respondsToSelector:@selector(accessibilityChildren)]) return NO;
+  for (id child in [element accessibilityChildren] ?: @[]) if (pressButton(child, title, depth + 1)) return YES;
+  return NO;
+}
+
+static NSDictionary *answer(NSDictionary *request) {
+  NSString *action = request[@"do"];
+  if ([action isEqual:@"windows"]) {
+    NSMutableArray *windows = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) {
+      if (!window.visible || window.frame.size.width < 20 || window.alphaValue == 0) continue;
+      [windows addObject:@{@"number": @(window.windowNumber), @"class": NSStringFromClass(window.class), @"title": window.title ?: @"",
+        @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"attached": @(window.sheetParent != nil || window.parentWindow != nil),
+        @"fullScreen": @((window.styleMask & NSWindowStyleMaskFullScreen) != 0)}];
+    }
+    return @{@"windows": windows};
+  }
+  if ([action isEqual:@"look"]) {
+    NSMutableArray *seen = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) {
+      if (!window.visible || window.frame.size.width < 100) continue;
+      [seen addObject:@{@"class": NSStringFromClass(window.class), @"colors": look(window)}];
+    }
+    return @{@"windows": seen};
+  }
+  // How many pixels of the browser window have one strong color. Finds things as small as an icon in the sidebar.
+  if ([action isEqual:@"count"]) {
+    CGImageRef (*capture)(CGRect, uint32_t, uint32_t, uint32_t) = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    unsigned wanted = 0;
+    [[NSScanner scannerWithString:request[@"color"]] scanHexInt:&wanted];
+    long count = 0;
+    for (NSWindow *window in NSApp.windows) {
+      if (!window.visible || ![NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) continue;
+      CGImageRef image = capture ? capture(CGRectNull, 1 << 3, (uint32_t)window.windowNumber, 1) : NULL;
+      if (!image) continue;
+      size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+      NSMutableData *pixels = [NSMutableData dataWithLength:width * height * 4];
+      CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+      CGContextRef context = CGBitmapContextCreate(pixels.mutableBytes, width, height, 8, width * 4, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+      CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+      const uint8_t *bytes = pixels.bytes;
+      for (size_t i = 0; i < width * height; i++)
+        if (abs(bytes[i * 4] - (int)(wanted >> 16 & 255)) < 60 && abs(bytes[i * 4 + 1] - (int)(wanted >> 8 & 255)) < 60 && abs(bytes[i * 4 + 2] - (int)(wanted & 255)) < 60) count++;
+      CGContextRelease(context);
+      CGColorSpaceRelease(space);
+      CGImageRelease(image);
+    }
+    return @{@"pixels": @(count)};
+  }
+  // Saves a picture of the browser window, for a person to look at.
+  if ([action isEqual:@"picture"]) {
+    CGImageRef (*capture)(CGRect, uint32_t, uint32_t, uint32_t) = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    for (NSWindow *window in NSApp.windows) {
+      if (!window.visible || ![NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) continue;
+      CGImageRef image = capture ? capture(CGRectNull, 1 << 3, (uint32_t)window.windowNumber, 1) : NULL;
+      if (!image) continue;
+      [[[[NSBitmapImageRep alloc] initWithCGImage:image] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:request[@"file"] atomically:YES];
+      CGImageRelease(image);
+    }
+    return @{};
+  }
+  if ([action isEqual:@"icons"]) {
+    NSArray *seen = iconLog.copy ?: @[];
+    [iconLog removeAllObjects];
+    return @{@"icons": seen};
+  }
+  // Sends a menu command to one window, such as openInCurrentSpace: to the Little Arc window.
+  if ([action isEqual:@"send"]) {
+    SEL command = NSSelectorFromString(request[@"command"]);
+    for (NSWindow *window in NSApp.windows.copy) {
+      if (!window.visible || ![NSStringFromClass(window.class) isEqual:request[@"window"]]) continue;
+      NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"" action:command keyEquivalent:@""];
+      return @{@"sent": @([NSApp sendAction:command to:window from:item] || [window tryToPerform:command with:item])};
+    }
+    return @{@"sent": @NO};
+  }
+  if ([action isEqual:@"clipboard"]) {
+    NSPasteboard *board = testPasteboard(nil, nil);
+    NSDictionary *contents = @{@"types": board.types ?: @[], @"text": [board stringForType:NSPasteboardTypeString] ?: @""};
+    [board clearContents];
+    return contents;
+  }
+  if ([action isEqual:@"views"]) {
+    NSMutableArray *views = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) if (window.visible) countViews(window.contentView, request[@"match"], views);
+    return @{@"views": views};
+  }
+  if ([action isEqual:@"arm"]) {
+    armedItem = request[@"item"];
+    menuItems = nil;
+    menuResult = @"none";
+    return @{};
+  }
+  if ([action isEqual:@"contextMenu"]) return @{@"result": menuResult, @"items": menuItems ?: @[]};
+  if ([action isEqual:@"menuBar"]) {
+    NSMutableArray *items = [NSMutableArray new];
+    walk(NSApp.mainMenu, @"", nil, items);
+    return @{@"items": items};
+  }
+  if ([action isEqual:@"press"]) {
+    // After this answer: an item that shows an alert only returns once the alert is closed.
+    NSString *item = request[@"item"];
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ walk(NSApp.mainMenu, @"", item, nil); });
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+    NSMutableArray *offered = [NSMutableArray new];
+    walk(NSApp.mainMenu, @"", nil, offered);
+    return @{@"pressed": @([offered containsObject:@{@"path": item, @"enabled": @YES}])};
+  }
+  if ([action isEqual:@"script"]) {
+    // Run inside the app, so it needs no permission to control another app.
+    NSDictionary *error;
+    NSAppleEventDescriptor *value = [[[NSAppleScript alloc] initWithSource:request[@"source"]] executeAndReturnError:&error];
+    return @{@"value": value.stringValue ?: @"", @"error": error[NSAppleScriptErrorMessage] ?: @""};
+  }
+  if ([action isEqual:@"button"]) {
+    for (NSWindow *window in NSApp.windows.copy)
+      if (window.visible && [window.title isEqual:request[@"window"]] && pressButton(window, request[@"title"], 0)) return @{@"pressed": @YES};
+    return @{@"pressed": @NO};
+  }
+  if ([action isEqual:@"focus"]) focusBrowserWindow();
+  if ([action isEqual:@"dismiss"]) dismissDialogs();
+  return @{};
+}
+
+__attribute__((constructor)) static void start(void) {
+  folder = NSProcessInfo.processInfo.environment[@"ARCMOD_PROBE"];
+  // macOS tools that Chromium runs refuse a library like this one, and each refusal would look like a crash.
+  unsetenv("DYLD_INSERT_LIBRARIES");
+  // Chromium's helper processes inherit the library; only the browser itself may use it.
+  if (!folder || ![NSProcessInfo.processInfo.processName isEqual:@"Arc"]) return;
+  method_setImplementation(class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard)), (IMP)testPasteboard);
+  replace(NSMenu.class, NSSelectorFromString(@"_popUpContextMenu:withEvent:forView:withFont:"), (IMP)popUpContextMenu);
+  NSTimer *timer = [NSTimer timerWithTimeInterval:.05 repeats:YES block:^(NSTimer *ignored) {
+    logFavicons();
+    NSString *inbox = [folder stringByAppendingPathComponent:@"in"];
+    NSData *data = [NSData dataWithContentsOfFile:inbox];
+    if (!data) return;
+    [NSFileManager.defaultManager removeItemAtPath:inbox error:nil];
+    NSDictionary *request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    NSMutableDictionary *reply = [answer(request) mutableCopy];
+    reply[@"id"] = request[@"id"];
+    [[NSJSONSerialization dataWithJSONObject:reply options:0 error:nil] writeToFile:[folder stringByAppendingPathComponent:@"out"] atomically:YES];
+  }];
+  // Common modes: answers also come while a menu or dialog is open.
+  [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+}

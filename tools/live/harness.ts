@@ -1,0 +1,284 @@
+// Runs the test build (build/ArcModValidation.app) the way a person uses it, and reports what happened on screen.
+// A check fails if the browser crashes, if Chromium writes a crash report while it keeps running, if the app stops
+// answering, or if the visible result is wrong. Asking only the page isn't enough: a page can report full screen or
+// picture-in-picture while the window shows nothing.
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { finalApp, runningAt } from "../build-paths";
+import type { Result } from "./results";
+
+export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
+export type Window = { readonly class: string; readonly title: string; readonly width: number; readonly height: number; readonly sheet: boolean; readonly attached: boolean; readonly fullScreen: boolean; readonly number: number };
+export type MenuItem = { readonly path: string; readonly enabled: boolean };
+export type Target = { readonly id: string; readonly type: string; readonly url: string; readonly webSocketDebuggerUrl: string };
+
+const app = finalApp("ArcModValidation");
+const executable = join(app, "Contents/MacOS/Arc");
+const bundleId = "company.thebrowser.Browser.mod.validation";
+const data = join(homedir(), "Library/Application Support/ArcModValidation");
+export const userData = join(data, "User Data");
+const crashReports = join(homedir(), "Library/Application Support/Chromium/Crashpad/pending");
+const port = 19496;
+
+export const output = (command: readonly string[]): string => Bun.spawnSync([...command], { stderr: "ignore" }).stdout.toString().trim();
+export const waitFor = async <T>(read: () => Promise<T | undefined> | T | undefined, seconds: number): Promise<T | undefined> => {
+  const deadline = Date.now() + seconds * 1000;
+  for (;;) {
+    const value = await read();
+    if (value !== undefined || Date.now() >= deadline) return value;
+    await Bun.sleep(100);
+  }
+};
+
+const scratch = mkdtempSync(join(tmpdir(), "arcmod-live-"));
+const appLog = join(scratch, "app.log");
+export const downloads = join(scratch, "downloads");
+const probeLibrary = join(scratch, "probe.dylib");
+const buildProbe = (): void => {
+  const built = Bun.spawnSync(["clang", "-dynamiclib", "-fobjc-arc", "-arch", "arm64", "-framework", "AppKit", join(import.meta.dir, "probe.m"), "-o", probeLibrary]);
+  if (!built.success) throw new Error(`the probe didn't compile:\n${built.stderr.toString()}`);
+};
+
+const processId = (): number | undefined => {
+  const line = runningAt(app)[0];
+  return line === undefined ? undefined : Number(line.trim().split(/\s+/)[0]);
+};
+// Crash reports from the test build's browser process. Other Chromium-based apps and helper processes don't count.
+const reportCount = (): number => {
+  const wanted = Buffer.from(executable, "utf16le");
+  return existsSync(crashReports) ? readdirSync(crashReports).filter((name) => name.endsWith(".dmp") && readFileSync(join(crashReports, name)).includes(wanted)).length : 0;
+};
+
+export type Page = {
+  readonly id: string;
+  readonly send: (method: string, params?: { readonly [key: string]: Json }) => Promise<Record<string, unknown>>;
+  readonly evaluate: (expression: string) => Promise<unknown>;
+  readonly close: () => void;
+};
+export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+export const attach = async (url: string): Promise<Page> => {
+  const socket = new WebSocket(url);
+  await new Promise<void>((resolve, reject) => {
+    socket.onopen = () => resolve();
+    socket.onerror = () => reject(new Error(`can't attach to ${url}`));
+  });
+  const waiting = new Map<number, (reply: Record<string, unknown>) => void>();
+  socket.onmessage = (event) => {
+    const message: unknown = JSON.parse(String(event.data));
+    if (!isRecord(message) || typeof message.id !== "number") return;
+    waiting.get(message.id)?.(isRecord(message.result) ? message.result : isRecord(message.error) ? { error: message.error } : {});
+    waiting.delete(message.id);
+  };
+  const ids = { next: 0 };
+  const send: Page["send"] = (method, params = {}) => new Promise((resolve) => {
+    const id = ids.next += 1;
+    waiting.set(id, resolve);
+    setTimeout(() => { if (waiting.delete(id)) resolve({ error: "timeout" }); }, 6000);
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, method, params }));
+    else resolve({ error: "closed" });
+  });
+  const evaluate: Page["evaluate"] = async (expression) => {
+    const reply = await send("Runtime.evaluate", { expression, userGesture: true, awaitPromise: true, returnByValue: true });
+    return isRecord(reply.result) ? reply.result.value : undefined;
+  };
+  return { id: url, send, evaluate, close: () => socket.close() };
+};
+
+export const targets = async (): Promise<readonly Target[]> => {
+  const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(6000) }).catch(() => undefined);
+  return response === undefined ? [] : await response.json() as readonly Target[];
+};
+export const browserPage = async (): Promise<Page> => {
+  const version: unknown = await (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(6000) })).json();
+  if (!isRecord(version) || typeof version.webSocketDebuggerUrl !== "string") throw new Error("no browser endpoint");
+  return await attach(version.webSocketDebuggerUrl);
+};
+
+const ask = { next: 0 };
+export const probe = async (request: { readonly do: string; readonly [key: string]: Json }, seconds = 3): Promise<Record<string, unknown> | undefined> => {
+  const id = ask.next += 1;
+  const out = join(scratch, "out");
+  rmSync(out, { force: true });
+  writeFileSync(join(scratch, "in.part"), JSON.stringify({ id, ...request }));
+  renameSync(join(scratch, "in.part"), join(scratch, "in"));
+  return await waitFor(() => {
+    if (!existsSync(out)) return undefined;
+    const reply: unknown = JSON.parse(readFileSync(out, "utf8"));
+    return isRecord(reply) && reply.id === id ? reply : undefined;
+  }, seconds);
+};
+// How much of each window shows this color, from 0 to 1. Displays change colors a little, so close is enough.
+export const shows = async (color: string): Promise<readonly { readonly window: string; readonly part: number }[]> => {
+  const channels = (hex: string): readonly number[] => [0, 2, 4].map((at) => Number.parseInt(hex.slice(at, at + 2), 16));
+  const wanted = channels(color);
+  const seen = ((await probe({ do: "look" }))?.windows ?? []) as readonly { readonly class: string; readonly colors: readonly string[] }[];
+  // A locked or sleeping Mac gives black pictures of every window.
+  if (seen.length > 0 && seen.every((window) => window.colors.every((found) => found === "000000"))) throw new Error("this Mac's screen is locked or asleep, so the test can't see the windows; unlock it and run again");
+  return seen.map((window) => ({
+    window: window.class,
+    part: window.colors.filter((found) => channels(found).every((value, at) => Math.abs(value - (wanted[at] ?? 0)) < 48)).length / Math.max(1, window.colors.length),
+  }));
+};
+export const windows = async (): Promise<readonly Window[]> => ((await probe({ do: "windows" }))?.windows ?? []) as readonly Window[];
+// Chrome's own windows and bubbles. Arc's app has its own, so one of these on screen is a mistake unless a check allows it.
+export const chromeWindows = (all: readonly Window[]): readonly Window[] => all.filter((window) => /NativeWidget|ChromeNativeWidget|ViewsNSWindow/.test(window.class));
+
+// macOS's colour picker, which EyeDropper.open() shows, runs in a shared helper that stays up until someone picks a
+// colour or presses Esc, even after the page or the app is gone (as in Chrome), and it ignores SIGTERM. The checks
+// force-quit the helpers that weren't already running when this run began, so one someone has open is left alone.
+const colorPickers = (): readonly number[] => output(["pgrep", "-f", "ColorSampler.xpc/Contents/MacOS/ColorSampler"]).split("\n").filter((pid) => pid !== "").map(Number);
+const pickersBefore = new Set(colorPickers());
+export const endColorPickers = (): void => {
+  for (const pid of colorPickers()) if (!pickersBefore.has(pid)) process.kill(pid, "SIGKILL");
+};
+export const stop = async (): Promise<void> => {
+  const pid = processId();
+  if (pid === undefined) return;
+  process.kill(pid, "SIGKILL");
+  await waitFor(() => processId() === undefined ? true : undefined, 8);
+  await Bun.sleep(400);
+};
+// Quits the way a person does, so the app saves its state. Returns false if it's still running after a while.
+export const quit = async (): Promise<boolean> => {
+  await tell("quit");
+  return await waitFor(() => processId() === undefined ? true : undefined, 12) === true;
+};
+// An earlier test app that is still exiting keeps the debugging port, and then the next one shows no pages.
+const portOwner = (): string => output(["lsof", "-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]).split("\n")[0] ?? "";
+const freePort = async (): Promise<void> => {
+  const pid = portOwner();
+  if (pid === "") return;
+  const command = output(["ps", "-o", "command=", "-p", pid]);
+  if (!command.includes("ArcModValidation")) throw new Error(`port ${port} is used by ${command.slice(0, 120)}`);
+  process.kill(Number(pid), "SIGKILL");
+  if (await waitFor(() => portOwner() === "" ? true : undefined, 10) === undefined) throw new Error(`an earlier test app (${pid}) still holds port ${port}`);
+};
+export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean } = {}, tries = 3): Promise<void> => {
+  if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
+  if (!existsSync(probeLibrary)) buildProbe();
+  await stop();
+  await freePort();
+  if (options.keepData !== true) {
+    rmSync(data, { recursive: true, force: true });
+    output(["defaults", "delete", bundleId]);
+  }
+  // Menu names differ between kinds of English.
+  output(["defaults", "write", bundleId, "AppleLanguages", "-array", "en-US"]);
+  // After a crash, macOS asks whether to reopen the windows, and that alert keeps the browser from starting. `restore`
+  // is for a start after quit(), where the open tab has to come back as it does in the everyday app.
+  output(["defaults", "write", bundleId, "ApplePersistenceIgnoreState", "-bool", options.restore === true ? "NO" : "YES"]);
+  const rules = output(["/usr/libexec/PlistBuddy", "-c", "Print :ArcModHostResolverRules", join(app, "Contents/Info.plist")]);
+  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, app, "--args", "--use-mock-keychain",
+    "--no-default-browser-check", "--disable-sync", "--disable-background-networking", "--disable-backgrounding-occluded-windows", `--host-resolver-rules=${rules}`,
+    ...(options.debuggingPort === false ? [] : ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`]), "--enable-unsafe-extension-debugging", "--enable-logging=stderr", ...(options.args ?? [])]);
+  // Without the port, as the everyday app runs: only a window to wait for, and the checks can't use the page protocol.
+  if (options.debuggingPort === false) {
+    if (await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 25) === undefined) throw new Error("the test build didn't open a window");
+    await Bun.sleep(1500);
+    await probe({ do: "focus" });
+    return;
+  }
+  // A window restored with only pinned tabs has no loaded page yet, so this asks for the port, not for pages.
+  const answers = async (): Promise<boolean> => await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) }).then((reply) => reply.ok, () => false);
+  const ready = await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") && await answers() ? true : undefined, 25);
+  // Right after an earlier test app was killed, the next one sometimes can't open the port. That says nothing about the
+  // browser, so try again. No window while the port is open is a real failure.
+  if (ready === undefined && tries > 1 && processId() !== undefined && portOwner() === "") return await start(options, tries - 1);
+  if (ready === undefined) throw new Error(`the test build didn't open a window (${processId() === undefined ? "it isn't running" : `it has ${(await windows()).length} windows and ${(await targets()).length} pages`})`);
+  await Bun.sleep(1500);
+  await probe({ do: "focus" });
+  const browser = await browserPage();
+  await browser.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+  browser.close();
+};
+
+// Arc's feature flags for the next start, as `name=value|name=value`. Only while the app isn't running.
+export const overrideFlags = (flags: string): void => { output(["defaults", "write", bundleId, "transientFeatureFlagOverrides", flags]); };
+
+// Arc's own scripting commands, such as "tell front window to make new tab".
+export const tell = async (text: string): Promise<string> => {
+  const reply = await probe({ do: "script", source: `tell application id "${bundleId}" to ${text}` }, 8);
+  return typeof reply?.value === "string" ? reply.value : "";
+};
+const tags = { next: 0 };
+// Opens a page in a new tab and waits until that tab is the one on screen.
+export const openTab = async (url: string): Promise<Page & { readonly target: Target }> => {
+  const tag = `t${tags.next += 1}`;
+  await tell(`tell front window to make new tab with properties {URL:"${url}${url.includes("?") ? "&" : "?"}${tag}"}`);
+  const opened = await waitFor(async () => {
+    const target = (await targets()).find((candidate) => candidate.url.endsWith(tag));
+    if (target === undefined) return undefined;
+    const page = await attach(target.webSocketDebuggerUrl);
+    if (await page.evaluate("document.visibilityState + document.readyState") === "visiblecomplete") return { ...page, target };
+    page.close();
+    return undefined;
+  }, 12);
+  if (opened === undefined) throw new Error(`the tab for ${url} never came on screen`);
+  await Bun.sleep(250);
+  return opened;
+};
+export const closeTab = async (target: Target): Promise<void> => { await fetch(`http://127.0.0.1:${port}/json/close/${target.id}`, { signal: AbortSignal.timeout(6000) }).catch(() => undefined); };
+
+// Chromium's own words. Optimized engines leave them out, so use an ordinary build to read them.
+const lastError = (): string => {
+  const line = existsSync(appLog) ? readFileSync(appLog, "utf8").split("\n").findLast((text) => /:FATAL:|[Cc]heck failed|NOTREACHED/.test(text)) : undefined;
+  return line === undefined ? "" : `: ${line.slice(0, 220)}`;
+};
+// Runs one step and says whether the browser survived it. `check` looks at the result and returns what is wrong, if anything.
+export const watch = async (name: string, step: () => Promise<string | undefined>): Promise<Result> => {
+  const pid = processId();
+  const reports = reportCount();
+  const wrong = await step().catch((error: unknown) => `the check itself failed: ${error instanceof Error ? error.message : String(error)}`);
+  await Bun.sleep(300);
+  if (processId() !== pid) return { name, outcome: "crash", detail: `the browser quit${lastError()}` };
+  if (await probe({ do: "windows" }, 8) === undefined) return { name, outcome: processId() === pid ? "stuck" : "crash", detail: "the app stopped answering" };
+  if (reportCount() > reports) return { name, outcome: "report", detail: `kept running, but Chromium reported an error${lastError()}${wrong === undefined ? "" : `; ${wrong}`}` };
+  return wrong === undefined ? { name, outcome: "pass", detail: "" } : { name, outcome: "wrong", detail: wrong };
+};
+
+// How many pixels of the window have this color; enough to see a sidebar icon.
+export const pixels = async (color: string): Promise<number> => Number((await probe({ do: "count", color }))?.pixels ?? 0);
+
+// The sidebar's containers hold [id, item, id, item…]. Moves the folder's tabs up to the space, and one to the favorites.
+const spreadTabs = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    const items = value.filter((item) => isRecord(item) && isRecord(item.data) && Array.isArray(item.childrenIds)).filter(isRecord);
+    const has = (kind: string) => (item: Record<string, unknown>): boolean => isRecord(item.data) && kind in item.data;
+    const folder = items.find(has("list"));
+    const favorites = items.find((item) => JSON.stringify(item.data).includes('"topApps"'));
+    if (folder === undefined || favorites === undefined || !Array.isArray(folder.childrenIds)) return value.map(spreadTabs);
+    const tabs = folder.childrenIds.filter((id: unknown) => items.some((item) => item.id === id && has("tab")(item)));
+    const favorite: unknown = tabs[tabs.length - 1];
+    const others = folder.childrenIds.filter((id: unknown) => id !== favorite);
+    return value.filter((entry) => entry !== folder && entry !== folder.id).map((entry: unknown) => !isRecord(entry) ? entry
+      : entry.id === folder.parentID ? { ...entry, childrenIds: others }
+      : entry === favorites ? { ...entry, childrenIds: [favorite] }
+      : entry.id === favorite ? { ...entry, parentID: favorites.id }
+      : entry.parentID === folder.id ? { ...entry, parentID: folder.parentID } : entry);
+  }
+  return isRecord(value) ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, spreadTabs(inner)])) : value;
+};
+
+// Makes every pinned tab of the test profile open this address, then starts again with it.
+// `spread` also takes the tabs out of their folder, and makes one of them a favorite, so all of their icons show.
+export const pinEverywhere = async (url: string, options: { readonly spread?: boolean; readonly restore?: boolean } = {}): Promise<void> => {
+  await start();
+  await quit();
+  const file = join(data, "StorableSidebar.json");
+  const change = (value: unknown): unknown => Array.isArray(value) ? value.map(change)
+    : isRecord(value) ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, key === "savedURL" ? url : change(inner)])) : value;
+  const sidebar: unknown = change(JSON.parse(readFileSync(file, "utf8")));
+  writeFileSync(file, JSON.stringify(options.spread === true ? spreadTabs(sidebar) : sidebar));
+  await start({ keepData: true, restore: options.restore === true });
+};
+// Opens an address the way another app does, which Arc shows in a Little Arc window.
+export const openFromOutside = (url: string): void => { output(["open", "-g", "-b", bundleId, url]); };
+
+export const cleanUp = async (): Promise<void> => {
+  await stop();
+  rmSync(scratch, { recursive: true, force: true });
+};
+export const appChanges = (): string => output(["/usr/libexec/PlistBuddy", "-c", "Print :ArcModAppChanges", join(app, "Contents/Info.plist")]);
+export const engineId = (): string => output(["dwarfdump", "--uuid", "--arch", "arm64", join(app, "Contents/Frameworks/ArcCore.framework/Versions/A/ArcCore")]).split(/\s+/)[1] ?? "unknown";
