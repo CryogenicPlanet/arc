@@ -68,8 +68,10 @@ static BOOL ArcModLocalMenuAction(NSMenuItem *item) {
 	SEL action = item.action;
 	if (!action) return NO;
 	// Arc's Dock menu (applicationDockMenu:) has its own two names for a new window.
+	// copyAction: is Edit > Copy. Browser windows and Settings answer it themselves; in any other window (Developer Tools
+	// in its own window, a question with a text field) it's the app's, and refusing it also kills Command-C there.
 	static const char *const names[] = {"newWindow:", "newIncognitoWindow:", "createNewWindow", "createNewIncognitoWindow", "newWindowForTab:",
-		"newLittleBrowserWindow:", "blankWindow:", "showPreferences:", "toggleOpenOmnibox:", "closeCurrentItem:", "closeWindow:"};
+		"newLittleBrowserWindow:", "blankWindow:", "showPreferences:", "toggleOpenOmnibox:", "closeCurrentItem:", "closeWindow:", "copyAction:"};
 	static SEL localActions[sizeof(names) / sizeof(names[0])];
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{

@@ -1095,13 +1095,12 @@ const withoutAccount: Group = { name: "Arc without an account", run: async (site
   report(await watch("no other command is greyed out for want of an account", async () => {
     const services = ["contactTheTeam:", "visitHelpCenter:", "openBoostGallery:", "signOut:", "recordTrace:", "cancelTrace:"];
     const byState = ["setAsDefaultBrowser:", "showAllLittleArcWindows", "closeAllLittleArcWindows"];
-    const elsewhere = ["copyAction:"]; // the window's own Copy is used
     const answer = await probe({ do: "refusedActions" });
     const refused = answer?.refused;
     if (!Array.isArray(refused) || !refused.includes("visitHelpCenter:")) return "the app didn't say which commands it refuses";
     // What macOS calls on the app, which is no menu's command.
     const events = /^(\.cxx_destruct|dealloc|application[A-Z].*|computer[A-Z].*|screen[A-Z].*|screensaver[A-Z].*|setMainMenuOutlets:|setAppleScript(Tabs|Windows):)$/;
-    const unknown = refused.map(String).filter((name) => ![...services, ...byState, ...elsewhere].includes(name) && !events.test(name));
+    const unknown = refused.map(String).filter((name) => ![...services, ...byState].includes(name) && !events.test(name));
     return unknown.length === 0 ? undefined : `greyed out: ${unknown.join(", ")}`;
   }));
   report(await watch("Quit asks first", async () => {
