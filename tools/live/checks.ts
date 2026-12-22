@@ -928,6 +928,71 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after the tab went to another site";
     return await onScreen("20c040", 0.5) ? undefined : "the other site doesn't show after the Safari view left";
   }));
+  const stream = `${site.url}/color/20c0a0?stream&safari=a020c0`;
+  const sheet = async (): Promise<Window | undefined> => (await windows()).find((window) => window.sheet && /Alert/.test(window.class));
+  const sheetGone = async (): Promise<boolean> => await waitFor(async () => await sheet() === undefined ? true : undefined, 5) === true;
+  const press = async (title: string): Promise<boolean> => { const pressed = (await probe({ do: "button", window: "", title }))?.pressed; return pressed === true || pressed === 1; };
+  const safariPage = async (more = ""): Promise<boolean> => {
+    await tell(`tell front window to make new tab with properties {URL:"${stream}${more}"}`);
+    return await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 15) === true;
+  };
+  const paint = (color: string): string => `document.documentElement.style.background=document.body.style.background=${color}`;
+  // They were alerts that stopped the whole app. WebKit ends the app if a page's dialog is never answered, as when its tab
+  // closes first.
+  report(await watch("a page's dialog in Safari's engine is a sheet that names its site, and closing the tab answers it", async () => {
+    const ask = async (script: string): Promise<string | undefined> => {
+      await probe({ do: "webkit", script: `setTimeout(()=>{${script}},0)` });
+      if (await waitFor(sheet, 5) !== undefined) return undefined;
+      const alert = (await windows()).some((window) => /Alert/.test(window.class));
+      await probe({ do: "dismiss" });
+      return alert ? "the dialog isn't a sheet, so it stops every window" : "no dialog";
+    };
+    if (!await safariPage()) return "no Safari view over the tab";
+    for (const [button, color] of [["OK", "20c040"], ["Cancel", "c08020"]] as const) {
+      const problem = await ask(paint("confirm('Sure?')?'#20c040':'#c08020'"));
+      if (problem !== undefined) return problem;
+      const texts = JSON.stringify((await probe({ do: "sheet" }))?.texts ?? []);
+      if (!texts.includes(`${new URL(site.url).host} says`) || !texts.includes("Sure?")) return `the dialog says ${texts}`;
+      if (!await press(button)) return `the dialog has no ${button} button`;
+      if (!await onScreen(color, 0.5)) return `the page didn't hear ${button}`;
+    }
+    const problem = await ask("alert('Still here')");
+    if (problem !== undefined) return problem;
+    await tell("close active tab of front window");
+    return await sheetGone() ? undefined : "the dialog stayed after its tab closed";
+  }));
+  // Over another tab it would look like that page's, and block the window.
+  report(await watch("a dialog from a background tab in Safari's engine waits for its tab, and goes and comes back with it", async () => {
+    const choose = async (part: string): Promise<void> => { await tell(`tell front window to tell (first tab whose URL contains "${part}") to select`); };
+    if (!await safariPage("&behind")) return "no Safari view over the tab";
+    // Green only if the page was in the background when it asked.
+    await probe({ do: "webkit", script: `setTimeout(()=>{const then=document.visibilityState;alert('From behind');${paint("then==='hidden'?'#20c040':'#c08020'")}},4000)` });
+    (await openTab(`${site.url}/color/c02060?front`)).close();
+    if (!await onScreen("c02060", 0.5)) return "the other tab isn't on screen";
+    await Bun.sleep(7000);
+    if (await sheet() !== undefined) return "the dialog is over another tab";
+    await choose("&behind");
+    if (await waitFor(sheet, 5) === undefined) return "the dialog didn't come when its tab did";
+    await choose("?front");
+    if (!await sheetGone()) return "the open dialog stayed over another tab";
+    if (!await onScreen("c02060", 0.5)) return "the other tab isn't on screen after the dialog left";
+    await choose("&behind");
+    if (await waitFor(sheet, 5) === undefined) return "the dialog didn't come back with its tab";
+    if (!await press("OK")) return "the dialog has no OK button";
+    if (await onScreen("20c040", 0.5)) return undefined;
+    return await onScreen("c08020", 0.5) ? "the page wasn't in the background when it asked, so this checked nothing" : "the page didn't hear OK";
+  }));
+  report(await watch("a page in Safari's engine that keeps asking can be stopped", async () => {
+    if (!await safariPage("&asks")) return "no Safari view over the tab";
+    await probe({ do: "webkit", script: `setTimeout(()=>{for(let i=1;i<=9;i++)alert('Number '+i);${paint("'#20c040'")}},0)` });
+    const number = async (wanted: number): Promise<boolean> => await waitFor(async () => JSON.stringify((await probe({ do: "sheet" }))?.texts ?? []).includes(`Number ${wanted}`) ? true : undefined, 5) === true;
+    for (const turn of [1, 2]) if (!await number(turn) || !await press("OK")) return `dialog ${turn} didn't come`;
+    if (!await number(3)) return "dialog 3 didn't come";
+    if (!await press("Prevent this page from creating additional dialogs")) return "the third dialog doesn't offer to stop them";
+    if (!await press("OK")) return "the dialog has no OK button";
+    if (!await onScreen("20c040", 0.5)) return "the page is still waiting";
+    return await sheet() === undefined ? undefined : "another dialog came";
+  }));
   await start();
   const offer = async (seconds: number): Promise<Window | undefined> =>
     await waitFor(async () => (await windows()).find((window) => /Alert|Sheet/.test(window.class) && window.title === ""), seconds);

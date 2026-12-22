@@ -287,6 +287,11 @@ static NSDictionary *browserState(id page) {
   return ([page respondsToSelector:state] ? ((id (*)(id, SEL))objc_msgSend)(page, state) : nil) ?: @{};
 }
 
+static void addTexts(NSView *view, NSMutableArray *texts) {
+  if ([view isKindOfClass:NSTextField.class] && ((NSTextField *)view).stringValue.length) [texts addObject:((NSTextField *)view).stringValue];
+  for (NSView *child in view.subviews) addTexts(child, texts);
+}
+
 static NSDictionary *answer(NSDictionary *request) {
   NSString *action = request[@"do"];
   if ([action isEqual:@"windows"]) {
@@ -475,6 +480,12 @@ static NSDictionary *answer(NSDictionary *request) {
     if (took && [type isEqual:@"text"]) [NSApp sendAction:@selector(selectAll:) to:focusedWindow.firstResponder from:nil];
     id answers = [NSApp targetForAction:NSSelectorFromString(@"copyAction:") to:nil from:nil];
     return @{@"focused": @(took), @"window": NSStringFromClass(focusedWindow.class), @"keyboard": NSStringFromClass(focusedWindow.firstResponder.class) ?: @"", @"copy": answers ? NSStringFromClass([answers class]) : @"nothing"};
+  }
+  // What the sheet on a window says.
+  if ([action isEqual:@"sheet"]) {
+    NSMutableArray *texts = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) if (window.visible && window.attachedSheet) addTexts(window.attachedSheet.contentView, texts);
+    return @{@"texts": texts};
   }
   if ([action isEqual:@"dismiss"]) dismissDialogs();
   return @{};

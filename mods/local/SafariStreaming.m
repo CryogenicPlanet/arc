@@ -189,13 +189,19 @@ BOOL ArcModSafariStreamingOn(void) {
 	return ArcModSafariStreamingAvailable() && ![NSUserDefaults.standardUserDefaults boolForKey:ArcModChromiumStreamingKey];
 }
 
+// The stores in use, by profile.
+static NSMutableDictionary<NSString *, WKWebsiteDataStore *> *ArcModStores(void) {
+	static NSMutableDictionary *stores;
+	if (!stores) stores = [NSMutableDictionary new];
+	return stores;
+}
+
 // Each profile has its own logins, as in Chromium, and an incognito window's are gone with it.
 static WKWebsiteDataStore *ArcModStreamingStore(id contents) {
 	id context = ArcModContextOf(contents);
 	if (ArcModIsIncognito(context)) return ArcModIncognitoSessionOf(contents, context).store;
 	if (@available(macOS 14.0, *)) {
-		static NSMutableDictionary<NSString *, WKWebsiteDataStore *> *stores;
-		if (!stores) stores = [NSMutableDictionary new];
+		NSMutableDictionary<NSString *, WKWebsiteDataStore *> *stores = ArcModStores();
 		NSString *profile = context ? ArcModSend(ArcModSend(context, @"id"), @"directoryBasename") : nil;
 		if (!profile.length) profile = @"Default";
 		if (stores[profile]) return stores[profile];
@@ -310,6 +316,69 @@ static NSMapTable *ArcModNavigationOwners(void) {
 	return owners;
 }
 
+// A page's alert() or confirm(). The page stands still until it's answered, and WebKit raises an exception if it never
+// is, so one that goes away with its tab or window is answered as with Cancel.
+@interface ArcModPageDialog : NSObject
+@property(nonatomic, weak) WKWebView *page;
+@property(nonatomic, copy) NSString *title; // who's asking
+@property(nonatomic, copy) NSString *message;
+@property(nonatomic) BOOL asks; // confirm(): OK or Cancel
+@property(nonatomic, copy) void (^answer)(BOOL);
+@property(nonatomic) BOOL silenced; // the person has stopped this page's dialogs
+@property(nonatomic, strong) NSAlert *alert; // while it's on screen
+@property(nonatomic, weak) NSWindow *window;
+@end
+@implementation ArcModPageDialog
+// Takes the sheet away without an answer.
+- (void)withdraw {
+	NSWindow *sheet = self.alert.window;
+	self.alert = nil;
+	[sheet.sheetParent endSheet:sheet returnCode:NSModalResponseCancel];
+}
+- (void)finish:(BOOL)accepted {
+	void (^answer)(BOOL) = self.answer;
+	self.answer = nil;
+	[self withdraw];
+	if (answer) answer(accepted);
+}
+@end
+
+// The dialogs a page has shown since it loaded.
+@interface ArcModDialogCount : NSObject
+@property(nonatomic) NSInteger shown;
+@property(nonatomic) BOOL stopped;
+@end
+@implementation ArcModDialogCount
+@end
+static ArcModDialogCount *ArcModDialogCountOf(WKWebView *page) {
+	static const void *key = &key;
+	ArcModDialogCount *count = objc_getAssociatedObject(page, key);
+	if (!count && page) objc_setAssociatedObject(page, key, count = [ArcModDialogCount new], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	return count;
+}
+
+// Chromium's words, which the same dialog has in Arc's other tabs. `host` is empty for a page without a site of its own.
+static NSString *ArcModDialogTitle(NSString *host, NSInteger port, BOOL embedded) {
+	if (!host.length) return embedded ? @"An embedded page on this page says" : @"This page says";
+	NSString *site = port ? [NSString stringWithFormat:@"%@:%ld", host, (long)port] : host;
+	return [NSString stringWithFormat:embedded ? @"An embedded page at %@ says" : @"%@ says", site];
+}
+
+static NSString *ArcModFrameTitle(WKWebView *page, WKFrameInfo *frame) {
+	WKSecurityOrigin *origin = frame.securityOrigin;
+	NSURL *top = page.URL;
+	BOOL same = [origin.host isEqualToString:top.host ?: @""] && [origin.protocol isEqualToString:top.scheme ?: @""] && origin.port == top.port.integerValue;
+	return ArcModDialogTitle(origin.host, origin.port, !frame.mainFrame && !same);
+}
+
+// A page can't make the sheet so tall that its buttons leave the screen.
+static NSString *ArcModShortened(NSString *text) {
+	NSArray<NSString *> *lines = [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
+	NSString *some = lines.count > 20 ? [[lines subarrayWithRange:NSMakeRange(0, 20)] componentsJoinedByString:@"\n"] : text;
+	if (some.length > 1000) some = [some substringToIndex:[some rangeOfComposedCharacterSequenceAtIndex:1000].location];
+	return some.length < text.length ? [some stringByAppendingString:@"…"] : text;
+}
+
 @interface ArcModStreamView : NSView <WKNavigationDelegate, WKUIDelegate>
 @property(nonatomic, weak) id contents;
 @property(nonatomic, strong) WKWebView *web;
@@ -318,6 +387,7 @@ static NSMapTable *ArcModNavigationOwners(void) {
 @property(nonatomic) NSInteger bringing; // which address its cookies are being brought for
 @property(nonatomic) BOOL ready; // they are there, so it may load
 @property(nonatomic, strong) NSMutableArray<NSWindow *> *popups;
+@property(nonatomic, strong) NSMutableArray<ArcModPageDialog *> *dialogs;
 @end
 
 static NSHashTable<ArcModStreamView *> *ArcModStreamViews(void) {
@@ -342,6 +412,7 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 	if ((self = [super initWithFrame:frame])) {
 		_contents = contents;
 		_popups = [NSMutableArray new];
+		_dialogs = [NSMutableArray new];
 		_web = [[WKWebView alloc] initWithFrame:self.bounds configuration:ArcModStreamingConfiguration(contents)];
 		_web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 		_web.navigationDelegate = self;
@@ -349,8 +420,16 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 		_web.allowsBackForwardNavigationGestures = YES;
 		[self addSubview:_web];
 		self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+		NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+		[center addObserver:self selector:@selector(windowClosing:) name:NSWindowWillCloseNotification object:nil];
+		[center addObserver:self selector:@selector(windowChanged:) name:NSWindowDidEndSheetNotification object:nil];
+		[center addObserver:self selector:@selector(windowChanged:) name:NSWindowDidChangeOcclusionStateNotification object:nil];
 	}
 	return self;
+}
+
+- (void)dealloc {
+	[self endDialogs:nil];
 }
 
 - (void)openInChromium:(NSURL *)url {
@@ -374,8 +453,17 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 	decide(WKNavigationActionPolicyAllow);
 }
 
+// A dialog of the page that was here before would now belong to nobody, and the new one starts counting afresh.
+- (void)webView:(WKWebView *)webView didCommitNavigation:(__unused WKNavigation *)navigation {
+	[self endDialogs:^BOOL(ArcModPageDialog *dialog) { return dialog.page == webView; }];
+	ArcModDialogCount *count = ArcModDialogCountOf(webView);
+	count.shown = 0;
+	count.stopped = NO;
+}
+
 // A crashed page would stay blank.
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+	[self endDialogs:^BOOL(ArcModPageDialog *dialog) { return dialog.page == webView; }];
 	[webView reload];
 }
 
@@ -412,29 +500,118 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 		}
 }
 
+// A page's dialog is a sheet on the window it's in. One from a tab that isn't shown waits until it is, as in Safari, and
+// so does one whose window already has a sheet. When the tab changes under an open one, it goes, and comes back with the
+// tab: over another page it would seem to be that page's, and it would block the window.
+- (void)showDialogs {
+	for (ArcModPageDialog *dialog in self.dialogs.copy) {
+		WKWebView *page = dialog.page;
+		NSWindow *window = page.hiddenOrHasHiddenAncestor ? nil : page.window;
+		if (dialog.alert && dialog.window != window) [dialog withdraw];
+		if (dialog.alert || dialog.silenced || !window.visible || window.attachedSheet) continue;
+		ArcModDialogCount *count = ArcModDialogCountOf(page);
+		if (!dialog.window) count.shown++; // not again when it comes back
+		NSAlert *alert = [NSAlert new];
+		alert.messageText = dialog.title;
+		alert.informativeText = ArcModShortened(dialog.message);
+		[alert addButtonWithTitle:@"OK"];
+		if (dialog.asks) [alert addButtonWithTitle:@"Cancel"];
+		if (count.shown > 2) {
+			alert.showsSuppressionButton = YES;
+			alert.suppressionButton.title = @"Prevent this page from creating additional dialogs";
+		}
+		// Quit would only beep while the sheet is open.
+		alert.window.preventsApplicationTerminationWhenModal = NO;
+		dialog.alert = alert;
+		dialog.window = window;
+		__weak ArcModStreamView *weakSelf = self;
+		[alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+			if (dialog.alert != alert) return; // withdrawn, or answered another way
+			dialog.alert = nil; // it's closing already
+			if (alert.suppressionButton.state == NSControlStateValueOn) count.stopped = YES;
+			[dialog finish:response == NSAlertFirstButtonReturn];
+			[weakSelf.dialogs removeObject:dialog];
+		}];
+	}
+}
+
+- (void)showDialogsSoon {
+	if (!self.dialogs.count) return;
+	__weak ArcModStreamView *weakSelf = self;
+	dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf showDialogs]; });
+}
+
+- (void)endDialogs:(BOOL (^)(ArcModPageDialog *))which {
+	for (ArcModPageDialog *dialog in self.dialogs.copy) {
+		if (which && !which(dialog)) continue;
+		[self.dialogs removeObject:dialog];
+		[dialog finish:NO];
+	}
+}
+
+- (void)viewDidMoveToWindow {
+	[super viewDidMoveToWindow];
+	[self showDialogsSoon];
+}
+
+- (void)viewDidHide {
+	[super viewDidHide];
+	[self showDialogsSoon];
+}
+
+- (void)viewDidUnhide {
+	[super viewDidUnhide];
+	[self showDialogsSoon];
+}
+
+- (void)windowChanged:(__unused NSNotification *)note {
+	[self showDialogsSoon];
+}
+
+- (void)windowClosing:(NSNotification *)note {
+	NSWindow *window = note.object;
+	[self endDialogs:^BOOL(ArcModPageDialog *dialog) { return dialog.alert ? dialog.window == window : dialog.page.window == window; }];
+	if (![self.popups containsObject:window]) return;
+	// Its page ends too. Otherwise a later alert() there would wait for a window that never comes back, and hold up the
+	// page that opened it. After the window is done closing, since this may be the last thing that keeps it.
+	[self.popups removeObject:window];
+	if ([window.contentView isKindOfClass:WKWebView.class]) ((WKWebView *)window.contentView).UIDelegate = nil;
+	dispatch_async(dispatch_get_main_queue(), ^{ window.contentView = nil; });
+}
+
+- (void)page:(WKWebView *)page titled:(NSString *)title says:(NSString *)message asks:(BOOL)asks answer:(void (^)(BOOL))answer {
+	ArcModPageDialog *dialog = [ArcModPageDialog new];
+	dialog.page = page;
+	dialog.title = title;
+	dialog.message = message;
+	dialog.asks = asks;
+	dialog.answer = answer;
+	dialog.silenced = ArcModDialogCountOf(page).stopped;
+	[self.dialogs addObject:dialog];
+	if (!dialog.silenced) {
+		[self showDialogs];
+		return;
+	}
+	// Not at once: a page that asks in an endless loop would keep the app as busy as itself.
+	__weak ArcModStreamView *weakSelf = self;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+		[weakSelf endDialogs:^BOOL(ArcModPageDialog *other) { return other == dialog; }];
+	});
+}
+
 - (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))done {
-	(void)webView;
-	(void)frame;
-	NSAlert *alert = [NSAlert new];
-	alert.messageText = message;
-	[alert runModal];
-	done();
+	[self page:webView titled:ArcModFrameTitle(webView, frame) says:message asks:NO answer:^(__unused BOOL accepted) { done(); }];
 }
 
 - (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))done {
-	(void)webView;
-	(void)frame;
-	NSAlert *alert = [NSAlert new];
-	alert.messageText = message;
-	[alert addButtonWithTitle:@"OK"];
-	[alert addButtonWithTitle:@"Cancel"];
-	done([alert runModal] == NSAlertFirstButtonReturn);
+	[self page:webView titled:ArcModFrameTitle(webView, frame) says:message asks:YES answer:done];
 }
 
 - (void)teardown {
+	[self endDialogs:nil];
 	if (@available(macOS 12.0, *)) [self.web pauseAllMediaPlaybackWithCompletionHandler:nil];
 	[self.web stopLoading];
-	for (NSWindow *window in self.popups) [window close];
+	for (NSWindow *window in self.popups.copy) [window close];
 	[self.popups removeAllObjects];
 	[self removeFromSuperview];
 	// Dropping the last reference ends the page and its sound.

@@ -92,6 +92,23 @@ that fails without it.
     --debug` has to build. With one line changed in `mods/`, it has to refuse, and `bun tools/update.ts` with an older
     ArcMod still has to update to the release.
 
+- **alert() and confirm() on a page in Safari's engine stopped every window**, because they ran as app-modal alerts. They
+  are sheets on the window the page is in now, a sign-in pop-up's own window included.
+  - The sheet says who asks, in Chromium's words, as in Arc's other tabs: "netflix.com says", or "An embedded page at … says" for a
+    frame from another site. (Safari's words are "From “netflix.com”:".) A very long text is cut, so the buttons stay on
+    the screen.
+  - One from a tab that isn't shown waits until it is, as in Safari, and an open one goes and comes back with its tab. A
+    tab counts as shown when its view is in a visible window and not hidden, as Chromium decides it.
+  - From the third dialog of one page load on, it offers "Prevent this page from creating additional dialogs", also
+    Chromium's words. A stopped page hears Cancel, half a second late, so an endless loop doesn't keep the app busy.
+  - If the tab, the window or the page's process goes first, or the page is replaced, it hears Cancel: WebKit raises an
+    exception when a dialog is never answered. Quit isn't blocked by one. Closing a sign-in pop-up now ends its page, which
+    used to keep running unseen.
+  - Checks: "a page's dialog in Safari's engine is a sheet that names its site, and closing the tab answers it", "a dialog
+    from a background tab …" and "a page in Safari's engine that keeps asking can be stopped". Not covered by a check: two
+    pages in a split asking at once, a pop-up's dialog, and closing the window. prompt() was never handled and still
+    answers null.
+
 ## Agent sessions
 
 `--agent <slug>` creates separate app/data/preferences ownership and routes
