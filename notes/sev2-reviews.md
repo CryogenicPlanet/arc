@@ -284,7 +284,8 @@ commands in the File menu.
 - **Running** (`aac4429`): "no other command is greyed out for want of an account" reads every command from Arc's app
   delegate while it runs, and fails for a refused one that isn't on a short list of known ones, whichever menu uses
   it. Its first run failed on `handleScreenParametersDidChange`, which macOS calls when the
-  screens change and no menu uses. That was a fault in the check, corrected in `22d325b`; the corrected check hasn't run yet.
+  screens change and no menu uses. That was a fault in the check, corrected in `22d325b`; it
+  has passed since.
 - **Running** (branch `entry-points`): a list of every way into the app, the Dock menu included, and a check that
   tries each one. Being written.
 
