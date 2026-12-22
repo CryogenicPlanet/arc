@@ -49,6 +49,44 @@ person first), hidden buttons on Chromium's own pages, and anything that needs a
 | An extension's pop-up and web sign-in windows are drawn by Chrome | They have a size and no sidebar, which Arc's windows don't offer. Arc's own engine quits when an extension opens one |
 | Quitting with unsaved DevTools edits doesn't ask | Arc's engine doesn't ask either |
 
+## 2026-12-22: New Window greyed out in the Dock menu
+
+Right-clicking ArcMod in the Dock showed "New Window" and "New Incognito Window" greyed out, for everyone, in every
+release so far. The same two commands in the File menu worked.
+
+1. **Why greyed out?** macOS asks the app whether each item may be used, and Arc says no to almost every app command
+   without an account (`-[AppDelegate validateMenuItem:]`, `0x100235ad4`).
+2. **Why didn't ArcMod say yes, as it does for the File menu?** It allows a list of commands by name
+   (`ArcModLocalMenuAction`). The Dock menu uses other names for the same thing: `createNewWindow` and
+   `createNewIncognitoWindow`, not `newWindow:` and `newIncognitoWindow:` (`0x10023d938`).
+3. **Why weren't those names on the list?** The list came from reading Arc's menu bar file (`MainMenu.nib`) and the
+   shortcuts Arc adds in code. The Dock menu is in neither: Arc builds it each time macOS asks, and its items have no
+   shortcuts.
+4. **Why did no check open the Dock menu?** The menu checks walk the menu bar and the pages' context menus. "Dock" was
+   ticked off because clicking the icon was checked, after the 2026-12-16 crash. That was the bug we had had, and nobody
+   listed what else the Dock icon does.
+5. **Why did we not notice the list was incomplete?** Nothing compared it with what Arc has. A missing name only shows as
+   a grey item in a menu somebody happens to open, and ArcMod's own launch code already called `createNewWindow`
+   without anyone asking which menu it belongs to.
+
+**Fix:** both names are on the list, whose size now follows from its contents.
+
+**Check:** "Dock menu: …" in the group "Arc without an account" asks for the menu as macOS does, expects both items to be
+usable, presses each, and expects a new ordinary or incognito window, with a window open and with none. **For the other
+menus:** "no other command is greyed out for want of an account" reads every command from Arc's app delegate while it
+runs and fails for a refused one that isn't on a short list of known ones. It doesn't matter which menu uses it.
+Neither check had run when this was written (2026-12-22): they wait for the next engine build.
+
+Looked at for the same mistake, by reading Arc's code:
+
+| Menu | Result |
+|---|---|
+| The rest of the Dock menu: Little Arc's "show all" and "close all" | Fine: ArcMod already decides these by whether a Little Arc is open |
+| Sidebar, tab, space and toolbar menus | Fine: the Dock menu is the only menu built in code that uses the app delegate's commands. The others carry their own code, name their own target, or ask the window |
+| Little Arc and browser window commands | Fine: those validators look at the window, not at the account |
+| Status menu | Arc has none |
+| Help Center, Contact the Team, Boost Gallery, Record Trace | Still refused, on purpose: they belong to Arc's services |
+
 ## 2026-12-21: the known problems, worked through
 
 ### AppleScript's execute javascript never ran a script

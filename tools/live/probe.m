@@ -54,6 +54,11 @@ static void watchTopSites(void) {
     getTopSites = (void (*)(id, SEL, void (^)(NSArray *)))method_setImplementation(method, (IMP)logTopSites);
 }
 
+// The menu bar, or with menu "dock" the one macOS asks the app for when someone right-clicks its Dock icon.
+static NSMenu *askedMenu(NSDictionary *request) {
+  return [request[@"menu"] isEqual:@"dock"] ? [NSApp.delegate applicationDockMenu:NSApp] : NSApp.mainMenu;
+}
+
 static BOOL walk(NSMenu *menu, NSString *prefix, NSString *wanted, NSMutableArray *found) {
   if ([menu.delegate respondsToSelector:@selector(menuNeedsUpdate:)]) [menu.delegate menuNeedsUpdate:menu];
   [menu update];
@@ -366,16 +371,31 @@ static NSDictionary *answer(NSDictionary *request) {
   if ([action isEqual:@"contextMenu"]) return @{@"result": menuResult, @"items": menuItems ?: @[]};
   if ([action isEqual:@"menuBar"]) {
     NSMutableArray *items = [NSMutableArray new];
-    walk(NSApp.mainMenu, @"", nil, items);
+    walk(askedMenu(request), @"", nil, items);
     return @{@"items": items};
+  }
+  // The names of the app delegate's own actions that its menus would show greyed out. Reading them from the class covers
+  // every menu, whoever builds it.
+  if ([action isEqual:@"refusedActions"]) {
+    NSMutableArray *refused = [NSMutableArray new];
+    unsigned count = 0;
+    Method *methods = class_copyMethodList(NSClassFromString(@"Arc.AppDelegate"), &count);
+    for (unsigned i = 0; i < count; i++) {
+      const char *types = method_getTypeEncoding(methods[i]);
+      if (!types || (strcmp(types, "v16@0:8") != 0 && strcmp(types, "v24@0:8@16") != 0)) continue;
+      NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"" action:method_getName(methods[i]) keyEquivalent:@""];
+      if (![(id<NSMenuItemValidation>)NSApp.delegate validateMenuItem:item]) [refused addObject:NSStringFromSelector(item.action)];
+    }
+    free(methods);
+    return @{@"methods": @(count), @"refused": refused};
   }
   if ([action isEqual:@"press"]) {
     // After this answer: an item that shows an alert only returns once the alert is closed.
     NSString *item = request[@"item"];
-    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ walk(NSApp.mainMenu, @"", item, nil); });
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ walk(askedMenu(request), @"", item, nil); });
     CFRunLoopWakeUp(CFRunLoopGetMain());
     NSMutableArray *offered = [NSMutableArray new];
-    walk(NSApp.mainMenu, @"", nil, offered);
+    walk(askedMenu(request), @"", nil, offered);
     return @{@"pressed": @([offered containsObject:@{@"path": item, @"enabled": @YES}])};
   }
   // AppleScript's execute javascript for the front window's active tab, built the way Cocoa builds it from a script's
