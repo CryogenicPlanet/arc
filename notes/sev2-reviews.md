@@ -106,13 +106,13 @@ were also shown as chrome://. Based on reading Arc's app. **Workaround:** type t
 **Immediate fixes**
 
 - **Running** (engine `2433d740`, not released): arc:// addresses open the chrome:// page, and Arc is told arc://.
-  Reviewed, not built yet.
+  Reviewed, built and checked live on 2026-12-22 (engine `4C4C4447-5555-3144-A158-86B20768851E`).
 
 **Structural fixes**
 
 - **Running** (`a0e66e0`): "arc:// addresses" in the live tests opens every built-in page by both addresses, and covers back,
-  forward, reload and restart, extensions, and 18 ways a web page could try to open one. Hasn't run yet. That it fails on
-  the old engine is expected, not confirmed; the check on a page's source should pass there.
+  forward, reload and restart, extensions, and 18 ways a web page could try to open one. Passes on the new
+  engine: 90 passed, 0 failed. That it fails on the old engine is expected, not confirmed; the check on a page's source should pass there.
 - **Planned:** list every address built into Arc's app and check that each one opens. A suggestion, not agreed yet.
 
 ## 2026-12-22: a favorite's links, shortcuts and full screen stopped working
