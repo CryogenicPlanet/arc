@@ -25,7 +25,7 @@ static NSString *folder;
 static NSString *armedItem;          // the context menu item to press next, or nil to only list them
 static NSMutableArray *menuItems;    // what the last context menu offered
 static NSString *menuResult = @"none";
-static NSWindow *focusedWindow;
+static NSWindow *focusedWindow, *mainWindow;
 
 static NSPasteboard *testPasteboard(id self, SEL command) {
   static NSPasteboard *board;
@@ -90,28 +90,51 @@ static void popUpContextMenu(NSMenu *menu, SEL command, id event, id view, id fo
 static BOOL isFocused(NSWindow *self, SEL command) { return self == focusedWindow; }
 static BOOL isActive(id self, SEL command) { return YES; }
 static NSWindow *focused(id self, SEL command) { return focusedWindow; }
+static BOOL isMain(NSWindow *self, SEL command) { return self == mainWindow; }
+static NSWindow *mainOne(id self, SEL command) { return mainWindow; }
 static void replace(Class owner, SEL selector, IMP implementation) {
   method_setImplementation(class_getInstanceMethod(owner, selector), implementation);
 }
-// The test build stays in the background, so its window is told it has focus.
-static void focusBrowserWindow(void) {
+// The first view of this kind on screen, in or under this one.
+static id shownView(NSView *view, BOOL (^wanted)(NSView *)) {
+  if (!view || view.hiddenOrHasHiddenAncestor) return nil;
+  if (wanted(view)) return view;
+  for (NSView *child in view.subviews) { id found = shownView(child, wanted); if (found) return found; }
+  return nil;
+}
+static id textField(NSWindow *window) {
+  return shownView(window.contentView, ^BOOL(NSView *view) { return ([view isKindOfClass:NSTextField.class] && ((NSTextField *)view).editable) || ([view isKindOfClass:NSTextView.class] && ((NSTextView *)view).editable); });
+}
+
+// The test build stays in the background, so its window is told it has focus. `wanted` is a window's class or title, or
+// "question" for one that asks for text over the browser window.
+static BOOL focusWindow(NSString *wanted) {
+  NSWindow *next = nil, *browser = nil;
+  for (NSWindow *window in NSApp.windows) {
+    if (!window.visible) continue;
+    NSString *name = NSStringFromClass(window.class);
+    if ([name isEqual:@"Arc.BrowserWindow"]) browser = window;
+    if ([wanted isEqual:@"question"] ? ![name isEqual:@"Arc.BrowserWindow"] && (window.sheet || window == NSApp.modalWindow || window.parentWindow) && textField(window) != nil : [name isEqual:wanted] || [window.title isEqual:wanted]) next = window;
+  }
+  if (!next && ![wanted isEqual:@"Arc.BrowserWindow"]) return NO;
   // The app observes these two, and AppKit throws when a value changes without notice.
   for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp willChangeValueForKey:key];
-  for (NSWindow *window in NSApp.windows) {
-    if (window.visible && [NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) focusedWindow = window;
-  }
+  if (next) focusedWindow = next;
+  // As in AppKit, a sheet or panel has the keyboard while the window it belongs to stays the main one.
+  mainWindow = focusedWindow.sheetParent ?: (focusedWindow.canBecomeMainWindow ? focusedWindow : browser);
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     replace(NSWindow.class, @selector(isKeyWindow), (IMP)isFocused);
-    replace(NSWindow.class, @selector(isMainWindow), (IMP)isFocused);
+    replace(NSWindow.class, @selector(isMainWindow), (IMP)isMain);
     replace(NSApplication.class, @selector(isActive), (IMP)isActive);
     replace(NSApplication.class, @selector(keyWindow), (IMP)focused);
-    replace(NSApplication.class, @selector(mainWindow), (IMP)focused);
+    replace(NSApplication.class, @selector(mainWindow), (IMP)mainOne);
   });
   for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp didChangeValueForKey:key];
   [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
   [focusedWindow becomeKeyWindow];
-  [focusedWindow becomeMainWindow];
+  [mainWindow becomeMainWindow];
+  return YES;
 }
 
 static void countViews(NSView *view, NSString *match, NSMutableArray *found) {
@@ -442,7 +465,17 @@ static NSDictionary *answer(NSDictionary *request) {
   if ([action isEqual:@"misplace"]) return giveToWrongBrowser([request[@"pages"] integerValue], [request[@"to"] isEqual:@"other profile"]);
   if ([action isEqual:@"copyDuringChange"]) return copyDuringChange(request[@"address"]);
   if ([action isEqual:@"browserState"]) return @{@"page": browserState(pageWithAddress(request[@"address"])), @"copy": browserState(copies.lastObject)};
-  if ([action isEqual:@"focus"]) focusBrowserWindow();
+  if ([action isEqual:@"focus"]) {
+    if (!focusWindow(request[@"window"] ?: @"Arc.BrowserWindow")) return @{@"focused": @NO};
+    // With `type`, also puts the keyboard in the window's page, or in its text field with all of its text selected.
+    NSString *type = request[@"type"];
+    if (!type) return @{@"focused": @YES};
+    NSView *view = [type isEqual:@"text"] ? textField(focusedWindow) : shownView(focusedWindow.contentView, ^BOOL(NSView *page) { return [NSStringFromClass(page.class) isEqual:@"RenderWidgetHostViewCocoa"]; });
+    BOOL took = view && [focusedWindow makeFirstResponder:view];
+    if (took && [type isEqual:@"text"]) [NSApp sendAction:@selector(selectAll:) to:focusedWindow.firstResponder from:nil];
+    id answers = [NSApp targetForAction:NSSelectorFromString(@"copyAction:") to:nil from:nil];
+    return @{@"focused": @(took), @"window": NSStringFromClass(focusedWindow.class), @"keyboard": NSStringFromClass(focusedWindow.firstResponder.class) ?: @"", @"copy": answers ? NSStringFromClass([answers class]) : @"nothing"};
+  }
   if ([action isEqual:@"dismiss"]) dismissDialogs();
   return @{};
 }

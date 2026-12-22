@@ -1035,6 +1035,68 @@ const developerTools: Group = { name: "developer tools", run: async (site, repor
   await start();
 } };
 
+// Edit > Copy (and with it Command-C) belongs to whoever answers copyAction: in the window with the keyboard. Browser
+// windows and Settings do; in every other window it's the app, which refused it without an account. The probe gives the app
+// a pasteboard of its own, so the real one never changes.
+const copying: Group = { name: "Edit > Copy", run: async (site, report) => {
+  const copyFrom = async (window: string, type: "page" | "text", expected: string): Promise<string | undefined> => {
+    const ready = await waitFor(async () => { const focus = await probe({ do: "focus", window, type }); return focus?.focused === true || focus?.focused === 1 ? focus : undefined; }, 5);
+    if (ready === undefined) return `the check can't put the keyboard in "${window}"`;
+    const place = `${String(ready.window)}, ${String(ready.copy)} answers`;
+    await probe({ do: "clipboard" });
+    const pressed = (await probe({ do: "press", item: "Edit > Copy" }))?.pressed;
+    if (pressed !== true && pressed !== 1) return `it's greyed out (${place})`;
+    const copied = await waitFor(async () => { const text = (await probe({ do: "clipboard" }))?.text; return typeof text === "string" && text !== "" ? text : undefined; }, 3);
+    return copied?.trim() === expected ? undefined : `it copied ${copied === undefined ? "nothing" : `"${copied.slice(0, 60)}"`} (${place})`;
+  };
+  // Selects text in a page the way a person would leave it: in a field that has the page's focus.
+  const select = async (page: Page, words: string): Promise<unknown> => await page.evaluate(`(()=>{const field=document.createElement('textarea');field.value=${JSON.stringify(words)};document.body.append(field);field.focus();field.select();return document.activeElement===field})()`);
+  await start();
+  await steadily(report, await watch("Edit > Copy in a browser window", async () => {
+    const page = await openTab(`${site.url}/next`);
+    await select(page, "browser words");
+    page.close();
+    return await copyFrom("Arc.BrowserWindow", "page", "browser words");
+  }), async () => {});
+  await start();
+  await steadily(report, await watch("Edit > Copy in Developer Tools in its own window", async () => {
+    const background = await worker();
+    const id = String(await background.evaluate("chrome.runtime.id"));
+    background.close();
+    const page = await openTab("chrome://extensions");
+    await Bun.sleep(1000);
+    await page.evaluate(`chrome.developerPrivate.openDevTools({extensionId:${JSON.stringify(id)},renderProcessId:-1,renderViewId:-1,isServiceWorker:true,incognito:false}).then(()=>'ok',String)`);
+    page.close();
+    const target = await waitFor(async () => (await targets()).find((candidate) => candidate.url.startsWith("devtools://")), 8);
+    if (target === undefined || await waitFor(async () => (await windows()).some((window) => window.title === "DevTools") ? true : undefined, 8) === undefined) return "no Developer Tools window opened";
+    const tools = await attach(target.webSocketDebuggerUrl);
+    await select(tools, "tools words");
+    tools.close();
+    return await copyFrom("DevTools", "page", "tools words");
+  }), async () => {});
+  await start();
+  await steadily(report, await watch("Edit > Copy in a question with a text field", async () => {
+    const page = await openTab(`${site.url}/next`);
+    await page.send("Runtime.evaluate", { expression: "setTimeout(()=>prompt('name?','question words'))", userGesture: true });
+    const wrong = await copyFrom("question", "text", "question words");
+    await probe({ do: "dismiss" });
+    page.close();
+    return wrong;
+  }), async () => {});
+  await start();
+  await steadily(report, await watch("Edit > Copy in Little Arc", async () => {
+    openFromOutside(`${site.url}/color/20c0c0?little`);
+    if (!await onScreen("20c0c0", 0.4, "LittleBrowserWindow")) return "Little Arc doesn't show the page";
+    const target = (await targets()).find((candidate) => candidate.url.includes("?little"));
+    if (target === undefined) return "Little Arc's page isn't there";
+    const page = await attach(target.webSocketDebuggerUrl);
+    await select(page, "little words");
+    page.close();
+    return await copyFrom("Arc.LittleBrowserWindow", "page", "little words");
+  }), async () => {});
+  await start();
+} };
+
 // Things Arc does only for a signed-in user, although they need no account. ArcMod turns them on (tools/patch-local-mode.ts).
 const withoutAccount: Group = { name: "Arc without an account", run: async (site, report) => {
   const menu = async (): Promise<readonly MenuItem[]> => ((await probe({ do: "menuBar" }))?.items ?? []) as readonly MenuItem[];
@@ -1391,7 +1453,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, screens, contextMenus, pageRequests, forms, menuBar, builtIn, tabState, extensions];
+export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, tabState, extensions];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {
