@@ -199,7 +199,8 @@ too, but hasn't been tested.
 | A page that comes while a window asks whether it may close, and the close is cancelled | passes | passes |
 | After every group: each page on screen belongs to a window | fails | passes |
 
-**Not covered:** a shortcut the page doesn't use, such as ⌘F, because the checks send no keystrokes.
+**Not covered:** a shortcut the page doesn't use, such as ⌘F, because the checks send no keystrokes. **Untested:** a copy
+made by Reload into a new tab, and one made by picking a page from the history menu.
 
 ### Timeline (2026-12-22, PST)
 
@@ -271,17 +272,18 @@ commands in the File menu.
 
 **Immediate fixes**
 
-- **Running** (`aac4429`, not released): both names are on the list, whose size now follows from its contents. Not run
-  in the app yet.
+- **Running** (`aac4429`, not released): both names are on the list, whose size now follows from its contents. Works in the
+  app (2026-12-22, engine `4C4C4447-5555-3144-A158-86B20768851E`).
 - **Running** (`aac4429`): "Dock menu: …" in the live tests asks for the menu as macOS does, expects both items to be
-  usable, presses each, and expects a new ordinary or incognito window, with a window open and with none. Hasn't run
-  yet, with or without the fix.
+  usable, presses each, and expects a new ordinary or incognito window, with a window open and with none. All
+  four pass with the fix. Not run on the old app yet, so it isn't shown that they fail without it.
 
 **Structural fixes**
 
 - **Running** (`aac4429`): "no other command is greyed out for want of an account" reads every command from Arc's app
   delegate while it runs, and fails for a refused one that isn't on a short list of known ones, whichever menu uses
-  it. Hasn't run yet.
+  it. Its first run failed on `handleScreenParametersDidChange`, which macOS calls when the
+  screens change and no menu uses. That was a fault in the check, corrected in `22d325b`; the corrected check hasn't run yet.
 - **Running** (branch `entry-points`): a list of every way into the app, the Dock menu included, and a check that
   tries each one. Being written.
 
@@ -297,8 +299,8 @@ Looked at for the same mistake, by reading Arc's code:
 
 ## 2026-12-22: Edit > Copy may be off outside browser windows
 
-**Severity:** not decided. Nobody has seen it happen: it follows from Arc's code, and the checks that would show it
-haven't run yet.
+**Severity:** not decided. Nobody has seen it happen: it follows from Arc's code. Copy works in all these windows
+with the fix, but the old app hasn't been tried yet, so Copy may never have been off in some of them.
 
 **Detection:** reading Arc's code for the list of every way into the app, on 2026-12-22. If it's real, it's in every
 release: v0.1.0 (2026-11-28) already had the list without this name. **Why our checks missed it:** they press Copy in the
@@ -323,13 +325,14 @@ would be Developer Tools in its own window, a question with a text field, and ma
 **Immediate fixes**
 
 - **Running** (`b762a7d`, not released): the app may do `copyAction:` without an account. All it does is send the ordinary
-  Copy to whatever has the keyboard (`0x100231b14`). Not run in the app yet.
+  Copy to whatever has the keyboard (`0x100231b14`). Works in the app
+  (2026-12-22, engine `4C4C4447-5555-3144-A158-86B20768851E`).
 
 **Structural fixes**
 
 - **Running** (`c4f4941`): "Edit > Copy" in the live tests selects text and uses the menu item in a browser window, in
-  Developer Tools in its own window, in a question with a text field and in Little Arc. Hasn't run yet, with or without
-  the fix.
+  Developer Tools in its own window, in a question with a text field and in Little Arc. All four pass with
+  the fix. Not run on the old app yet.
 - **Running** (`b762a7d`): the check for refused commands no longer accepts this one.
 - **Running** (branch `entry-points`): a list of every way into the app, and a check that tries each one. Being written.
 
