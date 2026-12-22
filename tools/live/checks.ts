@@ -1055,12 +1055,19 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
   await start({ restore: true });
   (await openTab(`${site.url}/color/20c040`)).close();
   const quitWithFlags = await quit();
-  overrideFlags("use-session-restoration=true|use-session-restoration-writer=true");
+  overrideFlags("use-session-restoration=true|use-session-restoration-writer=true|tried-once=true");
   const brokenWithFlags = quitWithFlags
     ? await start({ keepData: true, restore: true }).then(() => undefined, (error: unknown) => `it didn't start again: ${String(error)}`)
     : "it didn't quit";
   report(await watch("the open tab comes back when Arc's session restoration flags were on", async () =>
     brokenWithFlags ?? (await onScreen("20c040", 0.5) ? undefined : "the open tab is empty after the restart")));
+  // Up to v0.2.4 a flag tried for one launch was saved again at every start.
+  report(await watch("a feature flag tried once isn't kept", async () => {
+    if (brokenWithFlags !== undefined) return brokenWithFlags;
+    const saved = output(["defaults", "read", bundleId, "transientFeatureFlagOverrides"]);
+    if (!saved.includes("use-session-restoration=false")) return `ArcMod's own flags aren't saved: ${saved}`;
+    return saved.includes("tried-once") ? "the flag is still saved after a restart" : undefined;
+  }));
   await pinEverywhere(`${site.url}/pinned`, { spread: true, restore: true });
   for (const tab of [1, 2, 3, 4, 5, 6]) {
     await tell(`tell front window to tell tab ${tab} to select`);

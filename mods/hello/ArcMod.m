@@ -9,6 +9,7 @@
 #import <libproc.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import "../local/Launch.h"
 #import "../local/ServicePolicy.h"
 #import "../local/ShortcutPolicy.h"
 #import "../local/TidyTabs.h"
@@ -572,38 +573,6 @@ static void ArcModInstallMenu(void) {
 	root.submenu = sub;
 	[main addItem:root];
 	ArcModLog(@"menu installed");
-}
-
-static void ArcModApplyFlagOverrides(NSUserDefaults *defaults) {
-	// These keys have registered, typed getters in this Arc build. Preserve
-	// unrelated development overrides, then apply the local policy.
-	NSMutableDictionary<NSString *, NSString *> *overrides = [NSMutableDictionary new];
-	NSString *existing = [defaults stringForKey:@"transientFeatureFlagOverrides"];
-	for (NSString *pair in [existing componentsSeparatedByString:@"|"]) {
-		NSArray<NSString *> *parts = [pair componentsSeparatedByString:@"="];
-		if (parts.count == 2 && parts[0].length > 0) overrides[parts[0]] = parts[1];
-	}
-	[overrides addEntriesFromDictionary:@{
-		@"lifetime-violations-reporting-enabled": @"false",
-		@"record-chromium-crash-keys-in-sentry": @"false",
-		@"memory-usage-event-sampling": @"0",
-		@"analytics-interaction-instrumentation-client-enabled": @"false",
-		@"windows-layout-cycle-tracing-enabled": @"false",
-		@"sidebar-snapshot-analytics-enabled": @"false",
-		@"enable-git-hub-live-folders": @"false",
-		// Offline LaunchDarkly drops Arc's Metal window background renderer to its false code default.
-		@"metal-window-background-rendering-enabled": @"true",
-		// With both on, Arc makes no page for a restored window's open tab and waits for the engine to hand it back.
-		// Nothing does, so the tab stays empty with no address. Both are off in Arc's code; a saved remote value can
-		// still turn them on.
-		@"use-session-restoration": @"false",
-		@"use-session-restoration-writer": @"false",
-	}];
-	NSMutableArray<NSString *> *pairs = [NSMutableArray new];
-	for (NSString *key in [[overrides allKeys] sortedArrayUsingSelector:@selector(compare:)])
-		[pairs addObject:[NSString stringWithFormat:@"%@=%@", key, overrides[key]]];
-	[defaults setObject:[pairs componentsJoinedByString:@"|"] forKey:@"transientFeatureFlagOverrides"];
-	[defaults setBool:NO forKey:@"composableArchitectureTracingInChromiumEnabled"];
 }
 
 #pragma mark - App icon
@@ -1778,6 +1747,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModInstallAppIconHooks();
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
 	ArcModApplyFlagOverrides(defaults);
+	[defaults setBool:NO forKey:@"composableArchitectureTracingInChromiumEnabled"];
 	for (NSString *key in @[@"cloudKitSyncEnabled", @"firebaseSyncEnabled", @"shouldShareUsageData", @"arcMaxAutoOptInEnabled",
 		@"instantLinksEnabled", @"askOnPageEnabled", @"hoverCardsEnabled",
 		@"renameDownloadsEnabled", @"gptSiteSearchEnabled", @"calendarPreviewEnabled", @"gmailPreviewEnabled",
