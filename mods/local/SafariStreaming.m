@@ -117,8 +117,12 @@ static NSArray<NSString *> *ArcModStreamingServices(void) {
 		@"wowtv.de", @"showmax.com", @"netflix.com", @"spotify.com"];
 }
 
+BOOL ArcModIsPreviewBuild(void) {
+	return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.Browser.mod.preview"];
+}
+
 static BOOL ArcModIsTestBuild(void) {
-	return ![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.Browser.mod"];
+	return ![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.Browser.mod"] && !ArcModIsPreviewBuild();
 }
 
 static BOOL ArcModIsStreamingURL(NSURL *url) {
@@ -178,7 +182,9 @@ BOOL ArcModFairPlayAvailable(void) {
 }
 
 BOOL ArcModFairPlayOn(void) {
-	return [NSUserDefaults.standardUserDefaults boolForKey:ArcModFairPlayKey];
+	// A preview build is made to try it.
+	id value = [NSUserDefaults.standardUserDefaults objectForKey:ArcModFairPlayKey];
+	return value ? [value boolValue] : ArcModIsPreviewBuild();
 }
 
 // Whether FairPlay failed on this site in this tab: the whole site, so help.netflix.com counts too.

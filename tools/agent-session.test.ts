@@ -41,8 +41,17 @@ describe("agent build identity", () => {
     });
   });
 
+  test("a preview has its own name and data, apart from the everyday ArcMod and test builds", () => {
+    const { session } = parseBuildOptions(["--preview", "--engine", "x"]);
+    expect(session).toEqual({ appName: "ArcModPreview", bundleId: "company.thebrowser.Browser.mod.preview", displayName: "ArcModPreview", agent: undefined });
+    for (const other of [sessionIdentity(), sessionIdentity(true)]) {
+      expect(session.appName).not.toBe(other.appName);
+      expect(session.bundleId).not.toBe(other.bundleId);
+    }
+  });
+
   test("rejects conflicting, duplicate, incomplete and unknown arguments", () => {
-    for (const args of [["--validation", "--agent", "scout"], ["--dist", "--validation"], ["--dist", "--agent", "scout"], ["--dist", "--debug"], ["--version"], ["--version", "   "], ["--version", "--dist"], ["--version", "v0.1.0", "--version", "v0.2.0"], ["--agent"], ["--source"], ["--source", "--validation"], ["--agent", "scout", "--agent", "scout"], ["--validation", "--validation"], ["--source", "x", "--source", "y"], ["--engine"], ["--engine", "a", "--engine", "b"], ["--unknown"], ["positional"], ["--agent=scout"]]) {
+    for (const args of [["--validation", "--agent", "scout"], ["--preview", "--validation"], ["--preview", "--agent", "scout"], ["--preview", "--debug"], ["--preview", "--dist"], ["--dist", "--validation"], ["--dist", "--agent", "scout"], ["--dist", "--debug"], ["--version"], ["--version", "   "], ["--version", "--dist"], ["--version", "v0.1.0", "--version", "v0.2.0"], ["--agent"], ["--source"], ["--source", "--validation"], ["--agent", "scout", "--agent", "scout"], ["--validation", "--validation"], ["--source", "x", "--source", "y"], ["--engine"], ["--engine", "a", "--engine", "b"], ["--unknown"], ["positional"], ["--agent=scout"]]) {
       expect(() => parseBuildOptions(args)).toThrow();
     }
   });

@@ -7,7 +7,7 @@
 //     Development certificate), WITHOUT hardened runtime (so no library validation) and without Arc's restricted entitlements (iCloud, keychain groups, push)
 // /Applications/Arc.app is never modified.
 //
-//   bun tools/build-mod.ts [--source /Applications/Arc.app] [--validation | --agent <slug>]
+//   bun tools/build-mod.ts [--source /Applications/Arc.app] [--validation | --agent <slug> | --preview]
 //                          [--engine <ArcCore.framework> | release | arc]   (Arc Engine; see README)
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -22,7 +22,7 @@ import { describeArgs } from "./update";
 import { buildImportApp } from "./build-import-app";
 import { writeAppIcon } from "./app-icon";
 import { verifyShippedShortcutCoverage } from "./shortcut-coverage";
-import { parseBuildOptions } from "./agent-session";
+import { parseBuildOptions, previewIdentity } from "./agent-session";
 import { acquireLease } from "./agent-lease";
 import { liveTestVerdict } from "./live/results";
 
@@ -34,6 +34,8 @@ const options = parseBuildOptions(Bun.argv.slice(2));
 const { session } = options;
 // The everyday ArcMod, installed or --debug: both open the user's own profile.
 const EVERYDAY = session.agent === undefined && session.appName === "ArcMod" && !options.dist;
+// build/ArcModPreview.app: to try something next to the everyday ArcMod, with real logins but its own data.
+const PREVIEW = session === previewIdentity;
 // Which engine an ArcMod app was built with: "arc", "release", "custom" or the path it came from.
 const engineName = (app: string): string | undefined => {
   const result = Bun.spawnSync(["plutil", "-extract", "ArcModBuildEngine", "raw", join(app, "Contents/Info.plist")], { stdout: "pipe", stderr: "ignore" });
@@ -160,7 +162,7 @@ if (ENGINE !== undefined) {
   }
   // The everyday ArcMod keeps its keys in the Keychain item "Arc Safe Storage", like Arc's engine. An engine
   // that uses Chromium's own item couldn't read that profile.
-  if (MOD_BUNDLE_ID === "company.thebrowser.Browser.mod" && readFileSync(engineBinary).includes("Chromium Safe Storage")) {
+  if ((MOD_BUNDLE_ID === "company.thebrowser.Browser.mod" || PREVIEW) && readFileSync(engineBinary).includes("Chromium Safe Storage")) {
     throw new Error(`this engine keeps keys under "Chromium Safe Storage", so the everyday ArcMod couldn't read its profile; `
       + "use Arc's engine or an Arc Engine build from eabe48ea on (`./package-engine.sh`)");
   }
@@ -254,7 +256,7 @@ const signingIdentity = (): string => {
   if (options.dist) return "-";
   const chosen = process.env.ARCMOD_SIGN_IDENTITY;
   if (chosen !== undefined && chosen !== "") return chosen;
-  if (!EVERYDAY) return "-";
+  if (!EVERYDAY && !PREVIEW) return "-";
   return /\b([0-9A-F]{40}) "Apple Development: /.exec(sh(["security", "find-identity", "-v", "-p", "codesigning"], { quiet: true }))?.[1] ?? "-";
 };
 const IDENTITY = signingIdentity();

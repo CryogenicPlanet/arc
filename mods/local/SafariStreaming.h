@@ -16,3 +16,6 @@ void ArcModSetSafariStreamingOn(BOOL on);
 extern NSString *const ArcModFairPlayKey;
 BOOL ArcModFairPlayAvailable(void);
 BOOL ArcModFairPlayOn(void);
+
+// ArcModPreview (tools/build-mod.ts --preview): next to the everyday ArcMod, with real logins but its own data.
+BOOL ArcModIsPreviewBuild(void);
