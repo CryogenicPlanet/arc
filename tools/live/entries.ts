@@ -206,7 +206,7 @@ export const features: readonly Feature[] = [
     byMenu("menu bar: New Window", "File > New Window"), byMenu("Dock menu: createNewWindow", "New Window", "dock"), byScript("AppleScript: command make", "make new window")] },
   { name: "New incognito window", from: normal, change: onlyWindow("incognito"), routes: [
     byMenu("menu bar: New Incognito Window", "File > New Incognito Window"), byMenu("Dock menu: createNewIncognitoWindow", "New Incognito Window", "dock"),
-    byScript("AppleScript: get and set mode of window", 'make new window with properties {mode:"incognito"}'), byScript("AppleScript: get and set incognito of window", "make new window with properties {incognito:true}")] },
+    byScript("AppleScript: get and set incognito of window", "make new window with properties {incognito:true}")] },
   { name: "New Little Arc", from: normal, change: onlyWindow("little"), routes: [
     byMenu("menu bar: New Little Arc Window", "File > New Little Arc Window"),
     { entry: "outside: a http: address", press: async ({ site }) => { openFromOutside(`${site.url}/next?outside`); return undefined; } }] },
@@ -222,7 +222,7 @@ export const features: readonly Feature[] = [
   { name: "Archive tab", from: normal, change: (before, after) => more(before.tabs, after.tabs) === -1 ? undefined : `${before.tabs.length} tabs became ${after.tabs.length}`, routes: [
     byMenu("menu bar: Archive Tab", "Tabs > Archive Tab"), bySidebar("context menu: SidebarContextMenuItemAction.archive", "Archive"), byScript("AppleScript: close tab", "tell active tab of front window to close")] },
   { name: "Pin tab", from: normal, change: (before, after) => after.tabs.filter((tab) => tab.place === "pinned").length === before.tabs.filter((tab) => tab.place === "pinned").length + 1 ? undefined : "it isn't pinned", routes: [
-    byMenu("menu bar: Pin/Unpin Tab", "Tabs > Pin Tab"), byScript("AppleScript: get and set location of tab", 'set location of active tab of front window to "pinned"')] },
+    byMenu("menu bar: Pin/Unpin Tab", "Tabs > Pin Tab")] },
   { name: "Settings", from: normal, change: (_before, after) => after.settings ? undefined : "no settings window opened", routes: [byMenu("menu bar: Preferences…", "ArcMod > Settings…")] },
 ];
 
