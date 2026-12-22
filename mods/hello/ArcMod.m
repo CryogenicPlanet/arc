@@ -1228,7 +1228,7 @@ static NSView *ArcModBuildSettingsPane(void) {
 		ArcModSettingsGroup(@[
 			ArcModSettingsRow(@"Play Netflix and Spotify with Safari's engine", !ArcModSafariStreamingAvailable()
 				? @"Only for Arc Engine. Arc's own engine plays them itself."
-				: @"They only play protected video and music in browsers Google has signed. In Safari's engine, Apple's protection plays them. You sign in to them there once; your extensions don't run on them.",
+				: @"They only play protected video and music in browsers Google has signed. In Safari's engine, Apple's protection plays them. Other video and music services move there if they fail to play. Your extensions don't run on these sites.",
 				ArcModSettingsSwitch(ArcModSafariStreamingOn(), @selector(setSafariStreaming:), ArcModSafariStreamingAvailable())),
 			ArcModSettingsRow(@"Sites", [ArcModSafariStreamingSites() componentsJoinedByString:@", "],
 				ArcModSettingsButton(@"Edit…", @selector(editStreamingSites:), ArcModSafariStreamingAvailable())),
@@ -1364,7 +1364,7 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 	alert.window.initialFirstResponder = text;
 	NSModalResponse answer = [alert runModal];
 	NSArray<NSString *> *rejected = answer == NSAlertFirstButtonReturn ? ArcModSetSafariStreamingSites(text.string) : @[];
-	if (answer == NSAlertThirdButtonReturn) [NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModSafariStreamingSitesKey];
+	if (answer == NSAlertThirdButtonReturn) ArcModResetSafariStreamingSites();
 	ArcModRefreshSettingsPane();
 	if (rejected.count)
 		ArcModAlert(@"Some entries aren't sites", [NSString stringWithFormat:@"These were left out: %@. A site looks like netflix.com.", [rejected componentsJoinedByString:@", "]]);

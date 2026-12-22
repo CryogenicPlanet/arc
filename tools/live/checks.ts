@@ -32,6 +32,24 @@ const menuPage = `<style>body{margin:0;font:16px system-ui}section{height:110px;
 const point=k=>{getSelection().removeAllRanges();if(k==='selection'){const r=document.createRange();r.selectNodeContents(selection);getSelection().addRange(r)}
 if(k==='input'){input.focus();input.select()}const b=document.getElementById(k).getBoundingClientRect();return [b.x+Math.min(30,b.width/2),b.y+b.height/2]}</script>`;
 
+// Asks for protected media with Clear Key, which every browser has and which needs no license server. `mode` is what the
+// player does with the license: refuse (a bad one), silent (none), leave (closes three sessions unanswered), later (a good one, then a bad one),
+// or what
+// mustn't count as a failure: skip (closes two), plays (a good license, then closes three), qualities (a bad license,
+// then a good one) and unused (a bad license for keys no player uses).
+const drmPage = `<style>html{background:#20c0b0}</style><script>(async()=>{const mode=new URLSearchParams(location.search).get('mode'),bytes=x=>new TextEncoder().encode(JSON.stringify(x)),id='AAAAAAAAAAAAAAAAAAAAAA';
+const access=await navigator.requestMediaKeySystemAccess('org.w3.clearkey',[{initDataTypes:['keyids'],videoCapabilities:[{contentType:'video/webm; codecs="vp9"'}]}]),keys=await access.createMediaKeys();
+window.player=document.createElement('video');if(mode!=='unused')await player.setMediaKeys(keys);
+const ask=()=>new Promise(done=>{const s=keys.createSession();s.addEventListener('message',()=>done(s),{once:true});s.generateRequest('keyids',bytes({kids:[id]}))});
+const leave=async times=>{for(let i=0;i<times;i++)await (await ask()).close()};
+if(['refuse','unused','qualities'].includes(mode))await (await ask()).update(bytes('no')).catch(()=>0);
+if(mode==='silent')window.waiting=await ask();
+if(['plays','qualities','later'].includes(mode))await (window.playing=await ask()).update(bytes({keys:[{kty:'oct',kid:id,k:id}],type:'temporary'}));
+if(mode==='later')await (await ask()).update(bytes('no')).catch(()=>0);
+if(mode!=='silent')await leave(mode==='skip'?2:mode==='leave'||mode==='plays'?3:0);window.outcome='done'})().catch(e=>{window.outcome=String(e)}).then(()=>parent.postMessage(window.outcome,'*'))</script>`;
+// The cookies Safari's engine sent for the page above.
+const safariCookies = { last: "" };
+
 export const serve = () => Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -41,6 +59,17 @@ export const serve = () => Bun.serve({
     const safari = /^[0-9a-f]{6}$/.exec(new URL(request.url).searchParams.get("safari") ?? "")?.[0];
     const color = safari !== undefined && !(request.headers.get("user-agent") ?? "").includes("Chrome/") ? safari : /^\/color\/([0-9a-f]{6})$/.exec(path)?.[1];
     if (color !== undefined) return html(color, `<style>html{background:#${color}}a{position:fixed;inset:0 50% 50% 0;display:block}</style><a id=a></a><script>const q=new URLSearchParams(location.search);a.href=q.get('to')??'';a.target=q.get('target')??''</script>`);
+    if (path === "/drm") {
+      if ((request.headers.get("user-agent") ?? "").includes("Chrome/")) {
+        const page = html("drm", drmPage);
+        for (const cookie of ["session=chromium; HttpOnly; Path=/", "kept=yes; Max-Age=3600; SameSite=Lax; Path=/"]) page.headers.append("set-cookie", cookie);
+        return page;
+      }
+      safariCookies.last = request.headers.get("cookie") ?? "";
+      return html("drm", "<style>html{background:#a020c0}</style>");
+    }
+    // A page with the one above from another site in it.
+    if (path === "/embed") return html("embed", `<iframe src="http://localhost:${new URL(request.url).port}/drm?mode=refuse" allow="encrypted-media"></iframe><script>addEventListener("message",e=>{if(e.origin!==location.origin)window.outcome=e.data})</script>`);
     if (path === "/film") return html("film", `<style>html{background:#123}</style><canvas id=c width=320 height=180></canvas><video id=v width=320 muted autoplay></video><script>const x=c.getContext('2d');setInterval(()=>{x.fillStyle='#e02080';x.fillRect(0,0,320,180)},50);v.srcObject=c.captureStream()</script>`);
     if (path === "/menu") return html("menus", menuPage);
     if (path === "/with-icon") return html("icon", `<link rel=icon href="${new URL(request.url).searchParams.get("at") ?? ""}">`);
@@ -556,6 +585,26 @@ const extensions: Group = { name: "extensions", run: async (site, report) => {
     return count === 1 ? undefined : `the helper was started ${count} times (the extension got ${answer})`;
   }));
   await start();
+  // Chromium turns Manifest V2 off from 139 on; Arc's extensions, such as uBlock Origin, still use it. Ones Chromium
+  // already turned off in a profile come back on at the next start (ManifestV2Handler::CheckDisabledExtensions). A
+  // restart can't be checked here: an extension loaded through DevTools lasts one session, like --load-extension.
+  report(await watch("extension: a Manifest V2 extension loads and runs on pages", async () => {
+    const folder = join(tmpdir(), "arcmod-live-mv2");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "manifest.json"), JSON.stringify({ manifest_version: 2, name: "ArcMod live MV2", version: "1.0", background: { scripts: ["b.js"], persistent: false },
+      content_scripts: [{ matches: ["<all_urls>"], js: ["c.js"], run_at: "document_start" }] }));
+    writeFileSync(join(folder, "b.js"), "");
+    writeFileSync(join(folder, "c.js"), "document.documentElement.dataset.arcmodMv2 = 'ran';");
+    const browser = await browserPage();
+    const loaded: unknown = await browser.send("Extensions.loadUnpacked", { path: folder }).catch((error: unknown) => String(error));
+    browser.close();
+    if (typeof loaded !== "object" || loaded === null || !("id" in loaded)) return `it didn't load: ${JSON.stringify(loaded)}`;
+    const page = await openTab(`${site.url}/next`);
+    const ran = await waitFor(async () => await page.evaluate("document.documentElement.dataset.arcmodMv2 ?? ''") === "ran" ? true : undefined, 5);
+    await closeTab(page.target);
+    return ran === true ? undefined : "its content script didn't run";
+  }));
+  await start();
   for (const [name, code] of extensionCalls) {
     const result = await watch(`extension: ${name}`, async () => {
       const page = await openTab(`${site.url}/next`);
@@ -671,28 +720,53 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     return await onScreen("20c040", 0.5) ? undefined : "the other site doesn't show after the Safari view left";
   }));
   await start();
-  report(await watch("a site whose protected media stalls is offered Safari's engine, and joins the list", async () => {
-    // A player that recovers from waiting for a key is fine: it keeps playing.
-    const film = await openTab(`${site.url}/film`);
-    await Bun.sleep(5000);
-    await film.evaluate("v.play().then(()=>{v.dispatchEvent(new Event('encrypted'));v.dispatchEvent(new Event('waitingforkey'))})");
-    await Bun.sleep(15000);
-    const wrongOffer = (await windows()).some((window) => /Alert|Sheet/.test(window.class) && window.title === "");
-    film.close();
-    if (wrongOffer) return "a player that kept playing was offered Safari's engine";
-    await closeTab(film.target);
-    const page = await openTab(`${site.url}/color/20c0b0`);
-    await Bun.sleep(5000);
-    // What Spotify's player does in Chromium: encrypted media starts playing, then waits for a key that never comes.
-    await page.evaluate("(()=>{const v=document.createElement('video');document.body.append(v);v.play().catch(()=>0);v.dispatchEvent(new Event('encrypted'));v.dispatchEvent(new Event('waitingforkey'));return 1})()");
-    const sheet = await waitFor(async () => (await windows()).find((window) => /Alert|Sheet/.test(window.class) && window.title === ""), 25);
+  const offer = async (seconds: number): Promise<Window | undefined> =>
+    await waitFor(async () => (await windows()).find((window) => /Alert|Sheet/.test(window.class) && window.title === ""), seconds);
+  const drm = async (mode: string, path = "drm"): Promise<string | undefined> => {
+    const page = await openTab(`${site.url}/${path}?mode=${mode}`);
+    const outcome = await waitFor(async () => { const now = await page.evaluate("window.outcome"); return typeof now === "string" ? now : undefined; }, 10);
     page.close();
-    if (sheet === undefined) return "no offer after the media stalled";
+    return outcome === "done" ? undefined : `the ${mode} page didn't finish: ${outcome ?? "no answer"}`;
+  };
+  report(await watch("protected media that plays, is skipped or isn't used by a player gets no offer of Safari's engine", async () => {
+    for (const mode of ["plays", "skip", "unused", "qualities"]) {
+      const broken = await drm(mode);
+      if (broken !== undefined) return broken;
+      if (await offer(5) !== undefined) return `the ${mode} page was offered Safari's engine`;
+    }
+    const embed = await drm("refuse", "embed");
+    if (embed !== undefined) return embed;
+    return await offer(8) === undefined ? undefined : "a page was offered Safari's engine because an embed from another site failed";
+  }));
+  report(await watch("a site whose protected media is refused is offered Safari's engine, and joins the list", async () => {
+    const broken = await drm("refuse");
+    if (broken !== undefined) return broken;
+    if (await offer(8) === undefined) return "no offer after the license was refused";
     const pressed = await probe({ do: "button", window: "", title: "Use Safari's Engine" });
     if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Use Safari's Engine button";
-    await Bun.sleep(1000);
+    if (!await onScreen("a020c0", 0.5)) return "the page isn't in Safari's engine after accepting";
     const sites = output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]);
     return sites.includes("127.0.0.1") ? undefined : `the site wasn't added to the list: ${sites.replace(/\s+/g, " ")}`;
+  }));
+  await start();
+  report(await watch("a site whose player gives up on its licenses is offered Safari's engine", async () =>
+    await drm("leave") ?? (await offer(8) === undefined ? "no offer after three licenses never came" : undefined)));
+  await start({ settings: { ArcModStreamingTestService: true } });
+  report(await watch("a streaming service that gets no license moves to Safari's engine by itself, signed in", async () => {
+    safariCookies.last = "";
+    const broken = await drm("silent");
+    if (broken !== undefined) return broken;
+    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 25) === undefined) return "the page didn't move to Safari's engine";
+    if (await offer(1) !== undefined) return "it asked, although the site is a known service";
+    if (!output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]).includes("127.0.0.1")) return "the service isn't on the list";
+    return safariCookies.last.includes("session=chromium") && safariCookies.last.includes("kept=yes") ? undefined : `Safari's engine sent these cookies: "${safariCookies.last}"`;
+  }));
+  await start({ settings: { ArcModStreamingTestService: true } });
+  report(await watch("a streaming service that has played before asks, and doesn't move by itself", async () => {
+    const broken = await drm("plays") ?? await drm("later");
+    if (broken !== undefined) return broken;
+    if (await offer(8) === undefined) return "no offer";
+    return output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]).includes("127.0.0.1") ? "it moved without asking" : undefined;
   }));
   await start();
   // DRM video (Netflix, Spotify and others) needs Chromium's Widevine module, which only Google-branded builds have

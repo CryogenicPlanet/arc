@@ -6,6 +6,7 @@ NSArray<NSString *> *ArcModSafariStreamingSites(void);
 // Saves the sites in the text and returns the entries that aren't sites.
 NSArray<NSString *> *ArcModSetSafariStreamingSites(NSString *text);
 NSString *ArcModStreamingSiteFrom(NSString *text);
+void ArcModResetSafariStreamingSites(void);
 void ArcModInstallSafariStreaming(void);
 BOOL ArcModSafariStreamingAvailable(void);
 BOOL ArcModSafariStreamingOn(void);

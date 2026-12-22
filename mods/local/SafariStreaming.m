@@ -8,15 +8,22 @@
 // signed, and Arc Engine isn't (Arc's own engine is). Safari's engine plays them with Apple's FairPlay. So while a tab
 // is on one of those sites, ArcMod lays a WKWebView over the tab's page. The tab stays Arc's: its place in the sidebar,
 // its title and its address. Chromium's copy of the page stays loaded underneath, muted. Arc's reload, back, forward and
-// mute act on the WKWebView. It keeps its own logins, in a data store of its own, and doesn't share cookies with
-// Chromium. A link to another site goes back to Chromium in the same tab, which takes the WKWebView away.
+// mute act on the WKWebView. It keeps its own logins, in a data store for each profile, which starts with the site's
+// cookies from Chromium. A link to another site goes back to Chromium in the same tab, which takes the WKWebView away.
+//
+// Other sites move there when the engine reports that their protected media didn't get its license. How failures are told
+// apart, the services below and bringing the cookies along come from Cra (MIT, see THIRD_PARTY_NOTICES.md).
 
 NSString *const ArcModChromiumStreamingKey = @"ArcModChromiumStreaming";
 NSString *const ArcModSafariStreamingSitesKey = @"ArcModSafariStreamingSites";
-static NSString *const kStoreKey = @"ArcModSafariStreamingStore";
+static NSString *const kStoreKey = @"ArcModSafariStreamingStore"; // the first profile's, from when there was one for all
+static NSString *const kStoresKey = @"ArcModSafariStreamingStores";
+static NSString *const kKeptSitesKey = @"ArcModChromiumStreamingSites"; // taken off the list by hand
 static const void *kOverlayKey = &kOverlayKey;
 static const void *kPendingKey = &kPendingKey;
-static const void *kStallsKey = &kStallsKey;
+static NSString *const kPlayedServicesKey = @"ArcModChromiumPlaysServices"; // their protected media has played in Chromium
+static const void *kIncognitoKey = &kIncognitoKey;
+static const void *kUnofferedKey = &kUnofferedKey;
 
 // The engine's methods, as they were before ArcMod's hooks, so ArcMod's own calls don't come back through them.
 static void (*originalSetUrl)(id, SEL, NSURL *);
@@ -38,10 +45,12 @@ static BOOL ArcModHostIs(NSString *host, NSArray<NSString *> *sites) {
 
 // The sites that refuse Arc Engine's Widevine. Sites that play in Chromium (Max, Prime Video) stay there. People can
 // add more in Settings, or from the prompt when a site's protected media doesn't play.
+static NSArray<NSString *> *ArcModFirstSites(void) { return @[@"netflix.com", @"spotify.com"]; }
+
 NSArray<NSString *> *ArcModSafariStreamingSites(void) {
 	NSArray *saved = [NSUserDefaults.standardUserDefaults arrayForKey:ArcModSafariStreamingSitesKey];
 	NSMutableArray<NSString *> *sites = [NSMutableArray new];
-	for (id site in saved ?: @[@"netflix.com", @"spotify.com"])
+	for (id site in saved ?: ArcModFirstSites())
 		if ([site isKindOfClass:NSString.class] && [site length]) [sites addObject:site];
 	return sites;
 }
@@ -56,6 +65,17 @@ NSString *ArcModStreamingSiteFrom(NSString *text) {
 	return host.length && [host containsString:@"."] && ![host hasPrefix:@"."] && ![host hasSuffix:@"."] ? host : nil;
 }
 
+// The sites someone took off the list, which don't come back without asking. Versions before v0.2.4 didn't keep them, but
+// a saved list without one of the first sites says the same.
+static NSArray<NSString *> *ArcModKeptSites(void) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	NSArray *kept = [defaults stringArrayForKey:kKeptSitesKey];
+	if (kept || ![defaults arrayForKey:ArcModSafariStreamingSitesKey]) return kept ?: @[];
+	NSMutableArray *missing = [ArcModFirstSites() mutableCopy];
+	[missing removeObjectsInArray:ArcModSafariStreamingSites()];
+	return missing;
+}
+
 // Entries may be on separate lines or separated by commas or spaces. Returns the ones that aren't sites.
 NSArray<NSString *> *ArcModSetSafariStreamingSites(NSString *text) {
 	NSMutableOrderedSet *clean = [NSMutableOrderedSet new];
@@ -68,17 +88,84 @@ NSArray<NSString *> *ArcModSetSafariStreamingSites(NSString *text) {
 		if (host) [clean addObject:host];
 		else [rejected addObject:entry];
 	}
-	[NSUserDefaults.standardUserDefaults setObject:clean.array forKey:ArcModSafariStreamingSitesKey];
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	NSMutableOrderedSet *kept = [NSMutableOrderedSet orderedSetWithArray:ArcModKeptSites()];
+	[kept addObjectsFromArray:ArcModSafariStreamingSites()];
+	[kept minusOrderedSet:clean];
+	[defaults setObject:kept.array forKey:kKeptSitesKey];
+	[defaults setObject:clean.array forKey:ArcModSafariStreamingSitesKey];
 	return rejected;
+}
+
+void ArcModResetSafariStreamingSites(void) {
+	[NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModSafariStreamingSitesKey];
+	[NSUserDefaults.standardUserDefaults removeObjectForKey:kKeptSitesKey];
+}
+
+// Services that are only about video or music, so ArcMod moves them without asking once a license fails. Many of them
+// play in Chromium for some people or titles, so none is moved before that. YouTube isn't here: most of it never needs
+// a license, and people have extensions for it.
+static NSArray<NSString *> *ArcModStreamingServices(void) {
+	return @[@"disneyplus.com", @"max.com", @"hbomax.com", @"primevideo.com", @"hulu.com", @"paramountplus.com", @"peacocktv.com",
+		@"tv.apple.com", @"music.apple.com", @"tidal.com", @"deezer.com", @"soundcloud.com", @"crunchyroll.com", @"hotstar.com",
+		@"jiohotstar.com", @"v.qq.com", @"joyn.de", @"joyn.at", @"joyn.ch", @"rakuten.tv", @"skyshowtime.com", @"nowtv.com",
+		@"wowtv.de", @"showmax.com", @"netflix.com", @"spotify.com"];
+}
+
+static BOOL ArcModIsTestBuild(void) {
+	return ![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.Browser.mod"];
 }
 
 static BOOL ArcModIsStreamingURL(NSURL *url) {
 	if (![url.scheme isEqualToString:@"https"] && ![url.scheme isEqualToString:@"http"]) return NO;
 	// Live tests stand in for Netflix with their own page; the everyday ArcMod never reads this.
-	if ([url.host isEqualToString:@"127.0.0.1"] && [url.query containsString:@"stream"] &&
-		![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.Browser.mod"] &&
+	if ([url.host isEqualToString:@"127.0.0.1"] && [url.query containsString:@"stream"] && ArcModIsTestBuild() &&
 		[NSUserDefaults.standardUserDefaults boolForKey:@"ArcModStreamingTestSite"]) return YES;
-	return [url.scheme isEqualToString:@"https"] && ArcModHostIs(url.host, ArcModSafariStreamingSites());
+	BOOL web = [url.scheme isEqualToString:@"https"] || (ArcModIsTestBuild() && [url.host isEqualToString:@"127.0.0.1"]);
+	return web && ArcModHostIs(url.host, ArcModSafariStreamingSites());
+}
+
+static id ArcModSend(id target, NSString *selector) {
+	return ((id (*)(id, SEL))objc_msgSend)(target, NSSelectorFromString(selector));
+}
+
+// The profile a tab belongs to. Nil on engines from before v0.2.4.
+static id ArcModContextOf(id contents) {
+	return [contents respondsToSelector:NSSelectorFromString(@"arcmodBrowserContext")] ? ArcModSend(contents, @"arcmodBrowserContext") : nil;
+}
+
+static BOOL ArcModIsIncognito(id context) {
+	id identifier = context ? ArcModSend(context, @"id") : nil;
+	return identifier && ((BOOL (*)(id, SEL))objc_msgSend)(identifier, NSSelectorFromString(@"isIncognito"));
+}
+
+// What an incognito session has: its logins, and the sites that moved. Nothing of it is saved, and the next session starts
+// without it, even though the engine may give that one the same context.
+@interface ArcModIncognitoSession : NSObject
+@property(nonatomic, copy) NSString *profile;
+@property(nonatomic, strong) WKWebsiteDataStore *store;
+@property(nonatomic, strong) NSMutableOrderedSet<NSString *> *sites;
+@end
+@implementation ArcModIncognitoSession
+@end
+
+static ArcModIncognitoSession *ArcModIncognitoSessionOf(id contents, id context) {
+	NSString *profile = ArcModSend(contents, @"arcmodProfileInstance") ?: @"";
+	ArcModIncognitoSession *session = objc_getAssociatedObject(context, kIncognitoKey);
+	if ([session.profile isEqualToString:profile]) return session;
+	session = [ArcModIncognitoSession new];
+	session.profile = profile;
+	session.store = WKWebsiteDataStore.nonPersistentDataStore;
+	session.sites = [NSMutableOrderedSet new];
+	objc_setAssociatedObject(context, kIncognitoKey, session, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	return session;
+}
+
+static BOOL ArcModPlaysInSafari(id contents, NSURL *url) {
+	if (ArcModIsStreamingURL(url)) return YES;
+	id context = ArcModContextOf(contents);
+	return ArcModIsIncognito(context) && ([url.scheme isEqualToString:@"https"] || ArcModIsTestBuild()) &&
+		ArcModHostIs(url.host, ArcModIncognitoSessionOf(contents, context).sites.array);
 }
 
 // Signing in to those sites can pass through these, and has to stay in the same engine to work.
@@ -102,29 +189,115 @@ BOOL ArcModSafariStreamingOn(void) {
 	return ArcModSafariStreamingAvailable() && ![NSUserDefaults.standardUserDefaults boolForKey:ArcModChromiumStreamingKey];
 }
 
-static WKWebsiteDataStore *ArcModStreamingStore(void) {
-	static WKWebsiteDataStore *store;
-	if (store) return store;
+// Each profile has its own logins, as in Chromium, and an incognito window's are gone with it.
+static WKWebsiteDataStore *ArcModStreamingStore(id contents) {
+	id context = ArcModContextOf(contents);
+	if (ArcModIsIncognito(context)) return ArcModIncognitoSessionOf(contents, context).store;
 	if (@available(macOS 14.0, *)) {
+		static NSMutableDictionary<NSString *, WKWebsiteDataStore *> *stores;
+		if (!stores) stores = [NSMutableDictionary new];
+		NSString *profile = context ? ArcModSend(ArcModSend(context, @"id"), @"directoryBasename") : nil;
+		if (!profile.length) profile = @"Default";
+		if (stores[profile]) return stores[profile];
 		NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-		NSString *saved = [defaults stringForKey:kStoreKey];
-		NSUUID *identifier = saved ? [[NSUUID alloc] initWithUUIDString:saved] : nil;
+		BOOL first = [profile isEqualToString:@"Default"];
+		NSDictionary *saved = [defaults dictionaryForKey:kStoresKey] ?: @{};
+		id text = first ? [defaults stringForKey:kStoreKey] : saved[profile];
+		NSUUID *identifier = [text isKindOfClass:NSString.class] ? [[NSUUID alloc] initWithUUIDString:text] : nil;
 		if (!identifier) {
 			identifier = NSUUID.UUID;
-			[defaults setObject:identifier.UUIDString forKey:kStoreKey];
+			if (first) {
+				[defaults setObject:identifier.UUIDString forKey:kStoreKey];
+			} else {
+				NSMutableDictionary *next = [saved mutableCopy];
+				next[profile] = identifier.UUIDString;
+				[defaults setObject:next forKey:kStoresKey];
+			}
 		}
-		store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
-	} else {
-		store = WKWebsiteDataStore.defaultDataStore;
+		return stores[profile] = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
 	}
-	return store;
+	return WKWebsiteDataStore.defaultDataStore;
 }
 
-static id ArcModSend(id target, NSString *selector) {
-	return ((id (*)(id, SEL))objc_msgSend)(target, NSSelectorFromString(selector));
+// A cookie of the page's own site: its host, a parent domain or a subdomain.
+static BOOL ArcModCookieBelongs(NSString *domain, NSString *host) {
+	domain = domain.lowercaseString;
+	host = host.lowercaseString;
+	if ([domain hasPrefix:@"."]) domain = [domain substringFromIndex:1];
+	return domain.length && host.length && ([domain isEqualToString:host] || [host hasSuffix:[@"." stringByAppendingString:domain]] ||
+		[domain hasSuffix:[@"." stringByAppendingString:host]]);
 }
 
-static void ArcModOpenInNewTab(NSURL *url) {
+static NSHTTPCookie *ArcModSafariCookie(id cookie) {
+	NSMutableDictionary<NSHTTPCookiePropertyKey, id> *properties = [NSMutableDictionary new];
+	properties[NSHTTPCookieName] = [cookie valueForKey:@"name"];
+	properties[NSHTTPCookieValue] = [cookie valueForKey:@"value"];
+	properties[NSHTTPCookieDomain] = [cookie valueForKey:@"domain"];
+	properties[NSHTTPCookiePath] = [cookie valueForKey:@"path"];
+	if ([[cookie valueForKey:@"session"] boolValue]) properties[NSHTTPCookieDiscard] = @"TRUE";
+	else properties[NSHTTPCookieExpires] = [NSDate dateWithTimeIntervalSince1970:[[cookie valueForKey:@"expirationDate"] doubleValue]];
+	if ([[cookie valueForKey:@"secure"] boolValue]) properties[NSHTTPCookieSecure] = @"TRUE";
+	if ([[cookie valueForKey:@"httpOnly"] boolValue]) properties[@"HttpOnly"] = @"TRUE";
+	NSInteger sameSite = [[cookie valueForKey:@"sameSite"] integerValue];
+	if (sameSite == 2) properties[NSHTTPCookieSameSitePolicy] = NSHTTPCookieSameSiteLax;
+	if (sameSite == 3) properties[NSHTTPCookieSameSitePolicy] = NSHTTPCookieSameSiteStrict;
+	return [NSHTTPCookie cookieWithProperties:properties];
+}
+
+// Brings the site's cookies along from Chromium, so most sites are signed in already. Only while Safari's engine has none
+// for the site: after that its own login counts. Calls back once, on the main thread, after 2 s at the latest.
+static void ArcModBringCookies(id contents, WKWebsiteDataStore *store, NSURL *url, void (^then)(void)) {
+	__block BOOL done = NO;
+	void (^finish)(void) = ^{
+		if (done) return;
+		done = YES;
+		then();
+	};
+	id context = ArcModContextOf(contents);
+	SEL all = NSSelectorFromString(@"getAllCookies:");
+	NSString *host = url.host;
+	// Before macOS 14 all profiles share one store, so only the first one's cookies may go there.
+	BOOL shared = store == WKWebsiteDataStore.defaultDataStore && ![ArcModSend(ArcModSend(context, @"id"), @"directoryBasename") isEqual:@"Default"];
+	if (!host.length || shared || ![context respondsToSelector:all]) {
+		finish();
+		return;
+	}
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), finish);
+	WKHTTPCookieStore *jar = store.httpCookieStore;
+	[jar getAllCookies:^(NSArray<NSHTTPCookie *> *present) {
+		for (NSHTTPCookie *cookie in present)
+			if (ArcModCookieBelongs(cookie.domain, host)) {
+				finish();
+				return;
+			}
+		((void (*)(id, SEL, void (^)(NSArray *)))objc_msgSend)(context, all, ^(NSArray *cookies) {
+			// Too late: the page has loaded and may be signing in.
+			if (done) return;
+			dispatch_group_t group = dispatch_group_create();
+			for (id cookie in cookies) {
+				// A partitioned cookie belongs to an embed on another site.
+				if (!ArcModCookieBelongs([cookie valueForKey:@"domain"], host) || [[cookie valueForKey:@"arcmodPartitioned"] boolValue]) continue;
+				NSHTTPCookie *copy = ArcModSafariCookie(cookie);
+				if (!copy) continue;
+				dispatch_group_enter(group);
+				[jar setCookie:copy completionHandler:^{ dispatch_group_leave(group); }];
+			}
+			dispatch_group_notify(group, dispatch_get_main_queue(), finish);
+		});
+	}];
+}
+
+static void ArcModOpenInNewTab(id contents, NSURL *url) {
+	SEL open = NSSelectorFromString(@"arcmodOpenInNewTab:");
+	if ([contents respondsToSelector:open]) {
+		// Arc may close or cover this tab, so not from inside WebKit's call.
+		__weak id weakContents = contents;
+		dispatch_async(dispatch_get_main_queue(), ^{
+			id tab = weakContents;
+			if (tab) ((void (*)(id, SEL, NSURL *))objc_msgSend)(tab, open, url);
+		});
+		return;
+	}
 	// As a link from another app: a new tab, or Little Arc if that's how Arc opens links.
 	[NSWorkspace.sharedWorkspace openURLs:@[url] withApplicationAtURL:NSBundle.mainBundle.bundleURL
 		configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
@@ -142,6 +315,8 @@ static NSMapTable *ArcModNavigationOwners(void) {
 @property(nonatomic, strong) WKWebView *web;
 @property(nonatomic, copy) NSURL *chromiumURL;
 @property(nonatomic) BOOL wantsMuted;
+@property(nonatomic) NSInteger bringing; // which address its cookies are being brought for
+@property(nonatomic) BOOL ready; // they are there, so it may load
 @property(nonatomic, strong) NSMutableArray<NSWindow *> *popups;
 @end
 
@@ -151,9 +326,9 @@ static NSHashTable<ArcModStreamView *> *ArcModStreamViews(void) {
 	return views;
 }
 
-static WKWebViewConfiguration *ArcModStreamingConfiguration(void) {
+static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 	WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
-	configuration.websiteDataStore = ArcModStreamingStore();
+	configuration.websiteDataStore = ArcModStreamingStore(contents);
 	configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
 	if (@available(macOS 12.3, *)) configuration.preferences.elementFullscreenEnabled = YES;
 	// WebKit names itself as the Safari it is, so the sites offer what works in Safari.
@@ -167,7 +342,7 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(void) {
 	if ((self = [super initWithFrame:frame])) {
 		_contents = contents;
 		_popups = [NSMutableArray new];
-		_web = [[WKWebView alloc] initWithFrame:self.bounds configuration:ArcModStreamingConfiguration()];
+		_web = [[WKWebView alloc] initWithFrame:self.bounds configuration:ArcModStreamingConfiguration(contents)];
 		_web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 		_web.navigationDelegate = self;
 		_web.UIDelegate = self;
@@ -183,7 +358,7 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(void) {
 	id navigation = contents ? ArcModSend(contents, @"navigationController") : nil;
 	SEL load = NSSelectorFromString(@"load:initiatorOrigin:");
 	if ([navigation respondsToSelector:load]) ((id (*)(id, SEL, id, id))objc_msgSend)(navigation, load, url, nil);
-	else ArcModOpenInNewTab(url);
+	else ArcModOpenInNewTab(self.contents, url);
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
@@ -191,7 +366,7 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(void) {
 	BOOL web = [url.scheme isEqualToString:@"http"] || [url.scheme isEqualToString:@"https"];
 	// A link the person followed to another site leaves Safari's engine. Redirects and sign-in pages stay.
 	if (webView == self.web && web && action.targetFrame.isMainFrame && action.navigationType == WKNavigationTypeLinkActivated &&
-		!ArcModIsStreamingURL(url) && !ArcModIsSignInURL(url)) {
+		!ArcModPlaysInSafari(self.contents, url) && !ArcModIsSignInURL(url)) {
 		decide(WKNavigationActionPolicyCancel);
 		[self openInChromium:url];
 		return;
@@ -211,8 +386,8 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(void) {
 	(void)webView;
 	NSURL *url = action.request.URL;
 	BOOL blank = !url || !url.absoluteString.length || [url.absoluteString isEqualToString:@"about:blank"];
-	if (!blank && !ArcModIsStreamingURL(url) && !ArcModIsSignInURL(url)) {
-		ArcModOpenInNewTab(url);
+	if (!blank && !ArcModPlaysInSafari(self.contents, url) && !ArcModIsSignInURL(url)) {
+		ArcModOpenInNewTab(self.contents, url);
 		return nil;
 	}
 	NSRect frame = NSMakeRect(0, 0, features.width.doubleValue ?: 500, features.height.doubleValue ?: 640);
@@ -286,6 +461,14 @@ static void ArcModHideStreaming(id contents) {
 	if (focused) originalFocusPage(contents, NSSelectorFromString(@"focusPage"));
 }
 
+static void ArcModKeepTending(void);
+
+static NSHashTable *ArcModPendingPages(void) {
+	static NSHashTable *pages;
+	if (!pages) pages = [NSHashTable weakObjectsHashTable];
+	return pages;
+}
+
 // Only for a tab that is in a window. A tab restored in the background waits until it's shown, so a launch doesn't start
 // Netflix in every restored tab.
 static void ArcModShowStreaming(id contents, NSURL *url) {
@@ -294,6 +477,8 @@ static void ArcModShowStreaming(id contents, NSURL *url) {
 	ArcModStreamView *overlay = ArcModOverlay(contents);
 	if (!overlay && !host.window) {
 		objc_setAssociatedObject(contents, kPendingKey, url, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		[ArcModPendingPages() addObject:contents];
+		ArcModKeepTending();
 		return;
 	}
 	objc_setAssociatedObject(contents, kPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -304,11 +489,27 @@ static void ArcModShowStreaming(id contents, NSURL *url) {
 		[ArcModStreamViews() addObject:overlay];
 		id navigation = ArcModSend(contents, @"navigationController");
 		if (navigation) [ArcModNavigationOwners() setObject:contents forKey:navigation];
+		ArcModKeepTending();
 	}
-	// Arc moved the tab to another address on the same site (typed, a bookmark, a pinned tab's home): follow it.
-	if (![overlay.chromiumURL isEqual:url]) {
+	// Arc moved the tab to another address (typed, a bookmark, a pinned tab's home): follow it. Another site's cookies
+	// come first.
+	NSURL *before = overlay.chromiumURL;
+	if (![before isEqual:url]) {
 		overlay.chromiumURL = url;
-		if (![overlay.web.URL isEqual:url]) [overlay.web loadRequest:[NSURLRequest requestWithURL:url]];
+		if (![before.host isEqual:url.host]) {
+			overlay.ready = NO;
+			NSInteger turn = ++overlay.bringing;
+			__weak ArcModStreamView *weakOverlay = overlay;
+			ArcModBringCookies(contents, overlay.web.configuration.websiteDataStore, url, ^{
+				ArcModStreamView *view = weakOverlay;
+				if (!view.web || view.bringing != turn) return;
+				view.ready = YES;
+				// A redirect in Chromium's copy, which Safari's engine has followed by itself.
+				if (![view.web.URL isEqual:view.chromiumURL]) [view.web loadRequest:[NSURLRequest requestWithURL:view.chromiumURL]];
+			});
+		} else if (overlay.ready && ![overlay.web.URL isEqual:url]) {
+			[overlay.web loadRequest:[NSURLRequest requestWithURL:url]];
+		}
 	}
 	// Chromium's copy of the page is still there underneath; it mustn't be heard.
 	originalSetMuted(contents, @selector(setMuted:), YES);
@@ -318,85 +519,78 @@ static void ArcModShowStreaming(id contents, NSURL *url) {
 	}
 }
 
-// Noticing a site that the list doesn't have: a page's protected media plays and then stops, waiting for a key that never
-// comes, as Spotify's does in Chromium. The watcher runs in Chromium's isolated script world, where it sees the media
-// elements' events but none of the page's own scripts, and pages see nothing of it. Each poll looks at every player: one
-// that is on the page, not paused, encrypted, and hasn't moved since it started waiting for a key 6 s ago has stalled.
-// ArcMod asks the visible tabs, offers Safari's engine after two stalled polls in a row, once per site and launch.
-static NSString *const kWatcher =
-	@"(() => {"
-	@"  const w = window.__arcmodDrm || (window.__arcmodDrm = (() => {"
-	@"    const s = { players: new Set() };"
-	@"    const on = (type, f) => document.addEventListener(type, (e) => { if (e.target instanceof HTMLMediaElement) f(e.target); }, true);"
-	@"    const state = (m) => { if (!m.__arcmod) { m.__arcmod = { encrypted: false, waiting: 0, at: -1 }; s.players.add(new WeakRef(m)); } return m.__arcmod; };"
-	@"    on('encrypted', (m) => { state(m).encrypted = true; });"
-	@"    on('waitingforkey', (m) => { const p = state(m); p.waiting = Date.now(); p.at = m.currentTime; });"
-	@"    on('timeupdate', (m) => { const p = state(m); if (p.waiting && m.currentTime > p.at + 0.25) p.waiting = 0; });"
-	@"    return s;"
-	@"  })());"
-	@"  const now = Date.now();"
-	@"  let stalled = false;"
-	@"  for (const ref of w.players) {"
-	@"    const m = ref.deref();"
-	@"    if (!m) { w.players.delete(ref); continue; }"
-	@"    const p = m.__arcmod;"
-	@"    if (p.encrypted && p.waiting && m.isConnected && !m.paused && m.currentTime <= p.at + 0.25 && now - p.waiting > 6000) stalled = true;"
-	@"  }"
-	@"  return stalled ? 'stalled' : 'fine';"
-	@"})()";
-
-static NSHashTable *ArcModWatchedPages(void) {
-	static NSHashTable *pages;
-	if (!pages) pages = [NSHashTable weakObjectsHashTable];
-	return pages;
-}
-
 static NSMutableSet<NSString *> *ArcModOfferedSites(void) {
 	static NSMutableSet *sites;
 	if (!sites) sites = [NSMutableSet new];
 	return sites;
 }
 
-static void ArcModRunWatcher(id contents, void (^answer)(NSString *)) {
-	((void (*)(id, SEL, NSString *, void (^)(NSString *, BOOL)))objc_msgSend)(contents, NSSelectorFromString(@"executeJavascript:completion:"), kWatcher, ^(NSString *result, BOOL ok) {
-		if (ok && answer) dispatch_async(dispatch_get_main_queue(), ^{ answer(result); });
-	});
+// A tab that was waiting to be shown. The setting, the list or its address may have changed since.
+static void ArcModShowPending(id contents) {
+	if (!objc_getAssociatedObject(contents, kPendingKey)) return;
+	NSURL *now = ArcModSend(contents, @"url");
+	if (ArcModSafariStreamingOn() && [now isKindOfClass:NSURL.class] && ArcModPlaysInSafari(contents, now)) ArcModShowStreaming(contents, now);
+	else objc_setAssociatedObject(contents, kPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void ArcModMoveToSafari(id contents, NSString *site) {
+	id context = ArcModContextOf(contents);
+	if (ArcModIsIncognito(context)) [ArcModIncognitoSessionOf(contents, context).sites addObject:site];
+	else ArcModSetSafariStreamingSites([[ArcModSafariStreamingSites() arrayByAddingObject:site] componentsJoinedByString:@"\n"]);
+	NSURL *now = ArcModSend(contents, @"url");
+	if ([now isKindOfClass:NSURL.class] && ArcModPlaysInSafari(contents, now)) ArcModShowStreaming(contents, now);
 }
 
 static void ArcModOfferSafari(id contents, NSURL *url) {
 	NSString *site = ArcModStreamingSiteFrom(url.host);
 	NSView *page = ArcModSend(contents, @"nativeView");
-	if (!site || [ArcModOfferedSites() containsObject:site] || ![page isKindOfClass:NSView.class] || !page.window || page.window.attachedSheet) return;
+	if (!site || [ArcModOfferedSites() containsObject:site]) return;
+	if (![page isKindOfClass:NSView.class] || !page.window || page.window.attachedSheet) {
+		// A tab in the background: once it's shown (ArcModFocusPage).
+		objc_setAssociatedObject(contents, kUnofferedKey, url, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		return;
+	}
 	[ArcModOfferedSites() addObject:site];
 	NSAlert *alert = [NSAlert new];
 	alert.messageText = [NSString stringWithFormat:@"%@ can't play its protected media here", site];
 	alert.informativeText = @"Sites like this one only give the keys to browsers Google has signed. Safari's engine can play it, inside this tab. "
-		@"You'd sign in to the site there once, and your extensions wouldn't run on it.\n\nYou can change the list in Settings → ArcMod.";
+		@"You may have to sign in to the site again, and your extensions wouldn't run on it.\n\nYou can change the list in Settings → ArcMod.";
 	[alert addButtonWithTitle:@"Use Safari's Engine"];
 	[alert addButtonWithTitle:@"Not Now"];
 	__weak id weakContents = contents;
 	[alert beginSheetModalForWindow:page.window completionHandler:^(NSModalResponse response) {
 		id tab = weakContents;
-		if (response != NSAlertFirstButtonReturn || !tab) return;
-		ArcModSetSafariStreamingSites([[ArcModSafariStreamingSites() arrayByAddingObject:site] componentsJoinedByString:@"\n"]);
-		NSURL *now = ArcModSend(tab, @"url");
-		if ([now isKindOfClass:NSURL.class] && ArcModIsStreamingURL(now)) ArcModShowStreaming(tab, now);
+		if (response == NSAlertFirstButtonReturn && tab) ArcModMoveToSafari(tab, site);
 	}];
 }
 
-static void ArcModWatchVisiblePages(void) {
-	for (id contents in ArcModWatchedPages().allObjects) {
-		NSView *page = ArcModSend(contents, @"nativeView");
-		if (![page isKindOfClass:NSView.class] || !page.window.isVisible || page.hiddenOrHasHiddenAncestor || ArcModOverlay(contents)) continue;
-		__weak id weakContents = contents;
-		ArcModRunWatcher(contents, ^(NSString *state) {
-			id tab = weakContents;
-			if (!tab) return;
-			NSInteger stalls = [state containsString:@"stalled"] ? [objc_getAssociatedObject(tab, kStallsKey) integerValue] + 1 : 0;
-			objc_setAssociatedObject(tab, kStallsKey, @(stalls), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-			NSURL *url = ArcModSend(tab, @"url");
-			if (stalls >= 2 && [url isKindOfClass:NSURL.class] && !ArcModIsStreamingURL(url)) ArcModOfferSafari(tab, url);
-		});
+static NSString *ArcModServiceOf(NSURL *url) {
+	NSArray<NSString *> *services = ArcModStreamingServices();
+	if (ArcModIsTestBuild() && [NSUserDefaults.standardUserDefaults boolForKey:@"ArcModStreamingTestService"]) services = [services arrayByAddingObject:@"127.0.0.1"];
+	for (NSString *service in services)
+		if (ArcModHostIs(url.host, @[service])) return service;
+	return nil;
+}
+
+// The engine says that media on a page got its license, or didn't. A missing license can also mean a slow connection, an
+// expired subscription or a video that isn't available here. So a service moves by itself only if nothing on it has ever
+// played in Chromium, and other sites, or a player that may just have been skipping, are left to the person.
+static void ArcModProtectedMediaReported(id contents, BOOL played, NSDictionary *details) {
+	NSURL *url = ArcModSend(contents, @"url");
+	NSString *keySystem = details[@"keySystem"];
+	if (!ArcModSafariStreamingOn() || ArcModOverlay(contents) || ![url isKindOfClass:NSURL.class] || ArcModPlaysInSafari(contents, url)) return;
+	// Live tests use Clear Key, which needs no license server.
+	if (![keySystem hasPrefix:@"com.widevine"] && !(ArcModIsTestBuild() && [keySystem isEqualToString:@"org.w3.clearkey"])) return;
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	NSArray<NSString *> *plays = [defaults stringArrayForKey:kPlayedServicesKey] ?: @[];
+	NSString *service = ArcModServiceOf(url);
+	if (played) {
+		if (service && ![plays containsObject:service] && !ArcModIsIncognito(ArcModContextOf(contents)))
+			[defaults setObject:[plays arrayByAddingObject:service] forKey:kPlayedServicesKey];
+	} else if (service && ![plays containsObject:service] && ![ArcModKeptSites() containsObject:service] && ![details[@"gaveUp"] boolValue]) {
+		ArcModMoveToSafari(contents, service);
+	} else {
+		ArcModOfferSafari(contents, url);
 	}
 }
 
@@ -411,32 +605,30 @@ static void ArcModTendOverlays(void) {
 			ArcModHideStreaming(contents);
 		}
 	}
-	for (id contents in ArcModWatchedPages().allObjects) {
-		NSURL *pending = objc_getAssociatedObject(contents, kPendingKey);
-		if (pending) ArcModShowStreaming(contents, pending);
+	for (id contents in ArcModPendingPages().allObjects) {
+		ArcModShowPending(contents);
+		if (!objc_getAssociatedObject(contents, kPendingKey)) [ArcModPendingPages() removeObject:contents];
 	}
+}
+
+// Once a second while there's something to look after, and not at all otherwise.
+static void ArcModKeepTending(void) {
+	static BOOL tending;
+	if (tending) return;
+	tending = YES;
+	NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *ticking) {
+		ArcModTendOverlays();
+		if (ArcModStreamViews().allObjects.count || ArcModPendingPages().allObjects.count) return;
+		[ticking invalidate];
+		tending = NO;
+	}];
+	timer.tolerance = 0.3;
 }
 
 static void ArcModUpdateStreaming(id contents, NSURL *url) {
 	if (!url || [url.absoluteString isEqualToString:@"about:blank"]) return;
-	if (ArcModSafariStreamingOn() && ArcModIsStreamingURL(url)) {
-		[ArcModWatchedPages() addObject:contents];
-		ArcModShowStreaming(contents, url);
-		return;
-	}
-	ArcModHideStreaming(contents);
-	objc_setAssociatedObject(contents, kStallsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-	if (ArcModSafariStreamingOn() && ([url.scheme isEqualToString:@"https"] || [url.scheme isEqualToString:@"http"])) {
-		[ArcModWatchedPages() addObject:contents];
-		// A new document needs the watcher again; once it has loaded a little, before any player starts.
-		__weak id weakContents = contents;
-		for (NSNumber *delay in @[@1, @4]) {
-			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-				id tab = weakContents;
-				if (tab) ArcModRunWatcher(tab, nil);
-			});
-		}
-	}
+	if (ArcModSafariStreamingOn() && ArcModPlaysInSafari(contents, url)) ArcModShowStreaming(contents, url);
+	else ArcModHideStreaming(contents);
 }
 
 void ArcModSetSafariStreamingOn(BOOL on) {
@@ -444,6 +636,7 @@ void ArcModSetSafariStreamingOn(BOOL on) {
 	if (!on)
 		for (ArcModStreamView *overlay in ArcModStreamViews().allObjects)
 			if (overlay.contents) ArcModHideStreaming(overlay.contents);
+	// Tabs that were waiting to be shown drop out in ArcModShowPending.
 }
 
 // The engine sets a tab's address while the tab is still being made (session restore), so the work waits for the next turn.
@@ -458,8 +651,12 @@ static void ArcModSetUrl(id self, SEL _cmd, NSURL *url) {
 
 // Arc gives the page keyboard focus when its tab is selected. With Safari's engine on top, that page is the WKWebView.
 static void ArcModFocusPage(id self, SEL _cmd) {
-	NSURL *pending = objc_getAssociatedObject(self, kPendingKey);
-	if (pending) ArcModShowStreaming(self, pending);
+	ArcModShowPending(self);
+	NSURL *unoffered = objc_getAssociatedObject(self, kUnofferedKey), *now = ArcModSend(self, @"url");
+	if (unoffered) {
+		objc_setAssociatedObject(self, kUnofferedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		if ([now isKindOfClass:NSURL.class] && [unoffered.host isEqual:now.host] && ArcModSafariStreamingOn() && !ArcModPlaysInSafari(self, now)) ArcModOfferSafari(self, now);
+	}
 	ArcModStreamView *overlay = ArcModOverlay(self);
 	if (overlay.window) {
 		[overlay.window makeFirstResponder:overlay.web];
@@ -542,8 +739,16 @@ void ArcModInstallSafariStreaming(void) {
 	originalGoBack = (id (*)(id, SEL))ArcModReplace(navigation, @"goBack", (IMP)ArcModGoBack);
 	originalGoForward = (id (*)(id, SEL))ArcModReplace(navigation, @"goForward", (IMP)ArcModGoForward);
 	originalReload = (id (*)(id, SEL))ArcModReplace(navigation, @"reload", (IMP)ArcModReload);
-	[NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(__unused NSTimer *timer) { ArcModTendOverlays(); }];
-	[NSTimer scheduledTimerWithTimeInterval:3 repeats:YES block:^(__unused NSTimer *timer) {
-		if (ArcModSafariStreamingOn()) ArcModWatchVisiblePages();
-	}];
+	for (NSString *name in @[@"ArcModProtectedMediaFailed", @"ArcModProtectedMediaPlayed"]) {
+		BOOL played = [name hasSuffix:@"Played"];
+		[NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+			__weak id weakContents = note.object;
+			NSDictionary *details = note.userInfo;
+			// The engine is still handling the page's message.
+			dispatch_async(dispatch_get_main_queue(), ^{
+				id contents = weakContents;
+				if (contents) ArcModProtectedMediaReported(contents, played, details);
+			});
+		}];
+	}
 }

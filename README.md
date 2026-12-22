@@ -129,10 +129,12 @@ with Apple's FairPlay, inside the tab.
 
 - **It's still your tab.** It keeps its place in the sidebar. Reload, back, forward and mute work on it, and a link to
   another site goes back to the usual engine.
-- **You sign in once more.** Safari's engine keeps its own logins for these sites, apart from everything else.
+- **You usually stay signed in.** The first time, ArcMod brings the site's cookies along. Some sites keep their login
+  elsewhere and ask you to sign in once more. After that, Safari's engine keeps its own login for the site.
 - **Your extensions don't run there.**
-- **Another site that won't play?** When a site's protected media stalls, ArcMod offers to switch it over. You can also
-  add sites in **Settings → ArcMod → Sites**.
+- **Other services move when they have to.** If Disney+, Hulu, Crunchyroll or another known service can't play and never
+  has in ArcMod, it moves to Safari's engine by itself. Otherwise ArcMod asks first. You can change the list in
+  **Settings → ArcMod → Sites**.
 
 On Arc's own engine, which Google signed for The Browser Company, everything plays in the usual engine.
 
