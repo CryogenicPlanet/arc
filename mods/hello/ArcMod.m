@@ -506,7 +506,21 @@ static void ArcModEnsureLocalWindow(BOOL onScreen) {
 typedef BOOL (*HandleReopenIMP)(id, SEL, NSApplication *, BOOL);
 static HandleReopenIMP gOriginalHandleReopen;
 static BOOL gLaunchWindowChecked; // until then, launch makes sure there's a window
+
+// The engine's FairPlay player lives in a bare window far off the screen, which AppKit counts as a visible one.
+static BOOL ArcModOnlyPlayerWindowsVisible(void) {
+	BOOL player = NO;
+	for (NSWindow *window in NSApp.windows) {
+		if (window.miniaturized) return NO;
+		if (!window.visible) continue;
+		if (window.screen || window.class != NSWindow.class || !window.ignoresMouseEvents) return NO;
+		player = YES;
+	}
+	return player;
+}
+
 static BOOL ArcModHandleReopen(id self, SEL command, NSApplication *application, BOOL hasVisibleWindows) {
+	if (hasVisibleWindows && ArcModOnlyPlayerWindowsVisible()) hasVisibleWindows = NO;
 	BOOL handled = gOriginalHandleReopen(self, command, application, hasVisibleWindows);
 	if (!hasVisibleWindows && gLaunchWindowChecked)
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ ArcModEnsureLocalWindow(YES); });
