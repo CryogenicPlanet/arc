@@ -311,6 +311,9 @@ bun run test:live   # drives a test build on screen; needs an unlocked Mac
 `test:live` runs about 450 checks on a test build. A new engine or app change goes into the everyday ArcMod, or a
 release, only after it passes them; `build-mod.ts` enforces this.
 
+For FairPlay, `bun tools/live/fairplay/fetch.ts` downloads public test streams and `bun tools/live/fairplay/run.ts` plays
+them in the test build.
+
 - `bun tools/build-mod.ts --debug` keeps the build in `build/ArcMod.app`. Launch it with `tools/run-mod.sh --debug`.
 - Binary tests run against `bin/Arc.arm64` (Git LFS) and skip when it's missing.
 
