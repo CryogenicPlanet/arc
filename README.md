@@ -118,6 +118,7 @@ ArcMod's own settings are in **Settings → ArcMod**:
 | **Group Today tabs with AI** | Turns on [Tidy Tabs](#tidy-tabs). |
 | **Shorten titles when you pin a tab** | Turns on Tidy Tab Titles. |
 | **Play Netflix and Spotify with Safari's engine** | See [Netflix and Spotify](#netflix-and-spotify). |
+| **Play Netflix in the tab itself (beta)** | Plays Netflix with Apple's FairPlay in a normal tab. Off by default. See [Netflix and Spotify](#netflix-and-spotify). |
 | **Sites** | The sites that play in Safari's engine. |
 | **Agent browser tools** | Lets coding agents open their own background browsers. |
 
@@ -135,6 +136,10 @@ with Apple's FairPlay, inside the tab.
 - **Other services move when they have to.** If Disney+, Hulu, Crunchyroll or another known service can't play and never
   has in ArcMod, it moves to Safari's engine by itself. Otherwise ArcMod asks first. You can change the list in
   **Settings → ArcMod → Sites**.
+
+**Settings → ArcMod → Play Netflix in the tab itself (beta)** plays Netflix in the usual engine instead, with your
+extensions. It needs macOS 14 and takes effect when you reopen ArcMod. Netflix, and no other site, then sees Safari, so it
+may ask you to sign in again. If Netflix refuses to play there, the tab switches to Safari's engine or offers to.
 
 On Arc's own engine, which Google signed for The Browser Company, everything plays in the usual engine.
 
