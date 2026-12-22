@@ -214,7 +214,7 @@ export const patchLocalMode = (source: Buffer): Buffer => {
 if (import.meta.main) {
   const file = Bun.argv[2];
   // ArcMod builds and their staging copies (tools/build-paths.ts), never another app.
-  const names = ["ArcMod", "ArcModValidation"];
+  const names = ["ArcMod", "ArcModValidation", "ArcModPreview"];
   const candidate = file?.match(/\/\.?ArcModAgent-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?:\.staging)?\.app\/Contents\/MacOS\/Arc$/)?.[1];
   if (candidate && candidate.length <= 32) names.push(`ArcModAgent-${candidate}`);
   const allowed = names.flatMap((name) => [finalApp(name), stagedApp(name)].map((app) => join(app, "Contents/MacOS/Arc")));
