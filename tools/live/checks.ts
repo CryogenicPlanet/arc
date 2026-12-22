@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
-import { attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, port, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page } from "./harness";
+import { attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
 import type { Result } from "./results";
 import type { Window } from "./harness";
 
@@ -1153,7 +1153,193 @@ const regressions: Group = { name: "past bugs", run: async (site, report) => {
   }), start);
 } };
 
-export const groups: readonly Group[] = [regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, screens, contextMenus, pageRequests, forms, menuBar, builtIn, tabState, extensions];
+// Where a tab can be in the sidebar. Arc treats their pages differently: a favorite whose page moves into a split view
+// gets a copy of it, for example.
+const tabPlaces = [["favorite", "topApp"], ["pinned tab", "pinned"], ["pinned tab in a folder", "pinned"], ["normal tab", "unpinned"]] as const;
+type TabPlace = (typeof tabPlaces)[number];
+const markOf = (place: TabPlace): string => `at=${place[0].replaceAll(" ", "-")}&`;
+const withPlaces = async (site: Site): Promise<void> => {
+  const at = (index: 0 | 1 | 2): string => `${site.url}/menu?${markOf(tabPlaces[index])}`;
+  await placeTabs({ favorite: at(0), pinned: at(1), folder: at(2), others: `${site.url}/color/2040c0` });
+};
+const tabId = async (place: TabPlace): Promise<string> => await tell(`tell front window to get id of (first tab whose location is "${place[1]}" and URL contains "${markOf(place)}")`);
+const selectTab = async (id: string): Promise<void> => { await tell(`tell front window to tell (first tab whose id is "${id}") to select`); };
+type Shown = Page & { readonly target: Target };
+const shownPage = async (mark: string): Promise<Shown | undefined> => await waitFor(async () => {
+  for (const target of (await targets()).filter((candidate) => candidate.url.includes(mark))) {
+    if (await isVisible(target)) return { ...await attach(target.webSocketDebuggerUrl), target };
+  }
+  return undefined;
+}, 10);
+const opened = { count: 0 };
+// Whether a click on a link for a new tab opens its page, wherever Arc puts it.
+const linkOpens = async (page: Page, press: (page: Page) => Promise<unknown>): Promise<boolean> => {
+  const mark = `opened=${opened.count += 1}`;
+  await page.evaluate(`link.href='/color/20c060?${mark}';link.target='_blank';link.rel='noopener';1`);
+  await press(page);
+  return await waitFor(async () => (await targets()).some((target) => target.type === "page" && target.url.endsWith(mark)) ? true : undefined, 6) === true;
+};
+const clickLink = async (page: Page): Promise<void> => {
+  const [x, y] = await page.evaluate("point('link')") as readonly [number, number];
+  for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+};
+// What is wrong with the page a tab shows, if anything. Its window has to own it, or nothing it asks for happens.
+const pageAnswers = async (place: TabPlace): Promise<string | undefined> => {
+  const page = await shownPage(markOf(place));
+  if (page === undefined) return `the ${place[0]}'s page isn't on screen`;
+  // The engine gives a lost page back shortly after it's shown.
+  const owned = await waitFor(async () => (await targets()).find((target) => target.id === page.target.id)?.type === "page" ? true : undefined, 2) === true;
+  const works = await linkOpens(page, clickLink);
+  page.close();
+  return !owned ? `no window owns the ${place[0]}'s page${works ? "" : ", and its links do nothing"}` : works ? undefined : `a link in the ${place[0]} does nothing`;
+};
+const splitIsShown = async (): Promise<boolean> => await waitFor(async () => {
+  const pages = (await targets()).filter((target) => target.type !== "iframe" && target.url.startsWith("http"));
+  return (await Promise.all(pages.map(isVisible))).filter(Boolean).length > 1 ? true : undefined;
+}, 6) === true;
+
+// The page that opens is only half of it: Arc can also change the tab it came from.
+const comingBack: Group = { name: "a tab after it opened something", run: async (site, report) => {
+  const items = ["Open Link in New Tab", "Open Link in Little Arc", "Open Link in New Window", "Open Link in Split View"] as const;
+  for (const place of tabPlaces) {
+    const begin = async (): Promise<void> => {
+      await withPlaces(site);
+      if (place[1] === "unpinned") (await openTab(`${site.url}/menu?${markOf(place)}`)).close();
+    };
+    await begin();
+    for (const item of items) {
+      await steadily(report, await watch(`${place[0]}: ${item}, go to another tab and come back`, async () => {
+        const id = await tabId(place);
+        if (id === "") return `there is no ${place[0]}`;
+        await selectTab(id);
+        const page = await shownPage(markOf(place));
+        if (page === undefined) return `the ${place[0]}'s page isn't on screen`;
+        const { result } = await rightClick(page, "link", item);
+        page.close();
+        if (result !== "pressed") return `the item wasn't pressed (${result})`;
+        if (item === "Open Link in Split View" && !await splitIsShown()) return "no split view opened";
+        await Bun.sleep(1500);
+        if (item === "Open Link in New Window") {
+          if (await browserWindows() !== 2) return "no second window opened";
+          await tell("close front window");
+          await waitFor(async () => await browserWindows() === 1 ? true : undefined, 5);
+        }
+        await probe({ do: "focus" });
+        await selectTab(await tell(`tell front window to get id of (first tab whose URL contains "/color/2040c0")`));
+        await Bun.sleep(1200);
+        // Looked up again: the favorite left after a split is a new tab, and the old one is in the split.
+        await selectTab(await tabId(place));
+        return await pageAnswers(place);
+      }), begin);
+    }
+  }
+} };
+
+// Arc gives a page to a window only once. The first four give it to a window that has closed, so the engine has to find the
+// right one by itself. Not covered: a shortcut the page doesn't use, because the checks send no keystrokes.
+const lostPages: Group = { name: "pages without a window", run: async (site, report) => {
+  for (const place of tabPlaces) {
+    await withPlaces(site);
+    await steadily(report, await watch(`${place[0]}: the window that shows its page takes it`, async () => {
+      await probe({ do: "misplace", pages: 0 });
+      await probe({ do: "press", item: "File > New Window" });
+      if (await waitFor(async () => await browserWindows() === 2 ? true : undefined, 8) === undefined) return "no second window opened";
+      (await openTab(`${site.url}/next`)).close();
+      await tell("close front window");
+      if (await waitFor(async () => await browserWindows() === 1 ? true : undefined, 8) === undefined) return "the second window didn't close";
+      await probe({ do: "focus" });
+      const count = async (): Promise<number> => Number(await tell("tell front window to count of tabs"));
+      const refusing = await waitFor(async () => (await probe({ do: "misplace", pages: 1, to: "closed" }))?.ready === true ? true : undefined, 5);
+      if (refusing === undefined) return "the check has no closed window to give the page to";
+      const before = await count();
+      const added = place[1] === "unpinned" ? 1 : 0;
+      if (added === 1) await tell(`tell front window to make new tab with properties {URL:"${site.url}/menu?${markOf(place)}"}`);
+      else await selectTab(await tabId(place));
+      const wrong = await pageAnswers(place);
+      if (wrong !== undefined) return wrong;
+      if ((await probe({ do: "misplace", pages: 0 }))?.left !== 0) return "the page was never given to the closed window, so this checked nothing";
+      if (await count() > before + added + 1) return "Arc has a tab too many";
+      await selectTab(await tabId(place));
+      const page = await shownPage(markOf(place));
+      if (page === undefined) return "the tab didn't come back";
+      const menu = await linkOpens(page, async (from) => await rightClick(from, "link", "Open Link in New Tab"));
+      const full = await page.evaluate("Promise.race([document.documentElement.requestFullscreen().then(()=>'entered',String),new Promise(r=>setTimeout(()=>r('no answer'),4000))])");
+      if (full === "entered") await page.evaluate("document.exitFullscreen().then(()=>1,()=>0)");
+      await waitFor(async () => (await windows()).some((window) => window.fullScreen) ? undefined : true, 8);
+      page.close();
+      return !menu ? "Open Link in New Tab does nothing" : full === "entered" ? undefined : `full screen doesn't work: ${String(full)}`;
+    }), async () => {});
+  }
+  const secondWindow = async (item: string): Promise<boolean> => {
+    await probe({ do: "press", item });
+    const opened = await waitFor(async () => await browserWindows() === 2 ? true : undefined, 8) === true;
+    await Bun.sleep(1500);
+    await probe({ do: "focus" });
+    return opened;
+  };
+  const openHere = async (path: string): Promise<void> => { await tell(`tell front window to make new tab with properties {URL:"${site.url}${path}"}`); };
+  const targetOf = async (mark: string): Promise<Target | undefined> => (await targets()).find((target) => target.url.includes(mark));
+  const windowOf = async (target: Target): Promise<unknown> => {
+    const browser = await browserPage();
+    const reply = await browser.send("Browser.getWindowForTarget", { targetId: target.id });
+    browser.close();
+    return reply.windowId;
+  };
+  await start();
+  await steadily(report, await watch("an incognito page is never added to an ordinary window", async () => {
+    await probe({ do: "misplace", pages: 0 });
+    const ordinary = await openTab(`${site.url}/next`);
+    ordinary.close();
+    const ordinaryWindow = await windowOf(ordinary.target);
+    if (ordinaryWindow === undefined) return "the engine doesn't say which window has the ordinary page";
+    if (!await secondWindow("File > New Incognito Window")) return "no incognito window opened";
+    await probe({ do: "misplace", pages: 1, to: "other profile" });
+    await openHere("/menu?private");
+    const target = await waitFor(async () => await targetOf("/menu?private"), 8);
+    if (target === undefined) return "the incognito page didn't open";
+    if ((await probe({ do: "misplace", pages: 0 }))?.left !== 0) return "the page was never given to the ordinary window, so this checked nothing";
+    if (await windowOf(target) === ordinaryWindow) return "the incognito page is in the ordinary window";
+    const owned = await waitFor(async () => (await targetOf("/menu?private"))?.type === "page" ? true : undefined, 4) === true;
+    return !owned ? "no window owns the incognito page" : await windowOf(target) === ordinaryWindow ? "the incognito page went to the ordinary window" : undefined;
+  }), async () => {});
+  await start();
+  await steadily(report, await watch("a window whose close is cancelled keeps a page that came meanwhile", async () => {
+    if (!await secondWindow("File > New Window")) return "no second window opened";
+    const asking = await openTab(`${site.url}/menu?asks`);
+    await asking.send("Page.enable");
+    await asking.evaluate("addEventListener('beforeunload',e=>e.preventDefault());1");
+    await pageClick(asking);
+    // The script command waits for the answer, so this doesn't wait for the command.
+    await probe({ do: "press", item: "File > Close Window" });
+    await Bun.sleep(1200);
+    await openHere("/menu?meanwhile");
+    const came = await waitFor(async () => await targetOf("/menu?meanwhile"), 8);
+    const answered = await asking.send("Page.handleJavaScriptDialog", { accept: false });
+    asking.close();
+    if ("error" in answered) return "the window didn't ask whether to leave the page, so this checked nothing";
+    if (came === undefined) return "the page didn't open";
+    const owned = await waitFor(async () => (await targetOf("/menu?meanwhile"))?.type === "page" ? true : undefined, 4) === true;
+    return await browserWindows() !== 2 ? "the window closed" : owned ? undefined : "no window owns the page";
+  }), async () => {});
+  await start();
+  await steadily(report, await watch("a copy made while the tabs change goes next to its page", async () => {
+    await probe({ do: "misplace", pages: 0 });
+    const [source, after] = [await openTab(`${site.url}/menu?source`), await openTab(`${site.url}/next?after`)];
+    if ((await probe({ do: "copyDuringChange", address: "/menu?source" }))?.found !== true) return "the check can't find its page";
+    const last = await openTab(`${site.url}/next?last`);
+    for (const page of [source, after, last]) page.close();
+    const state = async (): Promise<{ readonly page: Record<string, unknown>; readonly copy: Record<string, unknown> } | undefined> => {
+      const reply = await probe({ do: "browserState", address: "/menu?source" });
+      return isRecord(reply?.page) && isRecord(reply.copy) ? { page: reply.page, copy: reply.copy } : undefined;
+    };
+    const placed = await waitFor(async () => { const now = await state(); return now?.copy.hasBrowser === 1 || now?.copy.hasBrowser === true ? now : undefined; }, 4);
+    if (placed === undefined) return `no window owns the copy (${JSON.stringify(await state())})`;
+    if (Number(placed.copy.tabIndex) !== Number(placed.page.tabIndex) + 1) return `the copy is at ${String(placed.copy.tabIndex)} and its page at ${String(placed.page.tabIndex)}`;
+    return Number(placed.copy.active) === 0 ? undefined : "the copy became the active tab";
+  }), async () => {});
+} };
+
+export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, screens, contextMenus, pageRequests, forms, menuBar, builtIn, tabState, extensions];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

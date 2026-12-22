@@ -198,6 +198,67 @@ static BOOL pressButton(id element, NSString *title, int depth) {
   return NO;
 }
 
+// Pages the app gave its browser windows, and copies made by copyDuringChange.
+static NSHashTable *givenPages;
+static NSMutableArray *copies;
+
+static id pageWithAddress(NSString *part) {
+  for (id page in givenPages) if ([[[page valueForKey:@"url"] description] containsString:part]) return page;
+  return nil;
+}
+
+// Gives the next pages Arc hands to a browser window to the wrong one instead: one that has closed, as if it closed just
+// before, or one of another profile.
+static NSDictionary *giveToWrongBrowser(NSInteger pages, BOOL otherProfile) {
+  static void (*give)(id, SEL, id);
+  static NSMutableSet *browsers;
+  static NSInteger left;
+  static BOOL wantsOtherProfile;
+  SEL command = NSSelectorFromString(@"takeOwnershipOfWebContents:");
+  id (^wrongBrowser)(id) = ^id(id right) {
+    for (id browser in browsers) {
+      BOOL open = [[browser valueForKey:@"isInitialized"] boolValue];
+      if (wantsOtherProfile ? open && right && [browser valueForKey:@"context"] != [right valueForKey:@"context"] : !open) return browser;
+    }
+    return nil;
+  };
+  if (!give) {
+    browsers = [NSMutableSet new];
+    givenPages = [NSHashTable weakObjectsHashTable];
+    Method method = class_getInstanceMethod(NSClassFromString(@"ArcBrowser"), command);
+    give = (void (*)(id, SEL, id))method_setImplementation(method, imp_implementationWithBlock(^(id browser, id page) {
+      [browsers addObject:browser];
+      if (page) [givenPages addObject:page];
+      id other = left > 0 ? wrongBrowser(browser) : nil;
+      if (other) left--;
+      give(other ?: browser, command, page);
+    }));
+  }
+  NSInteger before = left;
+  left = pages;
+  wantsOtherProfile = otherProfile;
+  return @{@"left": @(before), @"ready": wrongBrowser(nil) ? @YES : @NO};
+}
+
+// Copies a page the way Arc does for a split view, but while the window's tabs are changing: when the next tab opens.
+static NSDictionary *copyDuringChange(NSString *address) {
+  id page = pageWithAddress(address);
+  __block id observer = [NSNotificationCenter.defaultCenter addObserverForName:@"ArcBrowserTabsChanged" object:nil queue:nil usingBlock:^(NSNotification *change) {
+    if (!observer || ![change.userInfo[@"change"] isEqual:@"inserted"]) return;
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
+    observer = nil;
+    if (!copies) copies = [NSMutableArray new];
+    id copy = ((id (*)(id, SEL))objc_msgSend)(page, NSSelectorFromString(@"clone"));
+    if (copy) [copies addObject:copy];
+  }];
+  return @{@"found": page ? @YES : @NO};
+}
+
+static NSDictionary *browserState(id page) {
+  SEL state = NSSelectorFromString(@"arcmodBrowserState");
+  return ([page respondsToSelector:state] ? ((id (*)(id, SEL))objc_msgSend)(page, state) : nil) ?: @{};
+}
+
 static NSDictionary *answer(NSDictionary *request) {
   NSString *action = request[@"do"];
   if ([action isEqual:@"windows"]) {
@@ -358,6 +419,9 @@ static NSDictionary *answer(NSDictionary *request) {
       if (window.visible && [window.title isEqual:request[@"window"]] && (pressButton(window, request[@"title"], 0) || clickButton(window.contentView, request[@"title"]))) return @{@"pressed": @YES};
     return @{@"pressed": @NO};
   }
+  if ([action isEqual:@"misplace"]) return giveToWrongBrowser([request[@"pages"] integerValue], [request[@"to"] isEqual:@"other profile"]);
+  if ([action isEqual:@"copyDuringChange"]) return copyDuringChange(request[@"address"]);
+  if ([action isEqual:@"browserState"]) return @{@"page": browserState(pageWithAddress(request[@"address"])), @"copy": browserState(copies.lastObject)};
   if ([action isEqual:@"focus"]) focusBrowserWindow();
   if ([action isEqual:@"dismiss"]) dismissDialogs();
   return @{};
