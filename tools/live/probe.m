@@ -526,6 +526,12 @@ static NSDictionary *answer(NSDictionary *request) {
     for (NSWindow *window in NSApp.windows) if (window.visible && window.attachedSheet) addTexts(window.attachedSheet.contentView, texts);
     return @{@"texts": texts};
   }
+  if ([action isEqual:@"minimize"]) {
+    for (NSWindow *window in NSApp.windows) if (window.visible && [NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) {
+      [window miniaturize:nil];
+      return @{@"number": @(window.windowNumber)};
+    }
+  }
   if ([action isEqual:@"dismiss"]) dismissDialogs();
   return @{};
 }

@@ -132,6 +132,23 @@ that fails without it.
   right one: it needs an engine release, and a check that "last hour" and "all time" both work. (2) A "Clear Safari's
   logins" button in Settings → ArcMod, which needs no engine change but which people have to know about.
 
+- **Arc's bug reports and performance traces could leave the Mac**, because three of the company's services weren't on
+  the blocked list. They are now; `notes/local-mode.md` says what Arc uses each for. Unit tests cover the list and the
+  refusal. No live check: Arc only sends either when someone uses its bug reporter or records a trace.
+
+Two reports turned out wrong when checked against the code. Each has a live check now, not run yet, that would show it:
+
+- **"Copy URL as Quote copies an arc.net link": it doesn't.** The command writes `"quote"`, an empty line and the page's
+  own address with a text fragment to the clipboard first (0x1003e1a70, 0x1003e1c78). Then it asks Arc's server for a
+  short link (0x1003e1cec), and only an answer would replace the clipboard (0x1003e230c). That server is blocked, so the
+  error path (0x1003e24c4) leaves it alone. The arc.net address at 0x1003e2554 is only the preview picture in the command
+  bar's tooltip. With nothing selected the command does nothing. Check: "Copy URL as Quote copies the selected text and
+  the page's own address" (`Edit > Copy`).
+- **"Clicking the Dock icon does nothing when the only window is minimized": AppKit brings it back.** Arc's handler
+  always returns YES (0x1002300ec), and then `-[NSApplication _handleAEReopen:]` restores a minimized window if no other
+  window is open. That fails only when some other ordinary window is visible. Check: "clicking the Dock icon brings back a
+  minimized window" (`Arc without an account`).
+
 ## Agent sessions
 
 `--agent <slug>` creates separate app/data/preferences ownership and routes

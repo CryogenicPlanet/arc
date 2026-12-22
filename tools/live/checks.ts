@@ -1398,6 +1398,28 @@ const copying: Group = { name: "Edit > Copy", run: async (site, report) => {
     return await copyFrom("Arc.BrowserWindow", "page", "browser words");
   }), async () => {});
   await start();
+  // Arc puts the quote and the page's address on the clipboard, then asks its server for a short arc.net link to replace
+  // them with. That server is blocked, so they have to stay.
+  await steadily(report, await watch("Copy URL as Quote copies the selected text and the page's own address", async () => {
+    const page = await openTab(`${site.url}/next`);
+    await page.evaluate("(()=>{const text=document.createElement('p');text.textContent='quoted words';document.body.append(text);getSelection().selectAllChildren(text);return String(getSelection())})()");
+    page.close();
+    await probe({ do: "focus", window: "Arc.BrowserWindow", type: "page" });
+    const items = ((await probe({ do: "menuBar" }))?.items ?? []) as readonly MenuItem[];
+    const item = items.find((candidate) => candidate.path.endsWith("Copy URL as Quote"));
+    if (item === undefined) return "the item isn't in the menu";
+    await probe({ do: "clipboard" });
+    const pressed = (await probe({ do: "press", item: item.path }))?.pressed;
+    if (pressed !== true && pressed !== 1) return "it's greyed out";
+    const text = async (): Promise<string | undefined> => { const copied = (await probe({ do: "clipboard" }))?.text; return typeof copied === "string" && copied !== "" ? copied : undefined; };
+    const copied = await waitFor(text, 5);
+    if (copied === undefined) return "it copied nothing";
+    if (!copied.startsWith(`"quoted words"\n\n${page.target.url}`)) return `it copied ${JSON.stringify(copied.slice(0, 120))}`;
+    // Reading empties the clipboard, so anything there now is a link that replaced the text.
+    const replaced = await waitFor(text, 4);
+    return replaced === undefined ? undefined : `it then replaced that with ${JSON.stringify(replaced.slice(0, 120))}`;
+  }), async () => {});
+  await start();
   await steadily(report, await watch("Edit > Copy in Developer Tools in its own window", async () => {
     const background = await worker();
     const id = String(await background.evaluate("chrome.runtime.id"));
@@ -1451,6 +1473,17 @@ const withoutAccount: Group = { name: "Arc without an account", run: async (site
     await Bun.sleep(1500);
     const after = await count();
     return after === before ? undefined : `${before} windows became ${after}`;
+  }));
+  report(await watch("clicking the Dock icon brings back a minimized window", async () => {
+    const minimized = (await probe({ do: "minimize" }))?.number;
+    if (await waitFor(async () => await browserWindows() === 0 ? true : undefined, 5) === undefined) return "the check can't minimize the window";
+    await Bun.sleep(1000);
+    await tell("reopen");
+    if (await waitFor(async () => await browserWindows() > 0 ? true : undefined, 8) === undefined) return "it stayed in the Dock, and no other window opened";
+    await Bun.sleep(1500);
+    const after = (await windows()).filter((window) => window.class === "Arc.BrowserWindow");
+    if (!after.some((window) => window.number === minimized)) return "another window opened, and the minimized one stayed in the Dock";
+    return after.length === 1 ? undefined : `it came back with ${after.length - 1} more`;
   }));
   // Right-clicking the Dock icon: Arc builds that menu itself, with its own names for the two commands.
   const windowsBecome = async (count: number): Promise<boolean> => await waitFor(async () => await browserWindows() === count ? true : undefined, 8) === true;
