@@ -86,7 +86,7 @@ test("the hash covers all the code that makes the app", () => {
   ]);
   const covered = new Set(appFiles(root));
   const imports = (file: string): readonly string[] => file.endsWith(".ts")
-    ? new Bun.Transpiler({ loader: "ts" }).scanImports(readFileSync(join(root, file))).filter((found) => found.path.startsWith("."))
+    ? new Bun.Transpiler({ loader: "ts" }).scanImports(readFileSync(join(root, file), "utf8").replace(/^#!.*/, "")).filter((found) => found.path.startsWith("."))
       .map((found) => normalize(join(dirname(file), found.path))).map((path) => /\.(ts|json)$/.test(path) ? path : `${path}.ts`)
     : [];
   const reach = (files: readonly string[], seen: ReadonlySet<string>): ReadonlySet<string> => {
