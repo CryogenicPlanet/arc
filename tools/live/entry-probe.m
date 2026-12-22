@@ -39,6 +39,13 @@ static BOOL listMenu(NSMenu *menu, NSString *prefix, NSString *wanted, NSMutable
   return NO;
 }
 
+// The menu as a person sees it before opening a submenu, with "-" for each line between groups.
+static NSArray *titlesOf(NSMenu *menu) {
+  NSMutableArray *titles = [NSMutableArray new];
+  for (NSMenuItem *item in menu.itemArray) if (!item.hidden) [titles addObject:item.separatorItem ? @"-" : item.title.length ? item.title : item.attributedTitle.string ?: @""];
+  return titles;
+}
+
 void noteMenu(NSMenu *menu) {
   shownMenu = menu;
   NSString *wanted = wantedItem;
@@ -76,10 +83,10 @@ static NSString *chainOf(NSView *view) {
   return [names componentsJoinedByString:@" < "];
 }
 
-static BOOL click(NSWindow *window, NSPoint place, BOOL right) {
+static BOOL click(NSWindow *window, NSPoint place, BOOL right, NSEventModifierFlags held) {
   NSEventType down = right ? NSEventTypeRightMouseDown : NSEventTypeLeftMouseDown, up = right ? NSEventTypeRightMouseUp : NSEventTypeLeftMouseUp;
   NSEvent *(^event)(NSEventType) = ^(NSEventType type) {
-    return [NSEvent mouseEventWithType:type location:place modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+    return [NSEvent mouseEventWithType:type location:place modifierFlags:held timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
   };
   // A view that waits for the button to come up takes this one from the app's own queue.
   if (!right) [NSApp postEvent:event(up) atStart:NO];
@@ -99,11 +106,11 @@ static NSArray *everyMenu(NSWindow *window) {
     // Rows of a list are one view for this; ask again for each row.
     if (![view isKindOfClass:NSTableView.class] && ![view isKindOfClass:NSCollectionView.class] && ![view isKindOfClass:NSClipView.class]) [seen addObject:[NSValue valueWithNonretainedObject:view]];
     shownMenu = nil;
-    click(window, NSMakePoint(x, y), YES);
+    click(window, NSMakePoint(x, y), YES, 0);
     if (!shownMenu) continue;
     NSMutableArray *items = [NSMutableArray new];
     listMenu(shownMenu, @"", nil, items);
-    NSDictionary *menu = @{@"on": nameOf(view), @"view": chainOf(view), @"x": @(x), @"y": @(y), @"items": items};
+    NSDictionary *menu = @{@"on": nameOf(view), @"view": chainOf(view), @"x": @(x), @"y": @(y), @"items": items, @"titles": titlesOf(shownMenu)};
     BOOL again = NO;
     for (NSDictionary *other in menus) if ([other[@"items"] isEqual:items] && [other[@"on"] isEqual:menu[@"on"]]) again = YES;
     if (!again) [menus addObject:menu];
@@ -174,18 +181,29 @@ NSDictionary *entryAnswer(NSDictionary *request) {
     shownMenu = nil;
     pressedItem = NO;
     wantedItem = request[@"item"];
-    if (request[@"button"]) [findControl(window, request[@"button"], 0) accessibilityPerformPress];
-    else {
+    if (request[@"button"]) {
+      id control = findControl(window, request[@"button"], 0);
+      if (!control) return @{@"error": @"no such control"};
+      [control accessibilityPerformPress];
+    } else {
       NSView *view = findText(window.contentView, request[@"text"]);
       if (!view) return @{@"error": @"nothing there has these words"};
       NSRect place = [view convertRect:view.visibleRect toView:nil];
-      click(window, NSMakePoint(NSMidX(place), NSMidY(place)), YES);
+      click(window, NSMakePoint(NSMidX(place), NSMidY(place)), YES, 0);
     }
     wantedItem = nil;
     if (!shownMenu) return @{@"error": @"no menu opened"};
     NSMutableArray *items = [NSMutableArray new];
     listMenu(shownMenu, @"", nil, items);
-    return @{@"items": items, @"pressed": @(pressedItem)};
+    return @{@"items": items, @"titles": titlesOf(shownMenu), @"pressed": @(pressedItem)};
+  }
+  // A click on something in the sidebar while Command is held, which adds it to what is selected. Command is only part
+  // of this event; no key is pressed.
+  if ([action isEqual:@"addToSelection"]) {
+    NSView *view = window ? findText(window.contentView, request[@"text"]) : nil;
+    if (!view) return @{@"error": @"nothing there has these words"};
+    NSRect place = [view convertRect:view.visibleRect toView:nil];
+    return @{@"clicked": @(click(window, NSMakePoint(NSMidX(place), NSMidY(place)), NO, NSEventModifierFlagCommand))};
   }
   if ([action isEqual:@"controls"]) {
     NSMutableArray *found = [NSMutableArray new];
@@ -199,7 +217,7 @@ NSDictionary *entryAnswer(NSDictionary *request) {
     CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
       if (![control accessibilityPerformPress] && [control isKindOfClass:NSView.class]) {
         NSRect place = [control convertRect:((NSView *)control).visibleRect toView:nil];
-        click(((NSView *)control).window, NSMakePoint(NSMidX(place), NSMidY(place)), NO);
+        click(((NSView *)control).window, NSMakePoint(NSMidX(place), NSMidY(place)), NO, 0);
       }
     });
     CFRunLoopWakeUp(CFRunLoopGetMain());

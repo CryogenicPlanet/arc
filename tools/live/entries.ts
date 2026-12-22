@@ -345,4 +345,59 @@ export const scripting: Group = { name: "AppleScript commands", run: async (site
   for (const [name, run] of checks) report(await watch(`AppleScript: ${name}`, async () => { await probe({ do: "focus" }); return await run(); }));
 } };
 
-export const entryGroups: readonly Group[] = [everyMenu, sameResult, fromOutside, settingsPanes, scripting];
+// A link to a folder, a space, several tabs or a split view is made on Arc's servers for a signed-in user, so
+// tools/patch-local-mode.ts takes those items out of every menu. Share on one tab opens the Mac's own menu and stays.
+// Each check first needs an item from the same menu, so it can't pass on a menu that never opened.
+const titlesOf = (reply: Record<string, unknown> | undefined): readonly string[] => (Array.isArray(reply?.titles) ? reply.titles : []).map(String);
+const withoutShare = (menu: readonly string[] | undefined, seen: string): string | undefined => {
+  if (menu === undefined || menu.length === 0) return `no menu with ${seen} opened`;
+  const share = menu.find((title) => title.startsWith("Share"));
+  if (share !== undefined) return `it still has ${share}`;
+  // An item that goes has to take its line with it.
+  return menu[0] === "-" || menu.at(-1) === "-" || menu.some((title, at) => title === "-" && menu[at + 1] === "-") ? `a line with nothing next to it: ${menu.join(", ")}` : undefined;
+};
+const menuWith = async (item: string): Promise<readonly string[] | undefined> => {
+  const reply = await probe({ do: "everyMenu", window: "Arc.BrowserWindow" }, 40);
+  return (Array.isArray(reply?.menus) ? reply.menus as readonly Record<string, unknown>[] : []).map(titlesOf).find((titles) => titles.includes(item));
+};
+const sidebarMenu = async (text: string): Promise<readonly string[]> => titlesOf(await probe({ do: "rightClick", window: "Arc.BrowserWindow", text }, 8));
+const sharing: Group = { name: "sharing without an account", run: async (site, report) => {
+  await withPlaces(site);
+  const names = ["share one", "share two"] as const;
+  for (const name of names) {
+    const page = await openTab(`${site.url}/next?${name.replace(" ", "-")}`);
+    await page.evaluate(`document.title=${JSON.stringify(name)}`);
+    page.close();
+  }
+  await Bun.sleep(800);
+  report(await watch("Share is still in the menu of one tab", async () => { const menu = await sidebarMenu(names[1]); return menu.includes("Share") ? undefined : `its menu is ${menu.join(", ")}`; }));
+  report(await watch("a folder's menu has no Share Folder", async () => withoutShare(await menuWith("New Nested Folder…"), "New Nested Folder…")));
+  report(await watch("a space's menu has no Share Space", async () => withoutShare(await menuWith("Rename Space…"), "Rename Space…")));
+  report(await watch("the menu of several tabs has no Share Items", async () => {
+    const alone = await sidebarMenu(names[1]);
+    await probe({ do: "addToSelection", window: "Arc.BrowserWindow", text: names[0] });
+    await Bun.sleep(500);
+    const menu = await sidebarMenu(names[0]);
+    return menu.join() === alone.join() ? "the two tabs weren't selected together" : withoutShare(menu, "both tabs");
+  }));
+  await withPlaces(site);
+  const split = await openTab(`${site.url}/menu?split`);
+  const { result } = await rightClick(split, "link", "Open Link in Split View");
+  split.close();
+  const ready = result === "pressed" && await splitIsShown() ? undefined : "no split view opened";
+  report(await watch("a split view's menu in the sidebar has no Share Split View", async () => ready ?? withoutShare(await menuWith("Separate All Tabs"), "Separate All Tabs")));
+  report(await watch("the menu of a split view's pane has no Share Split View", async () => {
+    if (ready !== undefined) return ready;
+    const reply = await probe({ do: "rightClick", window: "Arc.BrowserWindow", button: "Split View Options" }, 8);
+    return reply?.error === undefined ? withoutShare(titlesOf(reply), "the pane's commands") : String(reply.error);
+  }));
+  report(await watch("the address bar has no Share Split View button", async () => {
+    if (ready !== undefined) return ready;
+    const reply = await probe({ do: "controls", window: "Arc.BrowserWindow" });
+    const labels = (Array.isArray(reply?.controls) ? reply.controls as readonly Record<string, unknown>[] : []).map((control) => String(control.label));
+    if (!labels.some((label) => label.startsWith("Copy Current URL"))) return "the address bar's Copy Current URL button isn't there either";
+    return labels.find((label) => label.startsWith("Share"));
+  }));
+} };
+
+export const entryGroups: readonly Group[] = [everyMenu, sameResult, sharing, fromOutside, settingsPanes, scripting];

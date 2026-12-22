@@ -72,7 +72,11 @@ const rules: readonly Rule[] = [
   [/^app event: (computer|screen|screensaver)/, none("no", "the Mac sleeping, locking or its screen saver: a test can't cause them on a shared Mac")],
   [/^app event: alertShowHelp:$/, none("no", "the help button of one of Arc's questions; it opens Arc's help site")],
   // Menus of the sidebar, split views and the address bar.
-  [/^context menu: .*(createSharedArcObject|onWantsToShareSpace)$/, server("a link to a folder, space or split view is made by Arc's servers; without an account the item does nothing")],
+  [/^context menu: .*createSharedArcObject$/, covered("needs Arc's servers", "a folder's menu has no Share Folder", "ArcMod takes it out of the menu; also checked for several tabs and split views")],
+  [/^context menu: .*onWantsToShareSpace$/, covered("needs Arc's servers", "a space's menu has no Share Space", "ArcMod takes it out of the menu")],
+  [/^context menu: ContentPanelSplitViewMenuItemType\.copyLink/, covered("needs Arc's servers", "the menu of a split view's pane has no Share Split View", "ArcMod takes it out of the menu")],
+  [/^button: .*onTapShareSplitView$/, covered("needs Arc's servers", "the address bar has no Share Split View button", "ArcMod takes it out")],
+  [/^button: .*onDidClickShareFolderListCell$/, none("needs Arc's servers", "a button on a folder's row that this version of Arc has but never shows")],
   [/^context menu: .*([bB]oost|newNote|newEasel|liveCalendar|LiveCalendar|copyGithubPullRequestNumber|LiveFolder|liveFolder|joinLive)/, server("boosts, notes, easels, calendar and GitHub folders are off in ArcMod")],
   [/^context menu: Tab\.(copyIDs|debugWebContentLifecycle|tidyTabTitleFeedback)$/, none("needs Arc's servers", "only The Browser Company's staff see it")],
   [/^context menu: (ContentPanelSplitViewMenuItemType|SplitViewPaneMenuOperation|SplitView)\./, covered("no", "right-clicking everything with a split view: nothing is greyed out without a reason", enabled)],

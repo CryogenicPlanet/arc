@@ -16,14 +16,16 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
   const original = readFileSync(binary);
   const originalDigest = Bun.hash(original);
   const patched = patchLocalMode(original);
+  // Where the items that share a folder, space, several tabs or a split view are left out.
+  const sharing = [0x78fac, 0x2e9a2d8, 0x2e84674, 0x2e8474c, 0x2e9d674, 0x2ea9b9c, 0x2ea9d4c, 0x2eadf2c];
 
   test("changes only local gates, Little Arc selection and verified performance sites, keeping the source intact", () => {
     expect(patched.length).toBe(original.length);
     expect(Bun.hash(original)).toBe(originalDigest);
     const changed: number[] = [];
     original.forEach((byte, i) => { if (byte !== patched[i]) changed.push(i); });
-    expect(changed.length).toBe(416);
-    expect(changed.every((i) => i === 0x186b3ec || (i >= 0x11b52c && i < 0x11b530) || i === 0x11b564 || i === 0x1af800 || i === 0x31cb04 || (i >= 0x313cd0 && i < 0x313cd4) || (i >= shortcutBridgeOffset && i < shortcutBridgeOffset + shortcutBridge.length) || (i >= localCloseBridgeOffset && i < localCloseBridgeOffset + localCloseBridge.length) || (i >= 0x2a3ade8 && i < 0x2a3adec) || (i >= 0x2ab2f48 && i < 0x2ab2f4c) || (i >= 0x2a75744 && i < 0x2a75770) || (i >= 0x2a7cb60 && i < 0x2a7cb64) || (i >= littleArcBridgeOffset && i < littleArcBridgeOffset + littleArcBridge.length) || (i >= 0x2dd24ac && i < 0x2dd24b0) || (i >= 0x23113c && i < 0x231140) || (i >= savedIconsBridgeOffset && i < savedIconsBridgeOffset + savedIconsBridge.length) || (i >= 0xdab528 && i < 0xdab52c) || i === 0x143426c || (i >= 0x1f5f79c && i < 0x1f5f7a4) || (i >= 0x1eee7f0 && i < 0x1eee7f4) || (i >= 0x29ce544 && i < 0x29ce548) || (i >= 0x1dd7c6c && i < 0x1dd7c70) || (i >= 0x290c870 && i < 0x290c874) || (i >= 0x2a98a78 && i < 0x2a98a7c) || (i >= 0xf81a9c && i < 0xf81aa0) || (i >= 0xfcc078 && i < 0xfcc07c))).toBe(true);
+    expect(changed.length).toBe(447);
+    expect(changed.every((i) => i === 0x186b3ec || (i >= 0x11b52c && i < 0x11b530) || i === 0x11b564 || i === 0x1af800 || i === 0x31cb04 || (i >= 0x313cd0 && i < 0x313cd4) || (i >= shortcutBridgeOffset && i < shortcutBridgeOffset + shortcutBridge.length) || (i >= localCloseBridgeOffset && i < localCloseBridgeOffset + localCloseBridge.length) || (i >= 0x2a3ade8 && i < 0x2a3adec) || (i >= 0x2ab2f48 && i < 0x2ab2f4c) || (i >= 0x2a75744 && i < 0x2a75770) || (i >= 0x2a7cb60 && i < 0x2a7cb64) || (i >= littleArcBridgeOffset && i < littleArcBridgeOffset + littleArcBridge.length) || (i >= 0x2dd24ac && i < 0x2dd24b0) || (i >= 0x23113c && i < 0x231140) || (i >= savedIconsBridgeOffset && i < savedIconsBridgeOffset + savedIconsBridge.length) || (i >= 0xdab528 && i < 0xdab52c) || i === 0x143426c || (i >= 0x1f5f79c && i < 0x1f5f7a4) || (i >= 0x1eee7f0 && i < 0x1eee7f4) || (i >= 0x29ce544 && i < 0x29ce548) || (i >= 0x1dd7c6c && i < 0x1dd7c70) || (i >= 0x290c870 && i < 0x290c874) || (i >= 0x2a98a78 && i < 0x2a98a7c) || (i >= 0xf81a9c && i < 0xf81aa0) || (i >= 0xfcc078 && i < 0xfcc07c) || sharing.some((at) => i >= at && i < at + 4))).toBe(true);
     // The new call must destroy the optional session, and the branch must reach local bootstrap.
     const target = (offset: number): number => {
       const immediate = patched.readUInt32LE(offset) & 0x3ffffff;
@@ -92,6 +94,28 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
     expect(patched.subarray(0x16f1c0, 0x16f324)).toEqual(original.subarray(0x16f1c0, 0x16f324));
     expect(localCloseBridge.readUInt32LE(0)).toBe(0xb4000041);
     expect(localCloseBridgeOffset + localCloseBridge.length).toBeLessThanOrEqual(0x3138);
+  });
+
+  test("sharing that needs an account is left out of each menu on a path Arc has itself", () => {
+    const target = (image: Buffer, offset: number): number => offset + ((image.readUInt32LE(offset) << 6) >> 6) * 4;
+    const nop = 0xd503201f;
+    // The address bar: Arc's own branch for a tab outside a split view, now always taken.
+    expect(original.readUInt32LE(0x78fac)).toBe(0x360003a0); // tbz w0, #0, +0x74
+    expect(target(patched, 0x78fac)).toBe(0x78fac + 0x74);
+    // Several tabs: falls into the code that returns no item, which ends in the same return.
+    expect(patched.readUInt32LE(0x2e9a2d8)).toBe(nop);
+    expect(target(patched, 0x2e9a2e0)).toBe(0x2e8bb44);
+    // A split view in the sidebar: falls into Arc's branch over the item and its line.
+    expect(patched.readUInt32LE(0x2e9d674)).toBe(nop);
+    expect(target(patched, 0x2e9d67c)).toBe(0x2e9d934);
+    // A folder and a space: only the copies into the menu's list go (100944cc8); freeing the item stays.
+    for (const [copy, free] of [[0x2e84674, 0x2e84690], [0x2e8474c, 0x2e84764], [0x2ea9b9c, 0x2ea9bc0], [0x2ea9d4c, 0x2ea9d5c]] as const) {
+      expect(target(original, copy)).toBe(0x944cc8);
+      expect(patched.readUInt32LE(copy)).toBe(nop);
+      expect(target(patched, free)).toBe(0x733c);
+    }
+    // A split view's pane: to the end of the function, before anything was made for this item.
+    expect(target(patched, 0x2eadf2c)).toBe(0x2eae250);
   });
 
   test("app icons are available without an account; the signed-in availability rules are unchanged", () => {

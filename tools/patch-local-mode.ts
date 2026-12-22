@@ -145,7 +145,37 @@ localSearchIndexGate.set(Buffer.from("1f2003d5", "hex"), 12); // nop (was b.ne: 
 const searchIndexDelay = Buffer.from("797a42f9e80319aa20008052a736d294", "hex");
 const soonSearchIndexDelay = Buffer.from(searchIndexDelay);
 soonSearchIndexDelay.set(Buffer.from("00008052", "hex"), 8); // mov w0, #0 (was #1): seconds
+// Sharing a folder, a space, several tabs or a split view makes a link on The Browser Company's servers, for a signed-in
+// user. Without one Arc still offers it everywhere, asks to confirm, and then nothing happens. Leave the items out where
+// Arc builds each menu; Arc copies an item into its menu and then frees its own, so skipping the copy (100944cc8) is
+// balanced. Share on a single tab opens the Mac's share menu and stays.
+const nop = 0xd503201f;
+const withInstructions = (original: Buffer, ...changes: readonly (readonly [offset: number, instruction: number])[]): Buffer => {
+  const changed = Buffer.from(original);
+  changes.forEach(([offset, instruction]) => changed.writeUInt32LE(instruction, offset));
+  return changed;
+};
+const sharing: readonly Patch[] = ([
+  // The address bar's button in a split view: always take the branch for "this tab isn't in one".
+  [0x100078fa4n, "f40318aa68d7a294a0030036e0210290", [8, branch(0x100078facn, 0x100079020n)]],
+  // "Share N Items…": build no item, as Arc does for one tab.
+  [0x102e9a2d0n, "380840f91f0700f188000054e0030691", [8, nop]],
+  // "Share Folder…" and the separator below it.
+  [0x102e8466cn, "74a20791e10319aa95016b97e1bb0090", [8, nop]],
+  [0x102e84744n, "74a20791e10319aa5f016b9760021191", [8, nop]],
+  // "Share Split View…" and its separator: always take the branch Arc has for windows of a kind that has no sharing.
+  [0x102e9d66cn, "f72219917c4600f974000036f7031aaa", [8, nop]],
+  // The separator above "Share Space…", and the item. "Export … into Folder", which can follow it, joins the group above.
+  [0x102ea9b94n, "f4e32891e1031aaa4b6c6a97f30317aa", [8, nop]],
+  [0x102ea9d44n, "f4e32891e1031aaadf6b6a97e0031e91", [8, nop]],
+  // "Share Split View…" in the menu of a split view's pane: go straight to the function's end.
+  [0x102eadf24n, "1f051972400f0054e80316aaa18b78a9", [8, branch(0x102eadf2cn, 0x102eae250n)]],
+] as const).map(([address, bytes, change]) => {
+  const original = Buffer.from(bytes, "hex");
+  return { address, original, replacement: withInstructions(original, change) };
+});
 const patches: readonly Patch[] = [
+  ...sharing,
   { address: 0x10011b520n, original: searchIndexGate, replacement: localSearchIndexGate },
   { address: 0x10011b55cn, original: searchIndexDelay, replacement: soonSearchIndexDelay },
   { address: 0x100231130n, original: quitWarning, replacement: localQuitWarning },
