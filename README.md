@@ -320,4 +320,4 @@ Coding agents working on this repo should read [AGENTS.md](AGENTS.md) first.
 
 ## License
 
-MIT, for our own work. Arc itself, and the material taken from it (`bin/`, `dump/`, `ghidra/`), belongs to The Browser Company and isn't covered. See [LICENSE](LICENSE).
+MIT, for our own work. Arc itself, and the material taken from it (`bin/`, `dump/`, `ghidra/`), belongs to The Browser Company and isn't covered. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
