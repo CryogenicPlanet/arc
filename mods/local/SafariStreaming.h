@@ -11,3 +11,8 @@ void ArcModInstallSafariStreaming(void);
 BOOL ArcModSafariStreamingAvailable(void);
 BOOL ArcModSafariStreamingOn(void);
 void ArcModSetSafariStreamingOn(BOOL on);
+
+// FairPlay in the tab itself, by the engine. The setting starts the engine with ArcFairPlay, so it counts from the next launch.
+extern NSString *const ArcModFairPlayKey;
+BOOL ArcModFairPlayAvailable(void);
+BOOL ArcModFairPlayOn(void);

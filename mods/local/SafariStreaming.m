@@ -13,6 +13,9 @@
 //
 // Other sites move there when the engine reports that their protected media didn't get its license. How failures are told
 // apart, the services below and bringing the cookies along come from Cra (MIT, see THIRD_PARTY_NOTICES.md).
+//
+// Arc Engine can also play FairPlay in the tab itself (Settings → ArcMod, off by default). Then its sites (Netflix) stay
+// in Chromium, and the WKWebView only comes if that fails.
 
 NSString *const ArcModChromiumStreamingKey = @"ArcModChromiumStreaming";
 NSString *const ArcModSafariStreamingSitesKey = @"ArcModSafariStreamingSites";
@@ -24,6 +27,8 @@ static const void *kPendingKey = &kPendingKey;
 static NSString *const kPlayedServicesKey = @"ArcModChromiumPlaysServices"; // their protected media has played in Chromium
 static const void *kIncognitoKey = &kIncognitoKey;
 static const void *kUnofferedKey = &kUnofferedKey;
+static const void *kFairPlayFailedKey = &kFairPlayFailedKey;
+NSString *const ArcModFairPlayKey = @"ArcModFairPlay";
 
 // The engine's methods, as they were before ArcMod's hooks, so ArcMod's own calls don't come back through them.
 static void (*originalSetUrl)(id, SEL, NSURL *);
@@ -161,7 +166,29 @@ static ArcModIncognitoSession *ArcModIncognitoSessionOf(id contents, id context)
 	return session;
 }
 
+// Whether the running engine plays the site's protected video in the tab. The engine has the list; older ones have none.
+static BOOL ArcModEnginePlays(NSURL *url) {
+	Class engine = NSClassFromString(@"ArcWebContents");
+	SEL plays = NSSelectorFromString(@"arcmodPlaysFairPlay:");
+	return [engine respondsToSelector:plays] && ((BOOL (*)(id, SEL, NSURL *))objc_msgSend)(engine, plays, url);
+}
+
+BOOL ArcModFairPlayAvailable(void) {
+	return ArcModSafariStreamingAvailable() && [NSClassFromString(@"ArcWebContents") respondsToSelector:NSSelectorFromString(@"arcmodPlaysFairPlay:")];
+}
+
+BOOL ArcModFairPlayOn(void) {
+	return [NSUserDefaults.standardUserDefaults boolForKey:ArcModFairPlayKey];
+}
+
+// Whether FairPlay failed on this site in this tab: the whole site, so help.netflix.com counts too.
+static BOOL ArcModFairPlayFailed(id contents, NSURL *url) {
+	NSString *site = objc_getAssociatedObject(contents, kFairPlayFailedKey);
+	return site && ArcModHostIs(url.host, @[site]);
+}
+
 static BOOL ArcModPlaysInSafari(id contents, NSURL *url) {
+	if (ArcModEnginePlays(url) && !ArcModFairPlayFailed(contents, url)) return NO;
 	if (ArcModIsStreamingURL(url)) return YES;
 	id context = ArcModContextOf(contents);
 	return ArcModIsIncognito(context) && ([url.scheme isEqualToString:@"https"] || ArcModIsTestBuild()) &&
@@ -579,6 +606,12 @@ static void ArcModProtectedMediaReported(id contents, BOOL played, NSDictionary 
 	NSURL *url = ArcModSend(contents, @"url");
 	NSString *keySystem = details[@"keySystem"];
 	if (!ArcModSafariStreamingOn() || ArcModOverlay(contents) || ![url isKindOfClass:NSURL.class] || ArcModPlaysInSafari(contents, url)) return;
+	if ([keySystem hasPrefix:@"com.apple.fps"]) {
+		if (played || [details[@"gaveUp"] boolValue] || !ArcModEnginePlays(url)) return;
+		objc_setAssociatedObject(contents, kFairPlayFailedKey, ArcModServiceOf(url) ?: url.host, OBJC_ASSOCIATION_COPY_NONATOMIC);
+		if (ArcModPlaysInSafari(contents, url)) ArcModShowStreaming(contents, url);
+		return;
+	}
 	// Live tests use Clear Key, which needs no license server.
 	if (![keySystem hasPrefix:@"com.widevine"] && !(ArcModIsTestBuild() && [keySystem isEqualToString:@"org.w3.clearkey"])) return;
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
@@ -627,6 +660,7 @@ static void ArcModKeepTending(void) {
 
 static void ArcModUpdateStreaming(id contents, NSURL *url) {
 	if (!url || [url.absoluteString isEqualToString:@"about:blank"]) return;
+	if (!ArcModFairPlayFailed(contents, url)) objc_setAssociatedObject(contents, kFairPlayFailedKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
 	if (ArcModSafariStreamingOn() && ArcModPlaysInSafari(contents, url)) ArcModShowStreaming(contents, url);
 	else ArcModHideStreaming(contents);
 }

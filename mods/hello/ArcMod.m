@@ -1230,6 +1230,10 @@ static NSView *ArcModBuildSettingsPane(void) {
 				? @"Only for Arc Engine. Arc's own engine plays them itself."
 				: @"They only play protected video and music in browsers Google has signed. In Safari's engine, Apple's protection plays them. Other video and music services move there if they fail to play. Your extensions don't run on these sites.",
 				ArcModSettingsSwitch(ArcModSafariStreamingOn(), @selector(setSafariStreaming:), ArcModSafariStreamingAvailable())),
+			ArcModSettingsRow(@"Play Netflix in the tab itself (beta)", !ArcModFairPlayAvailable()
+				? @"Needs a newer Arc Engine."
+				: @"Apple's protection plays inside the normal tab, with your extensions. Netflix sees Safari there, so it may ask you to sign in again. Takes effect when you reopen ArcMod.",
+				ArcModSettingsSwitch(ArcModFairPlayOn(), @selector(setFairPlay:), ArcModFairPlayAvailable())),
 			ArcModSettingsRow(@"Sites", [ArcModSafariStreamingSites() componentsJoinedByString:@", "],
 				ArcModSettingsButton(@"Edit…", @selector(editStreamingSites:), ArcModSafariStreamingAvailable())),
 		]),
@@ -1340,6 +1344,7 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 - (void)setIconBadge:(NSSwitch *)sender { ArcModSetIconBadgeShown(sender.state == NSControlStateValueOn); }
 - (void)setOneLittleArc:(NSSwitch *)sender { ArcModSetOneLittleArc(sender.state == NSControlStateValueOn); }
 - (void)setTidyTabs:(NSSwitch *)sender { ArcModSetTidyTabsOn(sender.state == NSControlStateValueOn); }
+- (void)setFairPlay:(NSSwitch *)sender { [NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:ArcModFairPlayKey]; }
 - (void)setSafariStreaming:(NSSwitch *)sender { ArcModSetSafariStreamingOn(sender.state == NSControlStateValueOn); }
 - (void)editStreamingSites:(id)sender {
 	(void)sender;
@@ -1523,6 +1528,10 @@ static NSArray<NSString *> *ArcModWithLaunchSwitches(NSArray<NSString *> *argv) 
 				[result addObject:[NSString stringWithFormat:@"--host-resolver-rules=%@, %@", rules, value]];
 				continue;
 			}
+			if ([name isEqualToString:@"enable-features"] && ArcModFairPlayOn() && ![value containsString:@"ArcFairPlay"]) {
+				[result addObject:[NSString stringWithFormat:@"--enable-features=%@%@ArcFairPlay", value, value.length ? @"," : @""]];
+				continue;
+			}
 		}
 		[result addObject:argument];
 	}
@@ -1531,6 +1540,7 @@ static NSArray<NSString *> *ArcModWithLaunchSwitches(NSArray<NSString *> *argv) 
 	// Only for agents' quiet test runs: it also stops extension updates and Safe Browsing's lists.
 	if (ArcModAgentSession().length) [wanted addObject:@"--disable-background-networking"];
 	if (!everyday) [wanted insertObject:@"--use-mock-keychain" atIndex:0];
+	if (ArcModFairPlayOn()) [wanted addObject:@"--enable-features=ArcFairPlay"];
 	if (rules.length) [wanted addObject:[@"--host-resolver-rules=" stringByAppendingString:rules]];
 	NSUInteger insertAt = 1;
 	for (NSString *argument in wanted)
