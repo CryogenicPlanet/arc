@@ -58,6 +58,18 @@ that fails without it.
   "opening a link starts the app with one window" (`restarts`). A fresh start of the test app first removes the windows
   macOS saved for it (`tools/live/saved-state.ts`), or the launch isn't a plain one. On macOS 26 they're in a folder with
   a random name, found in macOS's own list by the exact bundle ID. If macOS refuses, the run says so.
+- **An update could hang for good.** curl had no limits, and a killed installer left a lock that blocked every later
+  update. The installer (`site/install.sh`) now gives up when it can't connect in 20 s or gets under 1 KB/s for 30 s,
+  its lock names its owner, and the "Downloading…" window has Cancel, which ends the installer and waits until it's
+  gone. The installed app isn't touched before ArcMod has quit, and from then on signals are ignored, so it's never left
+  halfway. Only a power cut or `kill -9` between the two renames could do that: the old app is then next to where it
+  was, as `.ArcMod-old.<number>.app`. If the old app can't be moved back after a failed swap, the alert says where it is and
+  how to get it back. An ArcMod that was closed and opened again during the download, or opened during an install from
+  Terminal, isn't replaced under its user: the update stops and says so. `tools/install.test.ts` runs the real script with stand-ins for curl, hdiutil and
+  the rest. An update uses the installer inside the *old* app, so this helps from the release after the one it ships in.
+  No live check covers the window: with a `--dist` build whose `ArcModVersion` is older than the newest release, choose
+  ArcMod → Update to vX, press Update, then Cancel while it downloads. The window has to close within a few seconds, no
+  `arcmod-install.sh` or `curl` may still run, nothing named `.ArcMod-*` may be left, and Update has to work again.
 
 ## Agent sessions
 

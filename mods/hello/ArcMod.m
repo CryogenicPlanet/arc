@@ -930,46 +930,78 @@ static void ArcModRunInTerminal(NSString *repository, NSString *command, NSStrin
 }
 
 // The update runs from the source checkout when present; DMG installs open the download page instead.
-// While the installer downloads and checks the update, a small window says so. ArcMod quits once the installer is ready;
-// if it fails, the installer explains in its own alert.
-static BOOL gUpdating;
+// While the installer downloads and checks the update, a small window says so and can cancel it. ArcMod quits once the
+// installer is ready; if it fails, the installer explains in its own alert.
+@interface ArcModUpdate : NSObject
+@property (nonatomic, strong) NSPanel *panel;
+@property (nonatomic, strong) NSTextField *label;
+@property (nonatomic, strong) NSProgressIndicator *bar;
+@property (nonatomic, strong) NSButton *cancelButton;
+@property (nonatomic, copy) NSString *log;
+@property (nonatomic) pid_t installer;
+@property (nonatomic) BOOL askedToQuit;
+@property (nonatomic) BOOL cancelled;
+@end
 
-static void ArcModWaitForUpdateDownload(NSString *log) {
-	NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 320, 84) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
-	panel.title = @"Updating ArcMod";
-	panel.releasedWhenClosed = NO;
-	NSTextField *label = [NSTextField labelWithString:@"Downloading the update…"];
-	NSProgressIndicator *bar = [NSProgressIndicator new];
-	bar.indeterminate = YES;
-	bar.style = NSProgressIndicatorStyleBar;
-	[bar startAnimation:nil];
-	NSStackView *stack = [NSStackView stackViewWithViews:@[label, bar]];
+static ArcModUpdate *gUpdate; // the update that's running, if any
+
+@implementation ArcModUpdate
+- (void)show {
+	self.panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 320, 120) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+	self.panel.title = @"Updating ArcMod";
+	self.panel.releasedWhenClosed = NO;
+	self.label = [NSTextField labelWithString:@"Downloading the update…"];
+	self.bar = [NSProgressIndicator new];
+	self.bar.indeterminate = YES;
+	self.bar.style = NSProgressIndicatorStyleBar;
+	[self.bar startAnimation:nil];
+	self.cancelButton = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(cancel:)];
+	self.cancelButton.keyEquivalent = @"\e";
+	NSStackView *stack = [NSStackView stackViewWithViews:@[self.label, self.bar, self.cancelButton]];
 	stack.orientation = NSUserInterfaceLayoutOrientationVertical;
 	stack.alignment = NSLayoutAttributeLeading;
 	stack.edgeInsets = NSEdgeInsetsMake(16, 20, 16, 20);
-	[bar.widthAnchor constraintEqualToConstant:280].active = YES;
-	panel.contentView = stack;
-	[panel center];
-	[panel makeKeyAndOrderFront:nil];
-	// The installer reports failures itself (an alert), and gives up if ArcMod stays open for 10 minutes. If quitting
-	// is cancelled (Arc asks about downloads in progress), the panel says what's left, and the installer still waits.
-	__block BOOL asked = NO;
-	[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
-		NSString *text = [NSString stringWithContentsOfFile:log encoding:NSUTF8StringEncoding error:nil] ?: @"";
-		if ([text containsString:@"ARCMOD-UPDATE-FAILED"]) {
-			[timer invalidate];
-			[panel close];
-			gUpdating = NO;
-			return;
-		}
-		if (![text containsString:@"ARCMOD-UPDATE-READY"] || asked) return;
-		asked = YES;
-		label.stringValue = @"Quit ArcMod to finish the update.";
-		[bar stopAnimation:nil];
-		bar.hidden = YES;
-		[NSApp terminate:nil];
-	}];
+	self.panel.contentView = stack;
+	[NSLayoutConstraint activateConstraints:@[
+		[self.bar.widthAnchor constraintEqualToConstant:280],
+		[self.cancelButton.trailingAnchor constraintEqualToAnchor:self.bar.trailingAnchor],
+	]];
+	[self.panel center];
+	[self.panel makeKeyAndOrderFront:nil];
+	[NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(check:) userInfo:nil repeats:YES];
 }
+
+// The installer stops what it's doing, removes what it downloaded and ends. The installed ArcMod isn't touched before
+// ArcMod has quit. The panel stays until the installer is gone, so a cancelled update can't still be running.
+- (void)cancel:(__unused id)sender {
+	self.cancelled = YES;
+	self.cancelButton.enabled = NO;
+	self.label.stringValue = @"Cancelling…";
+	kill(self.installer, SIGTERM);
+}
+
+// The installer reports failures itself (an alert), and gives up if ArcMod stays open for 10 minutes. If quitting is
+// cancelled (Arc asks about downloads in progress), the panel says what's left, and the installer still waits.
+- (void)check:(NSTimer *)timer {
+	NSString *text = [NSString stringWithContentsOfFile:self.log encoding:NSUTF8StringEncoding error:nil] ?: @"";
+	BOOL ended = kill(self.installer, 0) != 0 && errno == ESRCH;
+	// Its alert keeps a failed installer running until it's closed, so don't wait for that.
+	if (ended || [text containsString:@"ARCMOD-UPDATE-FAILED"]) {
+		ArcModLog(@"update: the installer %@%@", ended ? @"ended" : @"failed", self.cancelled ? @" after Cancel" : @"");
+		[timer invalidate];
+		[self.panel close];
+		gUpdate = nil;
+		return;
+	}
+	if (self.cancelled || self.askedToQuit) return;
+	if (![text containsString:@"ARCMOD-UPDATE-READY"]) return;
+	self.askedToQuit = YES;
+	self.label.stringValue = @"Quit ArcMod to finish the update.";
+	[self.bar stopAnimation:nil];
+	self.bar.hidden = YES;
+	[NSApp terminate:nil];
+}
+@end
 
 static void ArcModInstallUpdate(void) {
 	NSString *version = gAvailableUpdate;
@@ -979,7 +1011,7 @@ static void ArcModInstallUpdate(void) {
 	if (!repository) {
 		// The installer in the app downloads the release and checks its SHA-256 while ArcMod stays open, then waits for
 		// ArcMod to quit, swaps the app (the old one goes to the Trash) and opens the new one. Windows and tabs come back.
-		if (gUpdating) return;
+		if (gUpdate) return;
 		NSString *installer = [NSBundle.mainBundle pathForResource:@"arcmod-install" ofType:@"sh"];
 		NSAlert *alert = [NSAlert new];
 		alert.messageText = [NSString stringWithFormat:@"Update ArcMod to %@?", version];
@@ -997,8 +1029,10 @@ static void ArcModInstallUpdate(void) {
 		NSString *log = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"arcmod-update-%@.log", NSUUID.UUID.UUIDString]];
 		NSTask *task = [NSTask new];
 		task.executableURL = [NSURL fileURLWithPath:@"/bin/bash"];
-		// Detached, so it outlives ArcMod.
-		task.arguments = @[@"-c", @"nohup /bin/bash \"$0\" > \"$1\" 2>&1 &", installer, log];
+		// Detached, so it outlives ArcMod. The shell answers with the installer's process ID, which Cancel needs.
+		task.arguments = @[@"-c", @"nohup /bin/bash \"$0\" > \"$1\" 2>&1 & echo $!", installer, log];
+		NSPipe *started = [NSPipe pipe];
+		task.standardOutput = started;
 		NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
 		environment[@"ARCMOD_UPDATE_PID"] = [NSString stringWithFormat:@"%d", getpid()];
 		environment[@"ARCMOD_TAG"] = version;
@@ -1010,9 +1044,17 @@ static void ArcModInstallUpdate(void) {
 			ArcModAlert(@"Couldn't start the update", error.localizedDescription);
 			return;
 		}
-		gUpdating = YES;
+		NSData *answer = [started.fileHandleForReading readDataToEndOfFile];
+		pid_t installerID = [[NSString alloc] initWithData:answer encoding:NSUTF8StringEncoding].intValue;
+		if (installerID <= 1) { // kill() takes 0 and negative numbers for whole groups of processes
+			ArcModAlert(@"Couldn't start the update", @"The installer didn't start.");
+			return;
+		}
 		// Quits once the download is checked: the installer waits for this process to end.
-		ArcModWaitForUpdateDownload(log);
+		gUpdate = [ArcModUpdate new];
+		gUpdate.installer = installerID;
+		gUpdate.log = log;
+		[gUpdate show];
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
