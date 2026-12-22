@@ -54,6 +54,8 @@ export type Page = {
   readonly id: string;
   readonly send: (method: string, params?: { readonly [key: string]: Json }) => Promise<Record<string, unknown>>;
   readonly evaluate: (expression: string) => Promise<unknown>;
+  // What Chromium wrote to the page's console, once the check has sent Log.enable.
+  readonly logged: () => readonly string[];
   readonly close: () => void;
 };
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -65,8 +67,10 @@ export const attach = async (url: string): Promise<Page> => {
     socket.onerror = () => reject(new Error(`can't attach to ${url}`));
   });
   const waiting = new Map<number, (reply: Record<string, unknown>) => void>();
+  const entries: string[] = [];
   socket.onmessage = (event) => {
     const message: unknown = JSON.parse(String(event.data));
+    if (isRecord(message) && message.method === "Log.entryAdded" && isRecord(message.params) && isRecord(message.params.entry)) entries.push(String(message.params.entry.text));
     if (!isRecord(message) || typeof message.id !== "number") return;
     waiting.get(message.id)?.(isRecord(message.result) ? message.result : isRecord(message.error) ? { error: message.error } : {});
     waiting.delete(message.id);
@@ -83,7 +87,7 @@ export const attach = async (url: string): Promise<Page> => {
     const reply = await send("Runtime.evaluate", { expression, userGesture: true, awaitPromise: true, returnByValue: true });
     return isRecord(reply.result) ? reply.result.value : undefined;
   };
-  return { id: url, send, evaluate, close: () => socket.close() };
+  return { id: url, send, evaluate, logged: () => [...entries], close: () => socket.close() };
 };
 
 export const targets = async (): Promise<readonly Target[]> => {

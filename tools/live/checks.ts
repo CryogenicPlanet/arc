@@ -74,6 +74,7 @@ export const serve = () => Bun.serve({
     if (path === "/webgl") return html("webgl", `<style>html{background:#123}body{margin:0}canvas{width:100vw;height:100vh;display:block}</style><canvas id=c width=1600 height=1000></canvas><script>window.lost=0;window.hidden=0;c.addEventListener('webglcontextlost',()=>lost++);document.addEventListener('visibilitychange',()=>{if(document.hidden)window.hidden++});const g=c.getContext('webgl2');g.clearColor(0x70/255,0xc0/255,0x20/255,1);g.clear(g.COLOR_BUFFER_BIT)</script>`);
     if (path === "/film") return html("film", `<style>html{background:#123}</style><canvas id=c width=320 height=180></canvas><video id=v width=320 muted autoplay></video><script>const x=c.getContext('2d');setInterval(()=>{x.fillStyle='#e02080';x.fillRect(0,0,320,180)},50);v.srcObject=c.captureStream()</script>`);
     if (path === "/menu") return html("menus", menuPage);
+    if (path === "/go") return new Response(null, { status: 302, headers: { location: new URL(request.url).searchParams.get("to") ?? "/" } });
     if (path === "/with-icon") return html("icon", `<link rel=icon href="${new URL(request.url).searchParams.get("at") ?? ""}">`);
     if (path === "/pinned") return html("pinned", "<link rel=icon href=/red.png>");
     if (path === "/red.png") return new Response(redIcon, { headers: { "content-type": "image/png" } });
@@ -357,6 +358,181 @@ const builtIn: Group = { name: "built-in pages", run: async (_site, report) => {
     report(result);
     if (result.outcome !== "pass") await start();
   }
+} };
+
+// Arc shows Chrome's built-in pages as arc://, and its own buttons open them that way. Chromium only knows chrome://, so
+// the engine has to turn one into the other. Page addresses from the page protocol stay chrome://; the one Arc gets is
+// what AppleScript gives.
+const shownAddress = async (wanted: (address: string) => boolean): Promise<string> => {
+  const last = { address: "" };
+  await waitFor(async () => {
+    last.address = await tell("get URL of active tab of front window");
+    return wanted(last.address) ? true : undefined;
+  }, 4);
+  return last.address;
+};
+const closeBuiltIn = async (): Promise<void> => {
+  for (const open of (await targets()).filter((candidate) => /^(chrome|arc|devtools|about|view-source):/.test(candidate.url))) await closeTab(open);
+};
+type Opened = { readonly page: string; readonly title: string; readonly address: string };
+const openBuiltIn = async (address: string): Promise<Opened> => {
+  const before = new Set((await targets()).map((target) => target.id));
+  await tell(`tell front window to make new tab with properties {URL:"${address}"}`);
+  // The page that loaded, whatever it is called; Chromium's error pages are chrome-error://.
+  const read = async (): Promise<Omit<Opened, "address"> | undefined> => {
+    const target = (await targets()).findLast((candidate) => candidate.type === "page" && !before.has(candidate.id));
+    if (target === undefined) return undefined;
+    const page = await attach(target.webSocketDebuggerUrl);
+    const found = await page.evaluate("document.readyState==='complete'&&document.body?.childElementCount?[location.href,document.title]:null");
+    page.close();
+    return Array.isArray(found) ? { page: String(found[0]), title: String(found[1]) } : undefined;
+  };
+  const loaded = await waitFor(read, 6);
+  // Some pages move on to another address once their script runs.
+  await Bun.sleep(700);
+  const settled = await read() ?? loaded ?? { page: "nothing", title: "" };
+  const shown = await shownAddress((url) => url.startsWith("arc://"));
+  await probe({ do: "dismiss" });
+  await closeBuiltIn();
+  return { ...settled, address: shown };
+};
+// These must have content, so the comparison below can't pass because both addresses fail.
+const mainPages = ["settings", "settings/searchEngines", "settings/help", "extensions", "password-manager/passwords", "history", "downloads", "bookmarks", "flags", "version"];
+// Ways a web page can try to open TO. SITE/go sends the browser on to another address.
+const waysIn: readonly (readonly [string, string])[] = [
+  ["a link", "link(TO).click()"], ["a link to a new tab", "{const a=link(TO);a.target='_blank';a.click()}"], ["a link opened in the background", "link(TO).dispatchEvent(new MouseEvent('click',{metaKey:true,bubbles:true,cancelable:true}))"],
+  ["location", "location=TO"], ["window.open", "String(open(TO))"], ["a new window it then moves", "{const w=open('about:blank');w.location=TO}"], ["a form", "{const f=add('form');f.action=TO;f.submit()}"], ["meta refresh", "{const m=add('meta');m.httpEquiv='refresh';m.content='0;url='+TO}"],
+  ["a frame", "{add('iframe').src=TO}"], ["a frame it then moves", "{const f=add('iframe');f.contentWindow.location=TO}"], ["fetch", "fetch(TO).then(()=>'read it',String)"], ["fetch without CORS", "fetch(TO,{mode:'no-cors'}).then(()=>'read it',String)"],
+  ["an image", "new Promise(r=>{const i=new Image();i.onload=()=>r('read it');i.onerror=()=>r('refused');i.src=TO})"], ["a script", "new Promise(r=>{const s=document.createElement('script');s.onload=()=>r('read it');s.onerror=()=>r('refused');s.src=TO;document.body.append(s)})"],
+  ["a redirect", "location=GO"], ["a redirect in a frame", "{add('iframe').src=GO}"], ["a redirect in a new tab", "{open(GO)}"], ["a redirect in fetch", "fetch(GO).then(()=>'read it',String)"],
+];
+const framesOf = (tree: unknown): readonly string[] => !isRecord(tree) ? [] : [
+  ...(isRecord(tree.frame) ? [String(tree.frame.url)] : []), ...(Array.isArray(tree.childFrames) ? tree.childFrames.flatMap(framesOf) : [])];
+// What happened when a web page tried to open an address: its answer, what Chromium logged, and every page and frame there is.
+const attempt = async (site: Site, code: string, address: string): Promise<{ readonly answer: string; readonly logged: readonly string[]; readonly pages: readonly string[] }> => {
+  const page = await openTab(`${site.url}/next`);
+  await page.send("Log.enable");
+  const text = code.replaceAll("TO", JSON.stringify(address)).replaceAll("GO", JSON.stringify(`${site.url}/go?to=${encodeURIComponent(address)}`));
+  const answer = await page.evaluate(`(()=>{const add=n=>document.body.appendChild(document.createElement(n));const link=u=>{const a=add('a');a.href=u;return a};return eval(${JSON.stringify(text)})})()`);
+  await Bun.sleep(1500);
+  await probe({ do: "dismiss" });
+  const logged = page.logged().filter((line) => !line.includes("favicon"));
+  page.close();
+  const open = (await targets()).filter((target) => target.type === "page" || target.type === "other" || target.type === "iframe");
+  const pages: string[] = [];
+  for (const target of open) {
+    const seen = await attach(target.webSocketDebuggerUrl).catch(() => undefined);
+    if (seen === undefined) continue;
+    pages.push(...framesOf((await seen.send("Page.getFrameTree")).frameTree));
+    seen.close();
+  }
+  for (const target of open) if (target.id === page.target.id || target.url.includes("/go?") || /^(chrome|arc|chrome-error|about):/.test(target.url)) await closeTab(target);
+  // Tabs opened by a test have a number of their own.
+  return { answer: String(answer), logged: logged.toSorted(), pages: pages.map((url) => url.replace(/[?&]t\d+$/, "")).toSorted() };
+};
+const arcAddresses: Group = { name: "arc:// addresses", run: async (site, report) => {
+  await start();
+  for (const path of builtInPages) {
+    const seen = { empty: false };
+    // Undefined when both show the same page. Tried twice, because some pages change their title or address as they load.
+    const differs = async (): Promise<string | undefined> => {
+      const [typed, arc] = [await openBuiltIn(`chrome://${path}`), await openBuiltIn(`arc://${path}`)];
+      seen.empty = !typed.page.startsWith("chrome://");
+      if (arc.page !== typed.page || arc.title !== typed.title) return `arc:// shows ${arc.page} "${arc.title}" and chrome:// shows ${typed.page} "${typed.title}"`;
+      if (seen.empty) return mainPages.includes(path) ? `neither address shows the page, but ${typed.page}` : undefined;
+      // Arc may have no address for an odd page, such as an empty new tab, but it's never told chrome://.
+      const wrong = [typed, arc].find((opened) => mainPages.includes(path) ? !opened.address.startsWith("arc://") : opened.address.startsWith("chrome:"));
+      return wrong === undefined ? undefined : `Arc is told the address is ${wrong.address === "" ? "empty" : wrong.address}`;
+    };
+    const result = await watch(`arc://${path}`, async () => await differs() === undefined ? undefined : await differs());
+    report(result.outcome === "pass" && seen.empty ? { ...result, detail: "no page there with chrome:// either, so this only shows that both do the same" } : result);
+    if (result.outcome !== "pass") await start();
+  }
+  await start();
+  await steadily(report, await watch("back, forward and reload with arc:// pages", async () => {
+    const page = await openTab("arc://version");
+    const at = async (step: string, content: string, address: string): Promise<string | undefined> => {
+      const there = await waitFor(async () => String(await page.evaluate("document.readyState==='complete'&&document.body?.childElementCount?location.href:''")).startsWith(content) ? true : undefined, 8);
+      if (there === undefined) return `${step}: the page is ${String(await page.evaluate("location.href"))}, not ${content}`;
+      const shown = await shownAddress((url) => url.startsWith(address));
+      return shown.startsWith(address) ? undefined : `${step}: Arc is told the address is ${shown}, not ${address}`;
+    };
+    const go = (to: string) => async (): Promise<unknown> => await tell(`set URL of active tab of front window to "${to}"`);
+    const press = (command: string) => async (): Promise<unknown> => await tell(`tell front window to tell active tab to ${command}`);
+    const [version, web, credits] = [["chrome://version", "arc://version"], [`${site.url}/next`, `${site.url}/next`], ["chrome://credits", "arc://credits"]] as const;
+    const steps: readonly (readonly [string, () => Promise<unknown>, readonly [string, string]])[] = [
+      ["open", async () => undefined, version], ["reload", press("reload"), version], ["go to a web page", go(`${site.url}/next`), web], ["go to a chrome:// page", go("chrome://credits"), credits],
+      ["back", press("go back"), web], ["back again", press("go back"), version], ["reload after going back", press("reload"), version], ["forward", press("go forward"), web], ["forward again", press("go forward"), credits],
+    ];
+    for (const [step, act, [content, address]] of steps) {
+      // A mark on the old page shows whether a reload really happened.
+      await page.evaluate("window.old=1");
+      await act();
+      if (step.startsWith("reload") && await waitFor(async () => await page.evaluate("window.old===undefined") === true ? true : undefined, 8) === undefined) return `${step}: nothing was loaded again`;
+      const wrong = await at(step, content, address);
+      if (wrong !== undefined) return wrong;
+    }
+    page.close();
+    await closeTab(page.target);
+    return await unexpectedWindow();
+  }), start);
+  await steadily(report, await watch("an extension can open arc:// where it can open chrome://", async () => {
+    const background = await worker();
+    const create = async (address: string): Promise<string> => String(await background.evaluate(`chrome.tabs.create({url:${JSON.stringify(address)}}).then(()=>'opened',String)`));
+    const opened = await create("arc://version");
+    const there = await waitFor(async () => (await targets()).some((target) => target.url.startsWith("chrome://version")) ? true : undefined, 6);
+    // An address that quits the browser. Chrome never lets an extension open it.
+    const [chromeQuit, arcQuit] = [await create("chrome://quit"), await create("arc://quit")];
+    background.close();
+    await closeBuiltIn();
+    if (opened !== "opened" || there === undefined) return `arc://version: ${opened}, and the page ${there === undefined ? "didn't come" : "came"}`;
+    if (chromeQuit === "opened") return "chrome://quit wasn't refused, so this checked nothing";
+    return arcQuit === chromeQuit.replaceAll("chrome://", "arc://") || arcQuit === chromeQuit ? undefined : `chrome://quit: ${chromeQuit}; arc://quit: ${arcQuit}`;
+  }), start);
+  // Chrome shows an empty page for the source of an address it doesn't know. That's fine here too, but it has to survive it.
+  await steadily(report, await watch("the source of an arc:// page doesn't crash", async () => {
+    for (const address of ["view-source:arc://version", "view-source:arc://settings/help", "view-source:arc://", "view-source:view-source:arc://version"]) {
+      await tell(`tell front window to make new tab with properties {URL:"${address}"}`);
+      await Bun.sleep(1200);
+      await tell("tell front window to tell active tab to reload");
+      await Bun.sleep(700);
+      await probe({ do: "dismiss" });
+    }
+    const page = await openTab(`${site.url}/next`);
+    await page.evaluate("void(location='view-source:arc://version')");
+    await Bun.sleep(700);
+    const here = String(await page.evaluate("location.href"));
+    page.close();
+    await closeTab(page.target);
+    await closeBuiltIn();
+    return here.startsWith(site.url) ? await unexpectedWindow() : `a web page went to ${here}`;
+  }), start);
+  for (const [name, code] of waysIn) {
+    await steadily(report, await watch(`a web page can't open arc:// with ${name}`, async () => {
+      // Refused the same way, with the same message. An address Chromium doesn't know is offered to other apps instead.
+      // Opening or reading the page fails at once; a message that came late gets a second try.
+      const compare = async (again: boolean): Promise<string | undefined> => {
+        const [chrome, arc] = [await attempt(site, code, "chrome://version/"), await attempt(site, code, "arc://version/")];
+        const reached = [chrome, arc].flatMap((tried) => tried.pages).find((url) => /^(chrome|arc):\/\/version/.test(url));
+        if (reached !== undefined) return `it opened ${reached}`;
+        if ([chrome, arc].some((tried) => tried.answer === "read it")) return "it could read the page";
+        const [wanted, got] = [JSON.stringify(chrome), JSON.stringify(arc).replaceAll(/\barc\b/g, "chrome")];
+        return wanted === got ? undefined : again ? await compare(false) : `chrome:// gives ${wanted}, arc:// gives ${got}`;
+      };
+      return await compare(true);
+    }), start);
+  }
+  await start({ restore: true });
+  (await openTab("arc://version")).close();
+  const quitInTime = await quit();
+  await start({ keepData: true, restore: true });
+  report(await watch("an arc:// tab comes back after a restart", async () => {
+    if (!quitInTime) return "it didn't quit";
+    const target = await waitFor(async () => (await targets()).find((candidate) => candidate.url.startsWith("chrome://version")), 8);
+    if (target === undefined) return "the page didn't come back";
+    const shown = await shownAddress((url) => url.startsWith("arc://version"));
+    return shown.startsWith("arc://version") ? undefined : `Arc is told the address is ${shown}`;
+  }));
 } };
 
 const extensionCalls: readonly (readonly [string, string])[] = [
@@ -1453,7 +1629,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, tabState, extensions];
+export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {
