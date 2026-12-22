@@ -6,12 +6,22 @@ import { excuse } from "./known";
 // pass; crash (the browser quit); report (it kept running, but Chromium wrote a crash report); stuck (the app stopped
 // answering); wrong (the visible result isn't right); known (wrong, and listed in known.ts).
 export type Outcome = "pass" | "crash" | "report" | "stuck" | "wrong" | "known";
-export type Result = { readonly name: string; readonly outcome: Outcome; readonly detail: string };
+// `answers`: how long the test extension took beyond the waits in its own code, in ms, for each thing it was asked.
+export type Result = { readonly name: string; readonly outcome: Outcome; readonly detail: string; readonly answers?: readonly number[] };
 // `app`: ArcMod's own changes to Arc that the run was made with (ArcModAppChanges in the app).
 type Summary = { readonly complete: boolean; readonly app: string; readonly passed: number; readonly failed: readonly Result[]; readonly known: readonly Result[] };
 
 const folder = join(import.meta.dir, "../../build/live-tests");
 const fileFor = (engine: string, part = ""): string => join(folder, `${engine}${part}.json`);
+
+// An answer later than this passes, but it's counted, so an engine that makes extensions slower shows up here.
+const LATE = 6000;
+export const extensionAnswers = (results: readonly Result[]): string | undefined => {
+  const answers = results.flatMap((result) => result.answers ?? []).toSorted((a, b) => a - b);
+  if (answers.length === 0) return undefined;
+  const late = results.filter((result) => result.answers?.some((ms) => ms > LATE));
+  return `${answers.length} extension answers: median ${answers[Math.floor(answers.length / 2)] ?? 0} ms, slowest ${answers.at(-1) ?? 0} ms, ${answers.filter((ms) => ms > LATE).length} later than ${LATE / 1000} s${late.length === 0 ? "" : ` (${late.map((result) => result.name).join("; ")})`}`;
+};
 
 export const saveResults = (engine: string, app: string, part: string, results: readonly Result[]): Summary => {
   const summary: Summary = {

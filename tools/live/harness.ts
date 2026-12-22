@@ -60,7 +60,8 @@ export type Page = {
 };
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
-export const attach = async (url: string): Promise<Page> => {
+// `limit`: how long a page has to answer, in ms.
+export const attach = async (url: string, limit = 6000): Promise<Page> => {
   const socket = new WebSocket(url);
   await new Promise<void>((resolve, reject) => {
     socket.onopen = () => resolve();
@@ -79,7 +80,7 @@ export const attach = async (url: string): Promise<Page> => {
   const send: Page["send"] = (method, params = {}) => new Promise((resolve) => {
     const id = ids.next += 1;
     waiting.set(id, resolve);
-    setTimeout(() => { if (waiting.delete(id)) resolve({ error: "timeout" }); }, 6000);
+    setTimeout(() => { if (waiting.delete(id)) resolve({ error: `timeout after ${limit / 1000} s` }); }, limit);
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, method, params }));
     else resolve({ error: "closed" });
   });

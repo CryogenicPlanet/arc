@@ -7,7 +7,7 @@ import { flagValue, finalApp, runningAt } from "../build-paths";
 import { groups, withSite } from "./checks";
 import { appChanges, cleanUp, engineId, pagesWithoutWindow, waitFor } from "./harness";
 import { excuse } from "./known";
-import { saveResults, type Result } from "./results";
+import { extensionAnswers, saveResults, type Result } from "./results";
 
 const args = process.argv.slice(2);
 const only = flagValue(args, "--only");
@@ -24,7 +24,7 @@ const report = (raw: Result): void => {
   const reason = excuse(raw);
   const result: Result = reason === undefined ? raw : { ...raw, outcome: "known", detail: `${raw.detail} (${reason})` };
   results.push(result);
-  console.log(`${result.outcome === "pass" ? "  ok  " : result.outcome.toUpperCase().padEnd(6)} ${result.name}${result.detail === "" ? "" : ` — ${result.detail}`}`);
+  console.log(`${result.outcome === "pass" ? "  ok  " : result.outcome.toUpperCase().padEnd(6)} ${result.name}${result.detail === "" ? "" : ` — ${result.detail}`}${result.answers === undefined || result.answers.length === 0 ? "" : ` (the extension took ${result.answers.join(", ")} ms)`}`);
 };
 const selected = groups.filter((group) => named.length === 0 || named.includes(group.name));
 try {
@@ -42,5 +42,7 @@ try {
 }
 const part = named.length === 0 && only === undefined ? "" : `-${[...named, only ?? ""].join("-").replaceAll(/[^a-z]+/gi, "-")}`;
 const { passed, failed, known: accepted } = saveResults(engineId(), appChanges(), part, results);
+const answers = extensionAnswers(results);
+if (answers !== undefined) console.log(`\n${answers}`);
 console.log(`\n${passed} passed, ${failed.length} failed, ${accepted.length} known problems`);
 process.exit(failed.length === 0 ? 0 : 1);
