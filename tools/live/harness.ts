@@ -54,6 +54,8 @@ export type Page = {
   readonly id: string;
   readonly send: (method: string, params?: { readonly [key: string]: Json }) => Promise<Record<string, unknown>>;
   readonly evaluate: (expression: string) => Promise<unknown>;
+  // What Chromium wrote to the page's console, once the check has sent Log.enable.
+  readonly logged: () => readonly string[];
   readonly close: () => void;
 };
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -65,8 +67,10 @@ export const attach = async (url: string): Promise<Page> => {
     socket.onerror = () => reject(new Error(`can't attach to ${url}`));
   });
   const waiting = new Map<number, (reply: Record<string, unknown>) => void>();
+  const entries: string[] = [];
   socket.onmessage = (event) => {
     const message: unknown = JSON.parse(String(event.data));
+    if (isRecord(message) && message.method === "Log.entryAdded" && isRecord(message.params) && isRecord(message.params.entry)) entries.push(String(message.params.entry.text));
     if (!isRecord(message) || typeof message.id !== "number") return;
     waiting.get(message.id)?.(isRecord(message.result) ? message.result : isRecord(message.error) ? { error: message.error } : {});
     waiting.delete(message.id);
@@ -83,12 +87,26 @@ export const attach = async (url: string): Promise<Page> => {
     const reply = await send("Runtime.evaluate", { expression, userGesture: true, awaitPromise: true, returnByValue: true });
     return isRecord(reply.result) ? reply.result.value : undefined;
   };
-  return { id: url, send, evaluate, close: () => socket.close() };
+  return { id: url, send, evaluate, logged: () => [...entries], close: () => socket.close() };
 };
 
 export const targets = async (): Promise<readonly Target[]> => {
   const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(6000) }).catch(() => undefined);
   return response === undefined ? [] : await response.json() as readonly Target[];
+};
+// Whether a page is on screen. One that isn't loaded doesn't answer.
+export const isVisible = async (target: Target): Promise<boolean> => {
+  const page = await attach(target.webSocketDebuggerUrl).catch(() => undefined);
+  const state = await Promise.race([page?.evaluate("document.visibilityState"), Bun.sleep(1500)]);
+  page?.close();
+  return state === "visible";
+};
+// Chromium calls a page "page" if a browser window owns it, and "other" if none does. Such a page looks fine on screen,
+// but its links, page menu, shortcuts and full screen do nothing (SEV-2, 2026-12-22).
+export const pagesWithoutWindow = async (): Promise<readonly string[]> => {
+  const strangers = (await targets()).filter((target) => target.type === "other" && /^https?:/.test(target.url));
+  const visible = await Promise.all(strangers.map(isVisible));
+  return strangers.filter((_, index) => visible[index]).map((target) => target.url);
 };
 export const browserPage = async (): Promise<Page> => {
   const version: unknown = await (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(6000) })).json();
@@ -278,6 +296,32 @@ export const pinEverywhere = async (url: string, options: { readonly spread?: bo
   const sidebar: unknown = change(JSON.parse(readFileSync(file, "utf8")));
   writeFileSync(file, JSON.stringify(options.spread === true ? spreadTabs(sidebar) : sidebar));
   await start({ keepData: true, restore: options.restore === true });
+};
+// Gives the test profile one favorite, one pinned tab and one pinned tab in a folder with these addresses, then starts
+// again with it. Its other tabs all open `others`.
+export const placeTabs = async (places: { readonly favorite: string; readonly pinned: string; readonly folder: string; readonly others: string }): Promise<void> => {
+  await start();
+  await quit();
+  const file = join(data, "StorableSidebar.json");
+  const space = "thebrowser.company.defaultPersonalSpacePinnedContainerID";
+  const addresses: Readonly<Record<string, string>> = { arcResources: places.favorite, importLoginsAndBookmarks: places.pinned, arcMaxTutorial: places.folder };
+  const change = (value: unknown, favorites: unknown, address: string): unknown => {
+    if (Array.isArray(value)) {
+      const found = value.filter(isRecord).find((item) => "childrenIds" in item && JSON.stringify(item.data).includes('"topApps"'))?.id ?? favorites;
+      return value.map((item) => change(item, found, address));
+    }
+    if (!isRecord(value)) return value;
+    const { id, childrenIds: children } = value;
+    const own = typeof id === "string" && "data" in value ? addresses[id] ?? places.others : address;
+    const inner = Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, key === "savedURL" ? own : change(entry, favorites, own)]));
+    const parent = id === "arcResources" ? favorites : id === "importLoginsAndBookmarks" ? space : undefined;
+    const moved = parent === undefined ? inner : { ...inner, parentID: parent };
+    if (!Array.isArray(children)) return moved;
+    const stay = children.filter((child) => child !== "arcResources" && child !== "importLoginsAndBookmarks");
+    return { ...moved, childrenIds: id === favorites ? ["arcResources", ...stay] : id === space ? ["importLoginsAndBookmarks", ...stay] : stay };
+  };
+  writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")), undefined, places.others)));
+  await start({ keepData: true });
 };
 // Opens an address the way another app does, which Arc shows in a Little Arc window.
 // By path: a Mac that keeps other copies of the test build (same bundle id) may hand the link to one of those.

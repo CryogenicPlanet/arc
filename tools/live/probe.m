@@ -25,7 +25,7 @@ static NSString *folder;
 static NSString *armedItem;          // the context menu item to press next, or nil to only list them
 static NSMutableArray *menuItems;    // what the last context menu offered
 static NSString *menuResult = @"none";
-static NSWindow *focusedWindow;
+static NSWindow *focusedWindow, *mainWindow;
 
 static NSPasteboard *testPasteboard(id self, SEL command) {
   static NSPasteboard *board;
@@ -52,6 +52,11 @@ static void watchTopSites(void) {
   Method method = class_getInstanceMethod(NSClassFromString(@"ArcBrowserContextHistory"), NSSelectorFromString(@"getTopSitesFromHistory:"));
   if (method && strcmp(method_getTypeEncoding(method), "v24@0:8@?16") == 0)
     getTopSites = (void (*)(id, SEL, void (^)(NSArray *)))method_setImplementation(method, (IMP)logTopSites);
+}
+
+// The menu bar, or with menu "dock" the one macOS asks the app for when someone right-clicks its Dock icon.
+static NSMenu *askedMenu(NSDictionary *request) {
+  return [request[@"menu"] isEqual:@"dock"] ? [NSApp.delegate applicationDockMenu:NSApp] : NSApp.mainMenu;
 }
 
 static BOOL walk(NSMenu *menu, NSString *prefix, NSString *wanted, NSMutableArray *found) {
@@ -85,28 +90,51 @@ static void popUpContextMenu(NSMenu *menu, SEL command, id event, id view, id fo
 static BOOL isFocused(NSWindow *self, SEL command) { return self == focusedWindow; }
 static BOOL isActive(id self, SEL command) { return YES; }
 static NSWindow *focused(id self, SEL command) { return focusedWindow; }
+static BOOL isMain(NSWindow *self, SEL command) { return self == mainWindow; }
+static NSWindow *mainOne(id self, SEL command) { return mainWindow; }
 static void replace(Class owner, SEL selector, IMP implementation) {
   method_setImplementation(class_getInstanceMethod(owner, selector), implementation);
 }
-// The test build stays in the background, so its window is told it has focus.
-static void focusBrowserWindow(void) {
+// The first view of this kind on screen, in or under this one.
+static id shownView(NSView *view, BOOL (^wanted)(NSView *)) {
+  if (!view || view.hiddenOrHasHiddenAncestor) return nil;
+  if (wanted(view)) return view;
+  for (NSView *child in view.subviews) { id found = shownView(child, wanted); if (found) return found; }
+  return nil;
+}
+static id textField(NSWindow *window) {
+  return shownView(window.contentView, ^BOOL(NSView *view) { return ([view isKindOfClass:NSTextField.class] && ((NSTextField *)view).editable) || ([view isKindOfClass:NSTextView.class] && ((NSTextView *)view).editable); });
+}
+
+// The test build stays in the background, so its window is told it has focus. `wanted` is a window's class or title, or
+// "question" for one that asks for text over the browser window.
+static BOOL focusWindow(NSString *wanted) {
+  NSWindow *next = nil, *browser = nil;
+  for (NSWindow *window in NSApp.windows) {
+    if (!window.visible) continue;
+    NSString *name = NSStringFromClass(window.class);
+    if ([name isEqual:@"Arc.BrowserWindow"]) browser = window;
+    if ([wanted isEqual:@"question"] ? ![name isEqual:@"Arc.BrowserWindow"] && (window.sheet || window == NSApp.modalWindow || window.parentWindow) && textField(window) != nil : [name isEqual:wanted] || [window.title isEqual:wanted]) next = window;
+  }
+  if (!next && ![wanted isEqual:@"Arc.BrowserWindow"]) return NO;
   // The app observes these two, and AppKit throws when a value changes without notice.
   for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp willChangeValueForKey:key];
-  for (NSWindow *window in NSApp.windows) {
-    if (window.visible && [NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) focusedWindow = window;
-  }
+  if (next) focusedWindow = next;
+  // As in AppKit, a sheet or panel has the keyboard while the window it belongs to stays the main one.
+  mainWindow = focusedWindow.sheetParent ?: (focusedWindow.canBecomeMainWindow ? focusedWindow : browser);
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     replace(NSWindow.class, @selector(isKeyWindow), (IMP)isFocused);
-    replace(NSWindow.class, @selector(isMainWindow), (IMP)isFocused);
+    replace(NSWindow.class, @selector(isMainWindow), (IMP)isMain);
     replace(NSApplication.class, @selector(isActive), (IMP)isActive);
     replace(NSApplication.class, @selector(keyWindow), (IMP)focused);
-    replace(NSApplication.class, @selector(mainWindow), (IMP)focused);
+    replace(NSApplication.class, @selector(mainWindow), (IMP)mainOne);
   });
   for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp didChangeValueForKey:key];
   [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
   [focusedWindow becomeKeyWindow];
-  [focusedWindow becomeMainWindow];
+  [mainWindow becomeMainWindow];
+  return YES;
 }
 
 static void countViews(NSView *view, NSString *match, NSMutableArray *found) {
@@ -196,6 +224,67 @@ static BOOL pressButton(id element, NSString *title, int depth) {
   if (![element respondsToSelector:@selector(accessibilityChildren)]) return NO;
   for (id child in [element accessibilityChildren] ?: @[]) if (pressButton(child, title, depth + 1)) return YES;
   return NO;
+}
+
+// Pages the app gave its browser windows, and copies made by copyDuringChange.
+static NSHashTable *givenPages;
+static NSMutableArray *copies;
+
+static id pageWithAddress(NSString *part) {
+  for (id page in givenPages) if ([[[page valueForKey:@"url"] description] containsString:part]) return page;
+  return nil;
+}
+
+// Gives the next pages Arc hands to a browser window to the wrong one instead: one that has closed, as if it closed just
+// before, or one of another profile.
+static NSDictionary *giveToWrongBrowser(NSInteger pages, BOOL otherProfile) {
+  static void (*give)(id, SEL, id);
+  static NSMutableSet *browsers;
+  static NSInteger left;
+  static BOOL wantsOtherProfile;
+  SEL command = NSSelectorFromString(@"takeOwnershipOfWebContents:");
+  id (^wrongBrowser)(id) = ^id(id right) {
+    for (id browser in browsers) {
+      BOOL open = [[browser valueForKey:@"isInitialized"] boolValue];
+      if (wantsOtherProfile ? open && right && [browser valueForKey:@"context"] != [right valueForKey:@"context"] : !open) return browser;
+    }
+    return nil;
+  };
+  if (!give) {
+    browsers = [NSMutableSet new];
+    givenPages = [NSHashTable weakObjectsHashTable];
+    Method method = class_getInstanceMethod(NSClassFromString(@"ArcBrowser"), command);
+    give = (void (*)(id, SEL, id))method_setImplementation(method, imp_implementationWithBlock(^(id browser, id page) {
+      [browsers addObject:browser];
+      if (page) [givenPages addObject:page];
+      id other = left > 0 ? wrongBrowser(browser) : nil;
+      if (other) left--;
+      give(other ?: browser, command, page);
+    }));
+  }
+  NSInteger before = left;
+  left = pages;
+  wantsOtherProfile = otherProfile;
+  return @{@"left": @(before), @"ready": wrongBrowser(nil) ? @YES : @NO};
+}
+
+// Copies a page the way Arc does for a split view, but while the window's tabs are changing: when the next tab opens.
+static NSDictionary *copyDuringChange(NSString *address) {
+  id page = pageWithAddress(address);
+  __block id observer = [NSNotificationCenter.defaultCenter addObserverForName:@"ArcBrowserTabsChanged" object:nil queue:nil usingBlock:^(NSNotification *change) {
+    if (!observer || ![change.userInfo[@"change"] isEqual:@"inserted"]) return;
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
+    observer = nil;
+    if (!copies) copies = [NSMutableArray new];
+    id copy = ((id (*)(id, SEL))objc_msgSend)(page, NSSelectorFromString(@"clone"));
+    if (copy) [copies addObject:copy];
+  }];
+  return @{@"found": page ? @YES : @NO};
+}
+
+static NSDictionary *browserState(id page) {
+  SEL state = NSSelectorFromString(@"arcmodBrowserState");
+  return ([page respondsToSelector:state] ? ((id (*)(id, SEL))objc_msgSend)(page, state) : nil) ?: @{};
 }
 
 static NSDictionary *answer(NSDictionary *request) {
@@ -305,16 +394,31 @@ static NSDictionary *answer(NSDictionary *request) {
   if ([action isEqual:@"contextMenu"]) return @{@"result": menuResult, @"items": menuItems ?: @[]};
   if ([action isEqual:@"menuBar"]) {
     NSMutableArray *items = [NSMutableArray new];
-    walk(NSApp.mainMenu, @"", nil, items);
+    walk(askedMenu(request), @"", nil, items);
     return @{@"items": items};
+  }
+  // The names of the app delegate's own actions that its menus would show greyed out. Reading them from the class covers
+  // every menu, whoever builds it.
+  if ([action isEqual:@"refusedActions"]) {
+    NSMutableArray *refused = [NSMutableArray new];
+    unsigned count = 0;
+    Method *methods = class_copyMethodList(NSClassFromString(@"Arc.AppDelegate"), &count);
+    for (unsigned i = 0; i < count; i++) {
+      const char *types = method_getTypeEncoding(methods[i]);
+      if (!types || (strcmp(types, "v16@0:8") != 0 && strcmp(types, "v24@0:8@16") != 0)) continue;
+      NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"" action:method_getName(methods[i]) keyEquivalent:@""];
+      if (![(id<NSMenuItemValidation>)NSApp.delegate validateMenuItem:item]) [refused addObject:NSStringFromSelector(item.action)];
+    }
+    free(methods);
+    return @{@"methods": @(count), @"refused": refused};
   }
   if ([action isEqual:@"press"]) {
     // After this answer: an item that shows an alert only returns once the alert is closed.
     NSString *item = request[@"item"];
-    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ walk(NSApp.mainMenu, @"", item, nil); });
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ walk(askedMenu(request), @"", item, nil); });
     CFRunLoopWakeUp(CFRunLoopGetMain());
     NSMutableArray *offered = [NSMutableArray new];
-    walk(NSApp.mainMenu, @"", nil, offered);
+    walk(askedMenu(request), @"", nil, offered);
     return @{@"pressed": @([offered containsObject:@{@"path": item, @"enabled": @YES}])};
   }
   // AppleScript's execute javascript for the front window's active tab, built the way Cocoa builds it from a script's
@@ -358,7 +462,20 @@ static NSDictionary *answer(NSDictionary *request) {
       if (window.visible && [window.title isEqual:request[@"window"]] && (pressButton(window, request[@"title"], 0) || clickButton(window.contentView, request[@"title"]))) return @{@"pressed": @YES};
     return @{@"pressed": @NO};
   }
-  if ([action isEqual:@"focus"]) focusBrowserWindow();
+  if ([action isEqual:@"misplace"]) return giveToWrongBrowser([request[@"pages"] integerValue], [request[@"to"] isEqual:@"other profile"]);
+  if ([action isEqual:@"copyDuringChange"]) return copyDuringChange(request[@"address"]);
+  if ([action isEqual:@"browserState"]) return @{@"page": browserState(pageWithAddress(request[@"address"])), @"copy": browserState(copies.lastObject)};
+  if ([action isEqual:@"focus"]) {
+    if (!focusWindow(request[@"window"] ?: @"Arc.BrowserWindow")) return @{@"focused": @NO};
+    // With `type`, also puts the keyboard in the window's page, or in its text field with all of its text selected.
+    NSString *type = request[@"type"];
+    if (!type) return @{@"focused": @YES};
+    NSView *view = [type isEqual:@"text"] ? textField(focusedWindow) : shownView(focusedWindow.contentView, ^BOOL(NSView *page) { return [NSStringFromClass(page.class) isEqual:@"RenderWidgetHostViewCocoa"]; });
+    BOOL took = view && [focusedWindow makeFirstResponder:view];
+    if (took && [type isEqual:@"text"]) [NSApp sendAction:@selector(selectAll:) to:focusedWindow.firstResponder from:nil];
+    id answers = [NSApp targetForAction:NSSelectorFromString(@"copyAction:") to:nil from:nil];
+    return @{@"focused": @(took), @"window": NSStringFromClass(focusedWindow.class), @"keyboard": NSStringFromClass(focusedWindow.firstResponder.class) ?: @"", @"copy": answers ? NSStringFromClass([answers class]) : @"nothing"};
+  }
   if ([action isEqual:@"dismiss"]) dismissDialogs();
   return @{};
 }
