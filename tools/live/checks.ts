@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
+import { arcMenus, builtInPages, menuKinds } from "./known-menus";
 import type { Result } from "./results";
 import type { Window } from "./harness";
 
@@ -94,16 +95,15 @@ type Site = { readonly url: string };
 export type Group = { readonly name: string; readonly run: (site: Site, report: (result: Result) => void) => Promise<void> };
 
 // Starts over after a failure, so one crash doesn't hide the checks after it.
-const steadily = async (report: (result: Result) => void, result: Result, again: () => Promise<void>): Promise<void> => {
+export const steadily = async (report: (result: Result) => void, result: Result, again: () => Promise<void>): Promise<void> => {
   report(result);
   if (result.outcome === "crash" || result.outcome === "stuck") await again();
 };
-const unexpectedWindow = async (expected: (window: Window) => boolean = () => false): Promise<string | undefined> => {
+export const unexpectedWindow = async (expected: (window: Window) => boolean = () => false): Promise<string | undefined> => {
   const strangers = chromeWindows(await windows()).filter((window) => !expected(window));
   return strangers.length === 0 ? undefined : `a Chrome window is on screen: ${strangers.map((window) => `${window.class} "${window.title}" ${window.width}x${window.height}`).join(", ")}`;
 };
 
-export const menuKinds = ["link", "image", "video", "selection", "input", "page"] as const;
 // Speech talks out loud, Services and Share open other apps.
 const menuSkips = /^(Services|Share)|Start Speaking/;
 export const rightClick = async (page: Page, kind: string, item: string | null): Promise<{ readonly result: string; readonly items: readonly MenuItem[] }> => {
@@ -135,7 +135,7 @@ const menuResult = async (kind: string, item: string, site: Site): Promise<strin
 // Where the linked page (plain green) has to be on screen. "Open Link in New Tab" opens it behind the current one.
 const greenIn = async (window: string, least: number): Promise<boolean> =>
   await waitFor(async () => (await shows("20c060")).some((seen) => seen.window === window && seen.part > least) ? true : undefined, 5) === true;
-const browserWindows = async (): Promise<number> => (await windows()).filter((window) => window.class === "Arc.BrowserWindow").length;
+export const browserWindows = async (): Promise<number> => (await windows()).filter((window) => window.class === "Arc.BrowserWindow").length;
 const linkPlaces: Readonly<Record<string, () => Promise<string | undefined>>> = {
   "Open Link in New Window": async () => await browserWindows() !== 2 ? "no second Arc window" : await greenIn("Arc.BrowserWindow", 0.5) ? await unexpectedWindow() : "the new window doesn't show the page",
   "Open Link in Incognito Window": async () => await browserWindows() !== 2 ? "no second Arc window" : await greenIn("Arc.BrowserWindow", 0.5) ? await unexpectedWindow() : "the new window doesn't show the page",
@@ -145,16 +145,6 @@ const linkPlaces: Readonly<Record<string, () => Promise<string | undefined>>> = 
     const part = Math.max(...(await shows("20c060")).map((seen) => seen.part));
     return part > 0.6 ? "the page took the whole window" : await unexpectedWindow();
   },
-};
-// The menus Arc's own engine shows (recorded 2026-12-16, Arc 1.168.0). Something missing is a lost feature; something
-// extra is usually a Chrome feature that needs Chrome's toolbar or side panel and does nothing here.
-const arcMenus: Readonly<Record<(typeof menuKinds)[number], readonly string[]>> = {
-  link: ["Open Link in New Tab", "Open Link in New Window", "Open Link in Split View", "Open Link in Little Arc", "Open Link in Incognito Window", "Save Link As…", "Copy Link Address", "Copy", "Copy Link to Highlight", "Search Google for “a test link”", "Print…", "Inspect"],
-  image: ["Load Image", "Open Image in New Tab", "Save Image As…", "Copy Image", "Copy Image Address", "Inspect"],
-  video: ["Loop", "Show All Controls", "Open Video in New Tab", "Save Video Frame As…", "Save Video As…", "Copy Video Frame", "Copy Video Address", "Picture in Picture", "Cast…", "Inspect"],
-  selection: ["Look Up “selected words”", "Search Google for “selected words”", "Copy", "Copy Link to Highlight", "Print…", "Inspect"],
-  input: ["Look Up “typed wrods”", "Search Google for “typed wrods”", "Emoji & Symbols", "Import Passwords", "Undo", "Redo", "Cut", "Copy", "Paste", "Paste and Match Style", "Select All", "Print…", "Language Settings", "Writing Direction > Default", "Writing Direction > Left to Right", "Writing Direction > Right to Left", "Inspect"],
-  page: ["Back", "Forward", "Reload", "Save As…", "Print…", "Cast…", "Translate to English", "View Page Source", "Inspect"],
 };
 // Extra on purpose: the first opens its results in a tab, the second is Arc's own and always off without an account.
 const extraItems = /^Search Video Frame|^Capture Image…$/;
@@ -475,11 +465,6 @@ const menuBarEffects: Group = { name: "menu bar items that do or need something"
 } };
 
 // Left out: feedback. It only works inside Chrome's feedback dialog, and reports an error in a Chrome tab too.
-const builtInPages = ["settings", "settings/autofill", "settings/passwords", "settings/privacy", "settings/clearBrowserData", "settings/content", "settings/content/all", "settings/appearance", "settings/search", "settings/searchEngines",
-  "settings/performance", "settings/languages", "settings/downloads", "settings/accessibility", "settings/system", "settings/reset", "settings/help", "extensions", "extensions/shortcuts", "downloads", "history", "bookmarks", "flags", "version", "gpu",
-  "inspect", "net-internals", "net-export", "password-manager/passwords", "password-manager/settings", "print", "policy", "management", "media-internals", "webrtc-internals", "apps", "app-settings", "newtab", "new-tab-page", "side-panel-customize-chrome",
-  "components", "crashes", "credits", "discards", "dino", "histograms", "indexeddb-internals", "interstitials", "local-state", "process-internals", "profile-internals", "safe-browsing", "serviceworker-internals", "signin-internals", "site-engagement", "sync-internals", "system",
-  "tab-search.top-chrome", "translate-internals", "usb-internals", "web-app-internals", "whats-new", "welcome", "profile-picker", "bookmarks-side-panel.top-chrome", "read-later.top-chrome", "customize-chrome-side-panel.top-chrome"];
 const builtIn: Group = { name: "built-in pages", run: async (_site, report) => {
   await start();
   for (const path of builtInPages) {
@@ -1642,17 +1627,17 @@ const regressions: Group = { name: "past bugs", run: async (site, report) => {
 
 // Where a tab can be in the sidebar. Arc treats their pages differently: a favorite whose page moves into a split view
 // gets a copy of it, for example.
-const tabPlaces = [["favorite", "topApp"], ["pinned tab", "pinned"], ["pinned tab in a folder", "pinned"], ["normal tab", "unpinned"]] as const;
-type TabPlace = (typeof tabPlaces)[number];
-const markOf = (place: TabPlace): string => `at=${place[0].replaceAll(" ", "-")}&`;
-const withPlaces = async (site: Site): Promise<void> => {
+export const tabPlaces = [["favorite", "topApp"], ["pinned tab", "pinned"], ["pinned tab in a folder", "pinned"], ["normal tab", "unpinned"]] as const;
+export type TabPlace = (typeof tabPlaces)[number];
+export const markOf = (place: TabPlace): string => `at=${place[0].replaceAll(" ", "-")}&`;
+export const withPlaces = async (site: Site): Promise<void> => {
   const at = (index: 0 | 1 | 2): string => `${site.url}/menu?${markOf(tabPlaces[index])}`;
   await placeTabs({ favorite: at(0), pinned: at(1), folder: at(2), others: `${site.url}/color/2040c0` });
 };
-const tabId = async (place: TabPlace): Promise<string> => await tell(`tell front window to get id of (first tab whose location is "${place[1]}" and URL contains "${markOf(place)}")`);
-const selectTab = async (id: string): Promise<void> => { await tell(`tell front window to tell (first tab whose id is "${id}") to select`); };
+export const tabId = async (place: TabPlace): Promise<string> => await tell(`tell front window to get id of (first tab whose location is "${place[1]}" and URL contains "${markOf(place)}")`);
+export const selectTab = async (id: string): Promise<void> => { await tell(`tell front window to tell (first tab whose id is "${id}") to select`); };
 type Shown = Page & { readonly target: Target };
-const shownPage = async (mark: string): Promise<Shown | undefined> => await waitFor(async () => {
+export const shownPage = async (mark: string): Promise<Shown | undefined> => await waitFor(async () => {
   for (const target of (await targets()).filter((candidate) => candidate.url.includes(mark))) {
     if (await isVisible(target)) return { ...await attach(target.webSocketDebuggerUrl), target };
   }
@@ -1661,13 +1646,13 @@ const shownPage = async (mark: string): Promise<Shown | undefined> => await wait
 const opened = { count: 0 };
 const pageOpened = async (mark: string): Promise<boolean> => await waitFor(async () => (await targets()).some((target) => target.type === "page" && target.url.endsWith(mark)) ? true : undefined, 6) === true;
 // Whether a click on a link for a new tab opens its page, wherever Arc puts it.
-const linkOpens = async (page: Page, press: (page: Page) => Promise<unknown>): Promise<boolean> => {
+export const linkOpens = async (page: Page, press: (page: Page) => Promise<unknown>): Promise<boolean> => {
   const mark = `opened=${opened.count += 1}`;
   await page.evaluate(`link.href='/color/20c060?${mark}';link.target='_blank';link.rel='noopener';1`);
   await press(page);
   return await pageOpened(mark);
 };
-const clickLink = async (page: Page): Promise<void> => {
+export const clickLink = async (page: Page): Promise<void> => {
   const [x, y] = await page.evaluate("point('link')") as readonly [number, number];
   for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
 };
@@ -1681,7 +1666,7 @@ const pageAnswers = async (place: TabPlace): Promise<string | undefined> => {
   page.close();
   return !owned ? `no window owns the ${place[0]}'s page${works ? "" : ", and its links do nothing"}` : works ? undefined : `a link in the ${place[0]} does nothing`;
 };
-const splitIsShown = async (): Promise<boolean> => await waitFor(async () => {
+export const splitIsShown = async (): Promise<boolean> => await waitFor(async () => {
   const pages = (await targets()).filter((target) => target.type !== "iframe" && target.url.startsWith("http"));
   return (await Promise.all(pages.map(isVisible))).filter(Boolean).length > 1 ? true : undefined;
 }, 6) === true;
