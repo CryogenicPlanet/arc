@@ -17,7 +17,7 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
   const originalDigest = Bun.hash(original);
   const patched = patchLocalMode(original);
   // Where the items that share a folder, space, several tabs or a split view are left out.
-  const sharing = [0x78fac, 0x2e9a2d8, 0x2e84674, 0x2e8474c, 0x2e9d674, 0x2ea9b9c, 0x2ea9d4c, 0x2eadf2c];
+  const sharing = [0x78fac, 0x2e9a2d8, 0x2e84674, 0x2e8474c, 0x2e9d674, 0x2ea9b9c, 0x2ea9d4c, 0xf59e4];
 
   test("changes only local gates, Little Arc selection and verified performance sites, keeping the source intact", () => {
     expect(patched.length).toBe(original.length);
@@ -114,8 +114,13 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
       expect(patched.readUInt32LE(copy)).toBe(nop);
       expect(target(patched, free)).toBe(0x733c);
     }
-    // A split view's pane: to the end of the function, before anything was made for this item.
-    expect(target(patched, 0x2eadf2c)).toBe(0x2eae250);
+    // A split view's pane: its list of items stays as it is, without the separator (0) and copyLink (7 or 8, by the
+    // split's direction) that Arc adds at the end. The list is returned from the slot it was stored in.
+    expect(target(original, 0xf59e4)).toBe(0x2b885c);
+    expect(patched.readUInt32LE(0xf59e4)).toBe(nop);
+    expect(patched.readUInt32LE(0xf59e8)).toBe(0xf94007e0); // ldr x0, [sp, #8]
+    expect(original.subarray(0x44b6f08, 0x44b6f0a).toString("hex")).toBe("0008");
+    expect(original.subarray(0x44b6f38, 0x44b6f3a).toString("hex")).toBe("0007");
   });
 
   test("app icons are available without an account; the signed-in availability rules are unchanged", () => {

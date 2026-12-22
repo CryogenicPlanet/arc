@@ -168,8 +168,9 @@ const sharing: readonly Patch[] = ([
   // The separator above "Share Space…", and the item. "Export … into Folder", which can follow it, joins the group above.
   [0x102ea9b94n, "f4e32891e1031aaa4b6c6a97f30317aa", [8, nop]],
   [0x102ea9d44n, "f4e32891e1031aaadf6b6a97e0031e91", [8, nop]],
-  // "Share Split View…" in the menu of a split view's pane: go straight to the function's end.
-  [0x102eadf24n, "1f051972400f0054e80316aaa18b78a9", [8, branch(0x102eadf2cn, 0x102eae250n)]],
+  // "Share Split View…" in the menu of a split view's pane, and the separator above it: don't add the two to the list of
+  // items. The list is already in the stack slot that the next instruction returns.
+  [0x1000f59dcn, "f4230091e00315aa9e0b0794e00740f9", [8, nop]],
 ] as const).map(([address, bytes, change]) => {
   const original = Buffer.from(bytes, "hex");
   return { address, original, replacement: withInstructions(original, change) };
