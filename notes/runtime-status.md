@@ -123,14 +123,34 @@ that fails without it.
     profile by editing `StorableSidebar.json` and call the engine directly, as Arc's settings do last. Arc first moves the
     profile's tabs elsewhere, and the checks don't. If Arc itself trips over a space whose profile is gone, that's the
     check's doing.
-- **Clear Browsing Data still leaves those logins.** Arc opens Chromium's own page for it
-  (`settings/clearBrowserData`), so the app never learns what was cleared. The one thing the engine reports,
-  `browserContext:didDeleteHistory:`, comes for history only, and clearing history alone mustn't sign anyone out. Two
-  ways to do it: (1) Arc Engine watches Chromium's `BrowsingDataRemover` and posts a notification with the profile, what
-  was cleared, from when, and for which sites, and ArcMod clears the same from the store (cookies, cache and site
-  storage map to `WKWebsiteDataStore` types, and `removeDataOfTypes:modifiedSince:` takes the start time). This is the
-  right one: it needs an engine release, and a check that "last hour" and "all time" both work. (2) A "Clear Safari's
-  logins" button in Settings → ArcMod, which needs no engine change but which people have to know about.
+- **Clear Browsing Data left the logins in Safari's engine.** Arc opens Chromium's own page for it, so the app never
+  learned what was cleared. Arc Engine now says so once Chromium is done (`ArcModBrowsingDataCleared`: the profile's
+  folder, site data, cache, and since when; from the release after v0.2.4), and ArcMod clears the same from that profile's
+  store, also if nothing has opened the store in this session. With an older engine nothing changes.
+  - "Cached images and files" is WebKit's disk, memory and offline application cache. "Cookies and other site data" is
+    everything else it keeps, so also the files a site stores by itself, as in Chromium.
+  - What's to be deleted is saved first (`ArcModSafariStreamingClearing`) and taken off the list when it's done, so a quit
+    halfway finishes at the next launch.
+  - Pages whose site lost something start over, and their sign-in pop-ups close. Others go on, also after the cache alone,
+    because a film would stop. Which sites lose something shows only once it's deleted. So ArcMod deletes, ends those
+    pages, and deletes again with whatever they wrote in between. Then it opens their address anew, without the part after
+    "#": a reload could send a sign-in form again, and that part can hold a sign-in. Their back list starts empty.
+  - A range like "Last hour" leaves older cookies in Chromium, and ArcMod brings a site's cookies over when Safari's engine
+    has none. That could undo the deletion, so ArcMod keeps the time of it for that profile
+    (`ArcModSafariStreamingNoCopyBefore`, no site names) and brings over only newer cookies, until someone deletes "All
+    time". That needs `arcmodCreationDate` on the engine's cookies. Without it, none are brought over. WebKit counts from
+    when a cookie arrived in Safari's engine, so one brought over in the last hour goes too, even if Chromium's own is
+    older. In both cases people sign in once more.
+  - Before macOS 14 all profiles share one store, so clearing in one signs the others out of those sites too. The sign-in
+    is the same one, and leaving it where someone just deleted it would be worse. It's ArcMod's own store, not Safari's or
+    another app's.
+  - Checks: "Delete browsing data also deletes a profile's logins in Safari's engine, and only what was chosen", "a sign-in
+    deleted from Safari's engine doesn't come back from Chromium", "Delete browsing data starts a page in Safari's engine
+    over if its site lost something, and only then" and "logins that were being deleted when ArcMod quit are gone at the
+    next launch". The first and third ask Chromium's page to delete, as its button does, and fail with an engine that
+    doesn't report it. The second posts the report itself, since a test can't make an old cookie in Chromium. The old
+    cookies in WebKit are made with the date they carry (`Created`); if macOS ignores it, the first check says it checked
+    nothing.
 
 - **Arc's bug reports and performance traces could leave the Mac**, because three of the company's services weren't on
   the blocked list. They are now; `notes/local-mode.md` says what Arc uses each for. Unit tests cover the list and the

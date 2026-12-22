@@ -17,6 +17,12 @@ static void Require(BOOL condition, const char *what) {
 - (NSString *)arcmodProfileInstance { return @"test"; }
 @end
 
+@interface TestCookie : NSObject
+@property(nonatomic) double arcmodCreationDate;
+@end
+@implementation TestCookie
+@end
+
 @interface TestProfile : NSObject
 @property(nonatomic, copy) NSString *directoryBasename;
 @end
@@ -95,6 +101,56 @@ int main(void) {
 		Require([ArcModTakeDeleted(Profiles(@[@"Default"]), NO) isEqual:@[@"Profile 2"]] && !ArcModIsDeleting(@"Profile 2"), "a later deletion isn't noticed");
 		[defaults setObject:@[@"Profile 1", @"Profile 2"] forKey:kDeletingKey];
 		Require([ArcModTakeDeleted(Profiles(@[@"Default", @"Profile 2"]), YES) isEqual:@[@"Profile 1"]] && !ArcModIsDeleting(@"Profile 2"), "a deletion that was called off is still waited for after a restart");
+		id undated = [NSObject new];
+		TestCookie *old = [TestCookie new], *fresh = [TestCookie new];
+		old.arcmodCreationDate = 1000;
+		fresh.arcmodCreationDate = 3000;
+		Require(ArcModMayCopy(@"Profile 2", undated) && ArcModMayCopy(@"Profile 2", old), "without a deletion, cookies have to come along");
+		[defaults setObject:@[@{@"profile": @"Profile 2", @"siteData": @YES}, @{@"profile": @"Default", @"siteData": @NO, @"cache": @YES}] forKey:kClearingKey];
+		Require(!ArcModMayCopy(@"Profile 2", fresh), "a cookie was brought over during a deletion");
+		Require(ArcModMayCopy(@"Default", old) && ArcModMayCopy(@"Profile 3", old), "a deletion elsewhere, or of the cache alone, holds back cookies");
+		[defaults removeObjectForKey:kClearingKey];
+		ArcModSetNoCopyBefore(@"Profile 2", [NSDate dateWithTimeIntervalSince1970:2000]);
+		Require(!ArcModMayCopy(@"Profile 2", old) && !ArcModMayCopy(@"Profile 2", undated), "a sign-in that was just deleted could come back from Chromium");
+		Require(ArcModMayCopy(@"Profile 2", fresh) && ArcModMayCopy(@"Default", old), "a later sign-in, or another profile's, doesn't come along");
+		ArcModSetNoCopyBefore(@"Profile 2", nil);
+		Require(ArcModMayCopy(@"Profile 2", undated), "after \"All time\" a new sign-in in Chromium has to come along again");
+
+		NSSet *had = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @1], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
+		NSSet *has = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @9], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
+		Require([ArcModSitesThatLost(had, has) isEqual:[NSSet setWithObject:@".netflix.com"]], "a page whose site lost nothing starts over, or a cookie that the page set again at once isn't noticed");
+		Require(ArcModSitesThatLost(had, had).count == 0 && ArcModSitesThatLost(had, NSSet.set).count == 2, "the wrong sites lost something");
+
+		TestTab *moved = [TestTab new];
+		ArcModStreamView *stopped = [[ArcModStreamView alloc] initWithContents:moved frame:NSMakeRect(0, 0, 100, 100)];
+		WKWebView *first = stopped.web;
+		answers = accepted = 0;
+		stopped.chromiumURL = [NSURL URLWithString:@"https://a.example/"];
+		stopped.ready = YES;
+		[stopped page:first titled:@"a says" says:@"Sure?" asks:YES answer:answer];
+		void (^load)(void) = [stopped stop];
+		Require(answers == 1 && accepted == 0, "a stopped page's dialog has to be answered");
+		Require(stopped.web != first && !first.superview && stopped.web.superview == stopped && !stopped.ready, "the page has to end, and nothing may load in the new one yet");
+		Require(stopped.web.configuration.websiteDataStore == first.configuration.websiteDataStore, "the new page uses other data");
+		stopped.bringing++; // the tab went to another site
+		load();
+		Require(!stopped.ready, "a tab that has moved on was taken back");
+		[stopped teardown];
+		NSSet *siteData = ArcModClearedTypes(YES, NO), *cache = ArcModClearedTypes(NO, YES);
+		Require([siteData containsObject:WKWebsiteDataTypeCookies] && [siteData containsObject:WKWebsiteDataTypeLocalStorage] && [siteData containsObject:WKWebsiteDataTypeIndexedDBDatabases] && ![siteData containsObject:WKWebsiteDataTypeDiskCache], "site data is the wrong kinds of data");
+		Require([cache containsObject:WKWebsiteDataTypeDiskCache] && ![cache containsObject:WKWebsiteDataTypeCookies], "clearing the cache would sign out");
+		Require([ArcModClearedTypes(YES, YES) isEqual:[siteData setByAddingObjectsFromSet:cache]] && ArcModClearedTypes(NO, NO).count == 0, "both, or nothing, are the wrong kinds of data");
+		[defaults removeObjectForKey:kStoresKey];
+		NSDate *hour = [NSDate dateWithTimeIntervalSinceNow:-3600];
+		ArcModBrowsingDataCleared(@{@"profile": @"Profile 7", @"siteData": @YES, @"cache": @NO, @"since": hour});
+		if (@available(macOS 14.0, *)) {
+			Require([defaults arrayForKey:kClearingKey].count == 0, "a profile without a store has nothing to wait for");
+			Require([defaults dictionaryForKey:kNoCopyKey][@"Profile 7"] != nil, "a first visit in Safari's engine would bring the older cookies");
+			ArcModBrowsingDataCleared(@{@"profile": @"Profile 7", @"siteData": @NO, @"cache": @NO, @"since": hour});
+			ArcModBrowsingDataCleared(@{@"siteData": @YES});
+			Require([defaults arrayForKey:kClearingKey].count == 0, "something that can't be done was saved");
+		}
+		puts("Safari streaming: deleted browsing data doesn't come back from Chromium.");
 		puts("Safari streaming: a deleted profile takes only its own logins along, and only once it's gone.");
 	}
 	return 0;

@@ -292,6 +292,8 @@ static NSDictionary *browserState(id page) {
 // The engine doesn't look at the object these are sent to.
 static NSString *newProfile;
 static NSNumber *safariStoreExists, *safariLogins; // nil: not looked yet
+static NSArray *safariCookies;                    // each cookie's name, and its age in seconds
+static NSInteger clearings = -1;                  // what the engine said it cleared since "listen"
 static NSDictionary *safariData(NSDictionary *request) API_AVAILABLE(macos(14.0)) {
   id application = [NSClassFromString(@"ArcBrowserApplication") alloc];
   NSString *step = request[@"step"], *profile = request[@"profile"];
@@ -304,22 +306,41 @@ static NSDictionary *safariData(NSDictionary *request) API_AVAILABLE(macos(14.0)
   }
   if ([step isEqual:@"delete"])
     return @{@"deleted": @(((BOOL (*)(id, SEL, NSString *, NSError **))objc_msgSend)(application, NSSelectorFromString(@"deleteBrowserContext:error:"), profile, NULL))};
+  if ([step isEqual:@"listen"] && clearings < 0) {
+    clearings = 0;
+    [NSNotificationCenter.defaultCenter addObserverForName:@"ArcModBrowsingDataCleared" object:nil queue:nil usingBlock:^(NSNotification *note) { (void)note; clearings++; }];
+  }
+  // As if Chromium had deleted the last hour's site data, but kept its own cookies because they're older.
+  if ([step isEqual:@"cleared"])
+    [NSNotificationCenter.defaultCenter postNotificationName:@"ArcModBrowsingDataCleared" object:nil
+      userInfo:@{@"profile": request[@"profile"], @"siteData": @YES, @"cache": @NO, @"since": [NSDate dateWithTimeIntervalSinceNow:-3600]}];
+  // A cookie for the test site, as if it had been set `age` seconds ago.
+  if ([step isEqual:@"put"]) {
+    NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:@{NSHTTPCookieDomain: @"127.0.0.1", NSHTTPCookiePath: @"/", NSHTTPCookieName: request[@"name"], NSHTTPCookieValue: @"1",
+      NSHTTPCookieExpires: [NSDate dateWithTimeIntervalSinceNow:86400], @"Created": @(CFAbsoluteTimeGetCurrent() - [request[@"age"] doubleValue])}];
+    WKWebsiteDataStore *data = [WKWebsiteDataStore dataStoreForIdentifier:[[NSUUID alloc] initWithUUIDString:request[@"store"]]];
+    [data.httpCookieStore setCookie:cookie completionHandler:^{ (void)data; }];
+  }
   if ([step isEqual:@"look"]) {
     safariStoreExists = safariLogins = nil;
+    safariCookies = nil;
     NSUUID *store = [[NSUUID alloc] initWithUUIDString:request[@"store"]];
     [WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *identifiers) {
       safariStoreExists = @(store && [identifiers containsObject:store]);
       // Asking for a store makes it, so only for one that's there.
-      if (!safariStoreExists.boolValue) { safariLogins = @0; return; }
+      if (!safariStoreExists.boolValue && !request[@"make"]) { safariCookies = @[]; safariLogins = @0; return; }
       WKWebsiteDataStore *data = [WKWebsiteDataStore dataStoreForIdentifier:store];
       [data.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
         (void)data;
+        NSMutableArray *found = [NSMutableArray new];
+        for (NSHTTPCookie *cookie in cookies) [found addObject:@{@"name": cookie.name, @"age": @(CFAbsoluteTimeGetCurrent() - [cookie.properties[@"Created"] doubleValue])}];
+        safariCookies = found;
         safariLogins = @([[cookies valueForKey:@"name"] containsObject:@"login"]);
       }];
     }];
   }
   NSArray *profiles = ((NSArray *(*)(id, SEL))objc_msgSend)(application, NSSelectorFromString(@"availableBrowserContextAttributes"));
-  return @{@"profile": newProfile ?: @"", @"profiles": [profiles valueForKey:@"directoryBasename"] ?: @[], @"exists": safariStoreExists ?: NSNull.null, @"login": safariLogins ?: NSNull.null};
+  return @{@"profile": newProfile ?: @"", @"profiles": [profiles valueForKey:@"directoryBasename"] ?: @[], @"exists": safariStoreExists ?: NSNull.null, @"login": safariLogins ?: NSNull.null, @"cookies": safariCookies ?: @[], @"clearings": @(clearings)};
 }
 
 static void addTexts(NSView *view, NSMutableArray *texts) {

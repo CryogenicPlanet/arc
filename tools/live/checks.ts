@@ -816,6 +816,15 @@ const extensions: Group = { name: "extensions", run: async (site, report) => {
   }
 } };
 
+// Chromium's page for deleting browsing data, with its dialog open.
+const clearDataPage = async (): Promise<Page & { readonly target: Target } | undefined> => {
+  const page = await openTab("chrome://settings/clearBrowserData").catch(() => undefined);
+  const target = page?.target ?? (await targets()).find((candidate) => candidate.url.includes("clearBrowserData"));
+  if (target === undefined) return undefined;
+  const settings = page ?? { ...await attach(target.webSocketDebuggerUrl), target };
+  await Bun.sleep(1500);
+  return settings;
+};
 const pageClick = async (page: Page): Promise<void> => {
   for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: 60, y: 60, button: "left", clickCount: 1 });
 };
@@ -1042,6 +1051,117 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (!await deleteProfile()) return "the engine refused to delete the profile";
     if (await waitFor(async () => (await logins())?.profiles.includes(profile) === false ? true : undefined, 15) === undefined) return "the profile wasn't deleted";
     return await waitFor(async () => (await logins())?.exists === false ? true : undefined, 45) === true ? undefined : "the profile's logins are still on disk";
+  }));
+  // Chromium's own page for it knew nothing of Safari's engine. Needs an Arc Engine that reports it, so after v0.2.4.
+  const stores = { first: crypto.randomUUID().toUpperCase(), second: crypto.randomUUID().toUpperCase() };
+  if (made?.old === undefined) {
+    // Two profiles that used Safari's engine in an earlier session. The app hasn't opened their data yet.
+    await start({ settings: { ArcModStreamingTestSite: true } });
+    await quit();
+    output(["defaults", "write", bundleId, "ArcModSafariStreamingStores", "-dict", "Profile 1", stores.second]);
+    output(["defaults", "write", bundleId, "ArcModSafariStreamingStore", stores.first]);
+    await start({ keepData: true });
+    await probe({ do: "safariData", step: "listen" });
+  }
+  const put = async (store: string, name: string, age = 0): Promise<void> => { await probe({ do: "safariData", step: "put", store, name, age }); };
+  type Kept = { readonly name: string; readonly age: number };
+  const cookiesIn = async (store: string): Promise<readonly Kept[]> => {
+    await probe({ do: "safariData", step: "look", store, make: true });
+    return await waitFor(async () => {
+      const now = await probe({ do: "safariData", step: "state" });
+      return now !== undefined && now.login !== null && Array.isArray(now.cookies) ? now.cookies.flatMap((cookie: unknown) => isRecord(cookie) ? [{ name: String(cookie.name), age: Number(cookie.age) }] : []) : undefined;
+    }, 5) ?? [];
+  };
+  const names = async (store: string): Promise<string> => (await cookiesIn(store)).map((cookie) => cookie.name).toSorted().join(" ");
+  const becomes = async (store: string, wanted: string): Promise<boolean> => await waitFor(async () => await names(store) === wanted ? true : undefined, 10) === true;
+  const reports = async (): Promise<number> => Number((await probe({ do: "safariData", step: "state" }))?.clearings);
+  // What the page's Delete button does, with the kinds of data and the time range from its menu.
+  const lastHour = 0, allTime = 4;
+  const deleteData = async (kind: "browsing_history" | "cache" | "cookies", period: number): Promise<string | undefined> => {
+    const before = await reports();
+    const page = await clearDataPage();
+    if (page === undefined) return "Chromium's page for it didn't open";
+    await page.evaluate(`import('chrome://resources/js/cr.js').then(cr=>cr.sendWithPromise('clearBrowsingData',['browser.clear_data.${kind}'],${period})).then(()=>{window.outcome='done'},e=>{window.outcome=String(e)});1`);
+    const outcome = await waitFor(async () => { const now = await page.evaluate("window.outcome"); return typeof now === "string" ? now : undefined; }, 20);
+    page.close();
+    await closeTab(page.target);
+    if (outcome !== "done") return `Chromium didn't delete the ${kind}: ${outcome ?? "no answer"}`;
+    await Bun.sleep(1500);
+    const reported = await reports() - before;
+    if (kind === "browsing_history") return reported === 0 ? undefined : "deleting only the history was reported to the app";
+    return reported === 1 ? undefined : `the engine reported it ${reported} times (an engine up to v0.2.4 never does)`;
+  };
+  report(await watch("Delete browsing data also deletes a profile's logins in Safari's engine, and only what was chosen", async () => {
+    if (made?.old !== undefined) return undefined;
+    await put(stores.first, "recent");
+    await put(stores.first, "older", 7200);
+    await put(stores.second, "other");
+    if (!await becomes(stores.first, "older recent") || !await becomes(stores.second, "other")) return "the test couldn't put logins there";
+    const age = (await cookiesIn(stores.first)).find((cookie) => cookie.name === "older")?.age ?? 0;
+    if (age < 7000) return `the test couldn't make a cookie from two hours ago (it's ${Math.round(age)} s old), so this checked nothing`;
+    for (const kind of ["browsing_history", "cache"] as const) {
+      const problem = await deleteData(kind, allTime);
+      if (problem !== undefined) return problem;
+      await Bun.sleep(2000);
+      if (await names(stores.first) !== "older recent") return `deleting the ${kind} signed out`;
+    }
+    const hour = await deleteData("cookies", lastHour);
+    if (hour !== undefined) return hour;
+    if (!await becomes(stores.first, "older")) return `after "Last hour" it has these cookies: "${await names(stores.first)}", not only the one from two hours ago`;
+    const all = await deleteData("cookies", allTime);
+    if (all !== undefined) return all;
+    if (!await becomes(stores.first, "")) return `after "All time" it still has these cookies: "${await names(stores.first)}"`;
+    return await names(stores.second) === "other" ? undefined : "the other profile lost its login";
+  }));
+  report(await watch("a sign-in deleted from Safari's engine doesn't come back from Chromium", async () => {
+    if (made?.old !== undefined) return undefined;
+    await put(stores.first, "login");
+    if (!await becomes(stores.first, "login")) return "the test couldn't put a login there";
+    const page = await openTab(`${site.url}/menu?stays`);
+    await page.evaluate("document.cookie='stale=1;max-age=3600';1");
+    page.close();
+    await Bun.sleep(1000);
+    await probe({ do: "safariData", step: "cleared", profile: "Default" });
+    if (!await becomes(stores.first, "")) return "the login is still there";
+    if (!await safariPage("&again")) return "no Safari view over the tab";
+    await Bun.sleep(3000);
+    const now = await names(stores.first);
+    return now === "" ? undefined : `these cookies came back: "${now}"`;
+  }));
+  report(await watch("Delete browsing data starts a page in Safari's engine over if its site lost something, and only then", async () => {
+    if (made?.old !== undefined) return undefined;
+    const select = async (): Promise<void> => { await tell('tell front window to tell (first tab whose URL contains "&cleared") to select'); };
+    await put(stores.first, "older", 7200);
+    if (!await becomes(stores.first, "older")) return "the test couldn't put a login there";
+    if (!await safariPage("&cleared")) return "no Safari view over the tab";
+    await probe({ do: "webkit", script: paint("'#20c040'") });
+    if (!await onScreen("20c040", 0.5)) return "the test couldn't mark the page";
+    const nothing = await deleteData("cookies", lastHour);
+    if (nothing !== undefined) return nothing;
+    await Bun.sleep(3000);
+    await select();
+    if (!await onScreen("20c040", 0.5)) return "the page started over, although its site lost nothing";
+    // The page signs in again whenever it can, as one that remembers its login does.
+    await probe({ do: "webkit", script: "setInterval(()=>{document.cookie='login=1;max-age=3600'},20)" });
+    if (!await becomes(stores.first, "login older")) return "the test couldn't sign in";
+    const problem = await deleteData("cookies", lastHour);
+    if (problem !== undefined) return problem;
+    await select();
+    if (!await onScreen("a020c0", 0.5)) return "the page didn't start over";
+    await Bun.sleep(2000);
+    const now = await names(stores.first);
+    return now === "older" ? undefined : `it has these cookies now: "${now}"`;
+  }));
+  report(await watch("logins that were being deleted when ArcMod quit are gone at the next launch", async () => {
+    if (made?.old !== undefined) return undefined;
+    await put(stores.second, "unfinished");
+    if (!await waitFor(async () => (await names(stores.second)).includes("unfinished") ? true : undefined, 10)) return "the test couldn't put a login there";
+    await quit();
+    const [since, asked] = [3_600_000, 0].map((ago) => `${new Date(Date.now() - ago).toISOString().slice(0, 19)}Z`);
+    output(["defaults", "write", bundleId, "ArcModSafariStreamingClearing", `<array><dict><key>profile</key><string>Profile 1</string><key>siteData</key><true/><key>cache</key><false/><key>since</key><date>${since}</date><key>asked</key><date>${asked}</date></dict></array>`]);
+    await start({ keepData: true });
+    if (!await waitFor(async () => (await names(stores.second)).includes("unfinished") ? undefined : true, 15)) return "the login is still there";
+    return output(["defaults", "read", bundleId, "ArcModSafariStreamingClearing"]).includes("Profile 1") ? "it will be deleted again at every launch" : undefined;
   }));
   await start();
   const offer = async (seconds: number): Promise<Window | undefined> =>
@@ -1647,15 +1767,12 @@ const regressions: Group = { name: "past bugs", run: async (site, report) => {
     return pressed?.pressed === true || pressed?.pressed === 1 ? undefined : "Find wasn't in the menu";
   }), start);
   await steadily(report, await watch("cancel Clear Browsing Data", async () => {
-    const page = await openTab("chrome://settings/clearBrowserData").catch(() => undefined);
-    const target = (await targets()).find((candidate) => candidate.url.includes("clearBrowserData"));
-    if (target === undefined) return "the page didn't open";
-    const settings = page ?? await attach(target.webSocketDebuggerUrl);
-    await Bun.sleep(1500);
+    const settings = await clearDataPage();
+    if (settings === undefined) return "the page didn't open";
     const pressed = await settings.evaluate("(()=>{const find=r=>{for(const e of r.querySelectorAll('*')){if(e.id==='cancelButton')return e;const inner=e.shadowRoot&&find(e.shadowRoot);if(inner)return inner}};const b=find(document);b?.click();return !!b})()");
     await Bun.sleep(1000);
     settings.close();
-    await closeTab(target);
+    await closeTab(settings.target);
     return pressed === true ? undefined : "there was no Cancel button";
   }), start);
   // Chromium's warning for a nearly full disk, from the button it has for testing it.
