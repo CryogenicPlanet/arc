@@ -317,3 +317,7 @@ release, only after it passes them; `build-mod.ts` enforces this.
 | `notes/` | Findings and runtime evidence. Start with [internals.md](notes/internals.md). |
 
 Coding agents working on this repo should read [AGENTS.md](AGENTS.md) first.
+
+## License
+
+MIT, for our own work. Arc itself, and the material taken from it (`bin/`, `dump/`, `ghidra/`), belongs to The Browser Company and isn't covered. See [LICENSE](LICENSE).
