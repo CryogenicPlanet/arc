@@ -278,9 +278,10 @@ plus an Objective-C API that the app calls. Arc 1.168.0's engine is Chromium 155
 Arc shuts down.
 
 [**Arc Engine**](https://github.com/CryogenicPlanet/arc-engine) is our replacement ArcCore, built from Google's
-Chromium source (159 today). It's our own implementation of Arc's engine API plus a few small Chromium patches, checked
-against Arc's engine call by call. Every engine passes ArcMod's live tests before a release ships it, and each ArcMod
-release has the version of the Arc Engine it ships: ArcMod v0.2.2 runs on Arc Engine v0.2.2.
+Chromium source, always Google's latest stable release for Mac. It's our own implementation of Arc's engine API plus a
+few small Chromium patches, checked against Arc's engine call by call. Every engine passes ArcMod's live tests before a
+release ships it. Each ArcMod release ships the Arc Engine of the same version, tagged with its Chromium: ArcMod v0.2.3
+runs on Arc Engine `v0.2.3@159.0.8154.113`. A release refuses to build on an older Chromium than Google's.
 
 `--engine release` downloads the engine that this commit pins (`resources/engine-release.json`), about 175 MB, and
 checks its SHA-256. To build the engine yourself, see [Arc Engine's README](https://github.com/CryogenicPlanet/arc-engine#build-it).

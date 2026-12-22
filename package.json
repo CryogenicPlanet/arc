@@ -7,7 +7,7 @@
     "lint": "oxlint tools passkeys",
     "test:live": "bun tools/test-google-signin.ts && bun tools/live/run.ts",
     "test:google-signin": "bun tools/test-google-signin.ts",
-    "test": "bun test ./tools/oscrypt.test.ts ./tools/local-mode.test.ts ./tools/agent-session.test.ts ./tools/agent-cdp.test.ts ./tools/agent-control.test.ts ./tools/update.test.ts ./tools/import-arc-data.test.ts ./passkeys/passkeys.test.ts && bun tools/test-service-policy.ts && bun tools/test-shortcut-policy.ts && bun tools/test-tidy-tabs.ts",
+    "test": "bun test ./tools/oscrypt.test.ts ./tools/local-mode.test.ts ./tools/agent-session.test.ts ./tools/agent-cdp.test.ts ./tools/agent-control.test.ts ./tools/update.test.ts ./tools/import-arc-data.test.ts ./tools/chromium-current.test.ts ./passkeys/passkeys.test.ts && bun tools/test-service-policy.ts && bun tools/test-shortcut-policy.ts && bun tools/test-tidy-tabs.ts",
     "symbols": "bun tools/build-symbol-map.ts",
     "profile": "bun tools/profile-arc.ts"
   },
