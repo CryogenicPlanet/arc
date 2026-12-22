@@ -77,6 +77,44 @@ person first), hidden buttons on Chromium's own pages, and anything that needs a
 | An extension's pop-up and web sign-in windows are drawn by Chrome | They have a size and no sidebar, which Arc's windows don't offer. Arc's own engine quits when an extension opens one |
 | Quitting with unsaved DevTools edits doesn't ask | Arc's engine doesn't ask either |
 
+## 2026-12-22: arc:// addresses didn't open Chrome's built-in pages
+
+**Severity:** SEV-3. Handled as a SEV-2 at first, and lowered because the same pages open with chrome:// addresses.
+
+**Detection:** another user, who asked about `arc://password-manager/passwords` on 2026-12-22 (time not recorded). The
+cause was then found by reading the code. The first release with it is v0.2.0 (2026-12-20), the first on our engine; that
+comes from the release history, the old releases weren't tested. **Why our checks missed it:** they opened built-in pages
+only with chrome:// addresses, accepted either kind, and never looked at the address Arc is given.
+
+**Impact (a guess):** anyone on v0.2.0 to v0.2.3 who types an arc:// address, or uses one of Arc's own links to one. The
+app contains arc:// addresses for the password manager, search engine settings, extensions, Settings help and history
+search. Which buttons use them is inferred from nearby text in the app, not confirmed by pressing them. Built-in pages
+were also shown as chrome://. Based on reading Arc's app. **Workaround:** type the same address with chrome://.
+
+**5 whys**
+
+1. **Why didn't the pages open?** Chromium doesn't know arc://, so it treated the address as a link for another app.
+2. **Why didn't our engine translate it?** Arc's engine does that inside Chromium's own code, and we never rebuilt that
+   part.
+3. **Why didn't we know it was missing?** We compared the calls between the app and the engine, not what the addresses in
+   them mean.
+4. **Why didn't our notes catch it?** A note from 2026-10-22 (engine: `results/cef-mapping.md`) already said the app links
+   to `arc://password-manager`. It was written to compare engine options, and nobody turned it into a task or a check.
+5. **Why didn't the live tests catch it?** Their page list was written with Chromium's chrome:// addresses, not the ones
+   Arc's app uses.
+
+**Immediate fixes**
+
+- **Running** (engine `2433d740`, not released): arc:// addresses open the chrome:// page, and Arc is told arc://.
+  Reviewed, not built yet.
+
+**Structural fixes**
+
+- **Running** (`a0e66e0`): "arc:// addresses" in the live tests opens every built-in page by both addresses, and covers back,
+  forward, reload and restart, extensions, and 18 ways a web page could try to open one. Hasn't run yet. That it fails on
+  the old engine is expected, not confirmed; the check on a page's source should pass there.
+- **Planned:** list every address built into Arc's app and check that each one opens. A suggestion, not agreed yet.
+
 ## 2026-12-22: a favorite's links, shortcuts and full screen stopped working
 
 **Severity:** SEV-2. Handled as a SEV-1 at first, because links had stopped working in the everyday ArcMod and nobody
