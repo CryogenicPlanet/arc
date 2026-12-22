@@ -332,6 +332,30 @@ export const placeTabs = async (places: { readonly favorite: string; readonly pi
   writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")), undefined, places.others)));
   await start({ keepData: true });
 };
+// Adds a Space called "Work" that uses this Chromium profile, as Arc saves one. Only while the app isn't running.
+export const addSpace = (profileName: string): void => {
+  const file = join(data, "StorableSidebar.json");
+  const profile = { custom: { _0: { machineID: output(["defaults", "read", bundleId, "machineID"]), directoryBasename: profileName } } };
+  const [space, pinned, unpinned, favorites] = [1, 2, 3, 4].map(() => crypto.randomUUID().toUpperCase());
+  const container = (id: string | undefined, containerType: Json): readonly Json[] => [id ?? "", { id: id ?? "", childrenIds: [], data: { itemContainer: { containerType } }, isUnread: false, createdAt: 0, parentID: null, title: null, originatingDevice: crypto.randomUUID().toUpperCase() }];
+  const own = {
+    id: space, title: "Work", profile, customInfo: { iconType: { icon: "planet" } }, containerIDs: ["unpinned", unpinned, "pinned", pinned],
+    newContainerIDs: [{ pinned: {} }, pinned, { unpinned: { _0: { shared: {} } } }, unpinned],
+  };
+  const change = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(change);
+    if (!isRecord(value)) return value;
+    const { items, spaces, topAppsContainerIDs: tops } = value;
+    if (!Array.isArray(items) || !Array.isArray(spaces) || !Array.isArray(tops)) return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, change(inner)]));
+    return {
+      ...value, spaces: [...spaces, space, own], topAppsContainerIDs: [...tops, profile, favorites],
+      items: [...items, ...[pinned, unpinned].flatMap((id) => container(id, { spaceItems: { _0: space ?? "" } })), ...container(favorites, { topApps: { _0: profile } })],
+    };
+  };
+  const sidebar: unknown = JSON.parse(readFileSync(file, "utf8"));
+  // Only what this Mac shows; the rest of the file is for Arc's sync.
+  writeFileSync(file, JSON.stringify(isRecord(sidebar) ? { ...sidebar, sidebar: change(sidebar.sidebar) } : sidebar));
+};
 // Opens an address the way another app does, which Arc shows in a Little Arc window.
 // By path: a Mac that keeps other copies of the test build (same bundle id) may hand the link to one of those.
 export const openFromOutside = (url: string): void => { output(["open", "-g", "-a", app, url]); };
