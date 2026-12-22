@@ -37,7 +37,7 @@ const appLog = join(scratch, "app.log");
 export const downloads = join(scratch, "downloads");
 const probeLibrary = join(scratch, "probe.dylib");
 const buildProbe = (): void => {
-  const built = Bun.spawnSync(["clang", "-dynamiclib", "-fobjc-arc", "-arch", "arm64", "-framework", "AppKit", join(import.meta.dir, "probe.m"), "-o", probeLibrary]);
+  const built = Bun.spawnSync(["clang", "-dynamiclib", "-fobjc-arc", "-arch", "arm64", "-framework", "AppKit", "-framework", "WebKit", join(import.meta.dir, "probe.m"), "-o", probeLibrary]);
   if (!built.success) throw new Error(`the probe didn't compile:\n${built.stderr.toString()}`);
 };
 
@@ -331,6 +331,23 @@ export const placeTabs = async (places: { readonly favorite: string; readonly pi
     return { ...moved, childrenIds: id === favorites ? ["arcResources", ...stay] : id === space ? ["importLoginsAndBookmarks", ...stay] : stay };
   };
   writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")), undefined, places.others)));
+  await start({ keepData: true });
+};
+// Moves every space of the test profile to this Chromium profile, then starts again with it.
+export const useProfile = async (name: string): Promise<void> => {
+  await quit();
+  const file = join(data, "StorableSidebar.json");
+  const profile = { custom: { _0: { machineID: output(["defaults", "read", bundleId, "machineID"]), directoryBasename: name } } };
+  const isDefault = (value: unknown): boolean => isRecord(value) && value.default === true;
+  const change = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(change);
+    if (!isRecord(value)) return value;
+    // The favorites belong to a profile, too: their container, and the list of those.
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, key === "profile" && isDefault(inner) ? profile
+      : key === "topApps" && isRecord(inner) && isDefault(inner._0) ? { ...inner, _0: profile }
+      : key === "topAppsContainerIDs" && Array.isArray(inner) ? inner.map((entry: unknown) => isDefault(entry) ? profile : entry) : change(inner)]));
+  };
+  writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")))));
   await start({ keepData: true });
 };
 // Opens an address the way another app does, which Arc shows in a Little Arc window.

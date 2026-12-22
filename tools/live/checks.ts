@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
-import { appSaid, attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
+import { appSaid, attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
 import type { Result } from "./results";
 import type { Window } from "./harness";
 
@@ -992,6 +992,56 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (!await press("OK")) return "the dialog has no OK button";
     if (!await onScreen("20c040", 0.5)) return "the page is still waiting";
     return await sheet() === undefined ? undefined : "another dialog came";
+  }));
+  // Up to v0.2.4 the logins of a deleted profile stayed on disk. Arc's settings make the same engine call.
+  await start({ settings: { ArcModStreamingTestSite: true } });
+  type Logins = { readonly exists: boolean; readonly login: boolean; readonly profiles: readonly unknown[] };
+  const made = await probe({ do: "safariData", step: "make" });
+  const profile = made?.old !== undefined ? undefined : await waitFor(async () => { const name = (await probe({ do: "safariData", step: "state" }))?.profile; return typeof name === "string" && name !== "" ? name : undefined; }, 15);
+  const moved = profile === undefined ? undefined : await useProfile(profile).then(() => undefined, (error: unknown) => `ArcMod didn't start with its space in the new profile: ${String(error)}`);
+  const storeOf = (name: string): string | undefined => new RegExp(`"?${name}"? = "?([0-9A-F-]{36})`).exec(output(["defaults", "read", bundleId, "ArcModSafariStreamingStores"]))?.[1];
+  const known = { store: "" };
+  const logins = async (): Promise<Logins | undefined> => {
+    await probe({ do: "safariData", step: "look", store: known.store });
+    return await waitFor(async () => {
+      const now = await probe({ do: "safariData", step: "state" });
+      return now !== undefined && typeof now.exists === "boolean" && now.login !== null && Array.isArray(now.profiles) ? { exists: now.exists, login: now.login === true || now.login === 1, profiles: now.profiles } : undefined;
+    }, 5);
+  };
+  const deleteProfile = async (): Promise<boolean> => { const started = (await probe({ do: "safariData", step: "delete", profile: profile ?? "" }))?.deleted; return started === true || started === 1; };
+  report(await watch("a profile whose deletion is called off at \"Leave site?\" keeps its logins in Safari's engine", async () => {
+    if (made?.old !== undefined) return undefined; // before macOS 14 all profiles share one store
+    if (profile === undefined) return "the test couldn't make a profile";
+    if (moved !== undefined) return moved;
+    if (!await safariPage("&login")) return "no Safari view over the tab";
+    known.store = await waitFor(() => storeOf(profile), 10) ?? "";
+    if (known.store === "") return "the page didn't open in the new profile, so this checked nothing";
+    await probe({ do: "webkit", script: "document.cookie='login=1;max-age=3600'" });
+    if (await waitFor(async () => (await logins())?.login === true ? true : undefined, 10) === undefined) return "the test couldn't sign in";
+    const asking = await openTab(`${site.url}/menu?asks`);
+    await asking.send("Page.enable");
+    await asking.evaluate("addEventListener('beforeunload',window.stay=e=>e.preventDefault());1");
+    await pageClick(asking);
+    if (!await deleteProfile()) return "the engine refused to delete the profile";
+    await Bun.sleep(1500);
+    const answered = await asking.send("Page.handleJavaScriptDialog", { accept: false });
+    if ("error" in answered) return "the page wasn't asked whether to leave, so this checked nothing";
+    await Bun.sleep(5000);
+    const after = await logins();
+    await asking.evaluate("removeEventListener('beforeunload',window.stay);1");
+    asking.close();
+    await closeTab(asking.target);
+    if (after?.profiles.includes(profile) !== true) return "the profile is gone although the person stayed on the page";
+    return after.login ? undefined : "the profile is still there, but its logins are gone";
+  }));
+  // Its tab in Safari's engine is still open, so the store is in use.
+  report(await watch("deleting a profile deletes its logins in Safari's engine, also with a page open there", async () => {
+    if (made?.old !== undefined) return undefined;
+    if (profile === undefined || known.store === "") return "the test has no profile with logins";
+    if ((await logins())?.login !== true) return "the logins were gone before the profile was deleted";
+    if (!await deleteProfile()) return "the engine refused to delete the profile";
+    if (await waitFor(async () => (await logins())?.profiles.includes(profile) === false ? true : undefined, 15) === undefined) return "the profile wasn't deleted";
+    return await waitFor(async () => (await logins())?.exists === false ? true : undefined, 45) === true ? undefined : "the profile's logins are still on disk";
   }));
   await start();
   const offer = async (seconds: number): Promise<Window | undefined> =>

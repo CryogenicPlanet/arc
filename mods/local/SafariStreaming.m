@@ -18,6 +18,8 @@ NSString *const ArcModChromiumStreamingKey = @"ArcModChromiumStreaming";
 NSString *const ArcModSafariStreamingSitesKey = @"ArcModSafariStreamingSites";
 static NSString *const kStoreKey = @"ArcModSafariStreamingStore"; // the first profile's, from when there was one for all
 static NSString *const kStoresKey = @"ArcModSafariStreamingStores";
+static NSString *const kRemovedStoresKey = @"ArcModSafariStreamingRemovedStores"; // of deleted profiles, still on disk
+static NSString *const kDeletingKey = @"ArcModSafariStreamingDeletingProfiles"; // asked to be deleted, maybe still there
 static NSString *const kKeptSitesKey = @"ArcModChromiumStreamingSites"; // taken off the list by hand
 static const void *kOverlayKey = &kOverlayKey;
 static const void *kPendingKey = &kPendingKey;
@@ -35,6 +37,8 @@ static void (*originalClose)(id, SEL);
 static id (*originalGoBack)(id, SEL);
 static id (*originalGoForward)(id, SEL);
 static id (*originalReload)(id, SEL);
+static BOOL (*originalDeleteProfile)(id, SEL, NSString *, NSError **);
+static NSArray *(*originalProfiles)(id, SEL);
 
 static BOOL ArcModHostIs(NSString *host, NSArray<NSString *> *sites) {
 	host = host.lowercaseString;
@@ -638,6 +642,110 @@ static void ArcModHideStreaming(id contents) {
 	if (focused) originalFocusPage(contents, NSSelectorFromString(@"focusPage"));
 }
 
+// Takes a deleted profile's store off the list and returns its identifier, which stays on a second list until its folder
+// is gone.
+static NSString *ArcModForgetStore(NSString *profile) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	NSDictionary *saved = [defaults dictionaryForKey:kStoresKey] ?: @{};
+	BOOL first = [profile isEqualToString:@"Default"];
+	id identifier = first ? [defaults stringForKey:kStoreKey] : saved[profile];
+	if (![identifier isKindOfClass:NSString.class]) return nil;
+	NSArray *removed = [defaults stringArrayForKey:kRemovedStoresKey] ?: @[];
+	[defaults setObject:[removed arrayByAddingObject:identifier] forKey:kRemovedStoresKey];
+	if (first) {
+		[defaults removeObjectForKey:kStoreKey];
+	} else {
+		NSMutableDictionary *rest = [saved mutableCopy];
+		[rest removeObjectForKey:profile];
+		[defaults setObject:rest forKey:kStoresKey];
+	}
+	return identifier;
+}
+
+// WebKit can't remove a store that's still in use, and lets go of one some time after its last page. What's left waits
+// for the next launch.
+static void ArcModRemoveStores(int triesLeft) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	if (![defaults stringArrayForKey:kRemovedStoresKey].count) return;
+	if (@available(macOS 14.0, *)) {
+		[WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *present) {
+			NSArray<NSString *> *listed = [defaults stringArrayForKey:kRemovedStoresKey] ?: @[];
+			NSMutableArray<NSUUID *> *left = [NSMutableArray new];
+			for (NSUUID *identifier in present) if ([listed containsObject:identifier.UUIDString]) [left addObject:identifier];
+			[defaults setObject:[left valueForKey:@"UUIDString"] forKey:kRemovedStoresKey];
+			for (NSUUID *identifier in left)
+				[WKWebsiteDataStore removeDataStoreForIdentifier:identifier completionHandler:^(NSError *error) {
+					if (error) NSLog(@"ArcMod: a deleted profile's Safari data is still there: %@", error.localizedDescription);
+				}];
+			if (left.count && triesLeft > 1)
+				dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModRemoveStores(triesLeft - 1); });
+		}];
+	}
+}
+
+// A deleted profile's logins in Safari's engine go too: their contents at once, even if a page still uses them, and then
+// the store itself. Before macOS 14 all profiles share one store, which stays.
+static void ArcModDeleteLogins(NSString *profile) {
+	if (!ArcModForgetStore(profile)) return;
+	WKWebsiteDataStore *store = ArcModStores()[profile];
+	[ArcModStores() removeObjectForKey:profile];
+	for (ArcModStreamView *overlay in ArcModStreamViews().allObjects)
+		if (store && overlay.web.configuration.websiteDataStore == store && overlay.contents) ArcModHideStreaming(overlay.contents);
+	if (store)
+		[store removeDataOfTypes:WKWebsiteDataStore.allWebsiteDataTypes modifiedSince:NSDate.distantPast completionHandler:^{ ArcModRemoveStores(6); }];
+	else
+		ArcModRemoveStores(6);
+}
+
+static BOOL ArcModIsDeleting(NSString *profile) {
+	return [[NSUserDefaults.standardUserDefaults stringArrayForKey:kDeletingKey] containsObject:profile];
+}
+
+// Which of the profiles that were asked to be deleted aren't in the engine's list any more, and stops waiting for them.
+// With `launch`, also for the ones that are still there: that deletion was called off.
+static NSArray<NSString *> *ArcModTakeDeleted(NSArray *present, BOOL launch) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	NSArray<NSString *> *deleting = [defaults stringArrayForKey:kDeletingKey];
+	if (!deleting.count || !present.count) return @[];
+	NSMutableArray<NSString *> *left = [NSMutableArray new];
+	for (id attributes in present) {
+		NSString *name = [attributes respondsToSelector:NSSelectorFromString(@"directoryBasename")] ? ArcModSend(attributes, @"directoryBasename") : nil;
+		if (![name isKindOfClass:NSString.class]) return @[]; // not the list we know
+		if ([deleting containsObject:name]) [left addObject:name];
+	}
+	[defaults setObject:launch ? @[] : left forKey:kDeletingKey];
+	return [deleting filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"NOT SELF IN %@", left]];
+}
+
+// Arc asks for this list when it starts, so a deletion that ended after the last session is noticed as well.
+static BOOL gProfilesListed; // in this session
+static NSArray *ArcModProfiles(id self, SEL _cmd) {
+	NSArray *present = originalProfiles(self, _cmd);
+	NSArray<NSString *> *deleted = ArcModTakeDeleted(present, !gProfilesListed);
+	if (present.count) gProfilesListed = YES;
+	if (deleted.count) dispatch_async(dispatch_get_main_queue(), ^{ for (NSString *profile in deleted) ArcModDeleteLogins(profile); });
+	return present;
+}
+
+static void ArcModAwaitDeletion(id application, NSString *profile, int triesLeft) {
+	((NSArray *(*)(id, SEL))objc_msgSend)(application, NSSelectorFromString(@"availableBrowserContextAttributes"));
+	if (triesLeft > 1 && ArcModIsDeleting(profile))
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModAwaitDeletion(application, profile, triesLeft - 1); });
+}
+
+// YES only means that the engine started. It closes the profile's tabs first, and keeps the profile if someone chooses to
+// stay on a page with unsaved changes. So its logins go once the profile is gone.
+static BOOL ArcModDeleteProfile(id self, SEL _cmd, NSString *profile, NSError **error) {
+	BOOL started = originalDeleteProfile(self, _cmd, profile, error);
+	if (!started || ![profile isKindOfClass:NSString.class]) return started;
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	gProfilesListed = YES; // or the first list would call this one off
+	// Still listed when an earlier try in this session was called off.
+	if (!ArcModIsDeleting(profile)) [defaults setObject:[([defaults stringArrayForKey:kDeletingKey] ?: @[]) arrayByAddingObject:profile] forKey:kDeletingKey];
+	dispatch_async(dispatch_get_main_queue(), ^{ ArcModAwaitDeletion(self, profile, 120); });
+	return started;
+}
+
 static void ArcModKeepTending(void);
 
 static NSHashTable *ArcModPendingPages(void) {
@@ -916,6 +1024,17 @@ void ArcModInstallSafariStreaming(void) {
 	originalGoBack = (id (*)(id, SEL))ArcModReplace(navigation, @"goBack", (IMP)ArcModGoBack);
 	originalGoForward = (id (*)(id, SEL))ArcModReplace(navigation, @"goForward", (IMP)ArcModGoForward);
 	originalReload = (id (*)(id, SEL))ArcModReplace(navigation, @"reload", (IMP)ArcModReload);
+	SEL deleteProfile = NSSelectorFromString(@"deleteBrowserContext:error:");
+	Class application = NSClassFromString(@"ArcBrowserApplication");
+	Method method = application ? class_getInstanceMethod(application, deleteProfile) : NULL;
+	Method profiles = application ? class_getInstanceMethod(application, NSSelectorFromString(@"availableBrowserContextAttributes")) : NULL;
+	if (method && strcmp(method_getTypeEncoding(method), "B32@0:8@16^@24") == 0 && profiles && strcmp(method_getTypeEncoding(profiles), "@16@0:8") == 0) {
+		originalProfiles = (NSArray *(*)(id, SEL))method_setImplementation(profiles, (IMP)ArcModProfiles);
+		originalDeleteProfile = (BOOL (*)(id, SEL, NSString *, NSError **))method_setImplementation(method, (IMP)ArcModDeleteProfile);
+	}
+	// What an earlier session couldn't remove. WebKit doesn't start for this unless there is something.
+	if ([NSUserDefaults.standardUserDefaults stringArrayForKey:kRemovedStoresKey].count)
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModRemoveStores(1); });
 	for (NSString *name in @[@"ArcModProtectedMediaFailed", @"ArcModProtectedMediaPlayed"]) {
 		BOOL played = [name hasSuffix:@"Played"];
 		[NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {

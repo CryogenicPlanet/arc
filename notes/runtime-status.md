@@ -109,6 +109,29 @@ that fails without it.
     pages in a split asking at once, a pop-up's dialog, and closing the window. prompt() was never handled and still
     answers null.
 
+- **Deleting a profile left its Netflix, Spotify and other logins from Safari's engine on disk.** Arc deletes a profile
+  with `-[ArcBrowserApplication deleteBrowserContext:error:]`, but that only starts it: Chromium closes the profile's tabs
+  first and keeps the profile when someone stays on a page with unsaved changes. So ArcMod waits until the profile is off
+  the engine's list (`availableBrowserContextAttributes`, for 2 minutes, and whenever Arc asks for that list). Then it
+  closes that profile's pages in Safari's engine, empties their WebKit data store and removes it. The first list after a
+  launch settles what an earlier session left: a profile that's gone loses its logins, and one that's still there keeps
+  them and isn't waited for any more.
+  - WebKit refuses to remove a store that's in use, so ArcMod tries for 30 s and again 10 s after each launch
+    (`ArcModSafariStreamingRemovedStores` lists what's left). Before macOS 14 all profiles share one store, which stays.
+  - Checks: "a profile whose deletion is called off at "Leave site?" keeps its logins in Safari's engine" and "deleting a
+    profile deletes its logins in Safari's engine, also with a page open there". They move the test app's space to a new
+    profile by editing `StorableSidebar.json` and call the engine directly, as Arc's settings do last. Arc first moves the
+    profile's tabs elsewhere, and the checks don't. If Arc itself trips over a space whose profile is gone, that's the
+    check's doing.
+- **Clear Browsing Data still leaves those logins.** Arc opens Chromium's own page for it
+  (`settings/clearBrowserData`), so the app never learns what was cleared. The one thing the engine reports,
+  `browserContext:didDeleteHistory:`, comes for history only, and clearing history alone mustn't sign anyone out. Two
+  ways to do it: (1) Arc Engine watches Chromium's `BrowsingDataRemover` and posts a notification with the profile, what
+  was cleared, from when, and for which sites, and ArcMod clears the same from the store (cookies, cache and site
+  storage map to `WKWebsiteDataStore` types, and `removeDataOfTypes:modifiedSince:` takes the start time). This is the
+  right one: it needs an engine release, and a check that "last hour" and "all time" both work. (2) A "Clear Safari's
+  logins" button in Settings → ArcMod, which needs no engine change but which people have to know about.
+
 ## Agent sessions
 
 `--agent <slug>` creates separate app/data/preferences ownership and routes

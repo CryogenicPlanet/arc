@@ -17,6 +17,21 @@ static void Require(BOOL condition, const char *what) {
 - (NSString *)arcmodProfileInstance { return @"test"; }
 @end
 
+@interface TestProfile : NSObject
+@property(nonatomic, copy) NSString *directoryBasename;
+@end
+@implementation TestProfile
+@end
+static NSArray *Profiles(NSArray<NSString *> *names) {
+	NSMutableArray *all = [NSMutableArray new];
+	for (NSString *name in names) {
+		TestProfile *profile = [TestProfile new];
+		profile.directoryBasename = name;
+		[all addObject:profile];
+	}
+	return all;
+}
+
 int main(void) {
 	@autoreleasepool {
 		[NSApplication sharedApplication];
@@ -64,6 +79,23 @@ int main(void) {
 		Require([ArcModShortened(@"Hello\nthere") isEqualToString:@"Hello\nthere"], "an ordinary text was changed");
 		Require(ArcModShortened([@"" stringByPaddingToLength:5000 withString:@"\n" startingAtIndex:0]).length < 30 && ArcModShortened([@"" stringByPaddingToLength:5000 withString:@"a" startingAtIndex:0]).length == 1001, "a long text has to be cut");
 		puts("Safari streaming: a dialog names its site, and a page can be stopped from asking.");
+
+		NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+		[defaults setObject:@"A" forKey:kStoreKey];
+		[defaults setObject:@{@"Profile 1": @"B", @"Profile 2": @"C"} forKey:kStoresKey];
+		Require([ArcModForgetStore(@"Profile 1") isEqualToString:@"B"], "the deleted profile's store isn't found");
+		Require([[defaults dictionaryForKey:kStoresKey] isEqual:@{@"Profile 2": @"C"}] && [[defaults stringForKey:kStoreKey] isEqualToString:@"A"], "another profile lost its logins");
+		Require(!ArcModForgetStore(@"Profile 1") && !ArcModForgetStore(@"Profile 9"), "a profile without a store has nothing to remove");
+		Require([ArcModForgetStore(@"Default") isEqualToString:@"A"] && ![defaults stringForKey:kStoreKey], "the first profile's store is kept elsewhere, and stayed");
+		Require([[defaults stringArrayForKey:kRemovedStoresKey] isEqual:(@[@"B", @"A"])], "a store isn't kept on the list until its folder is gone");
+		[defaults setObject:@[@"Profile 1", @"Profile 2"] forKey:kDeletingKey];
+		Require(ArcModTakeDeleted(@[], YES).count == 0 && ArcModTakeDeleted(nil, YES).count == 0 && ArcModTakeDeleted(@[@"no profile"], YES).count == 0, "an unusable list mustn't count as deleted");
+		Require([ArcModTakeDeleted(Profiles(@[@"Default", @"Profile 2"]), NO) isEqual:@[@"Profile 1"]], "a profile that's gone isn't noticed, or one that was kept is");
+		Require(ArcModTakeDeleted(Profiles(@[@"Default", @"Profile 2"]), NO).count == 0 && ArcModIsDeleting(@"Profile 2"), "a kept profile has to keep its logins");
+		Require([ArcModTakeDeleted(Profiles(@[@"Default"]), NO) isEqual:@[@"Profile 2"]] && !ArcModIsDeleting(@"Profile 2"), "a later deletion isn't noticed");
+		[defaults setObject:@[@"Profile 1", @"Profile 2"] forKey:kDeletingKey];
+		Require([ArcModTakeDeleted(Profiles(@[@"Default", @"Profile 2"]), YES) isEqual:@[@"Profile 1"]] && !ArcModIsDeleting(@"Profile 2"), "a deletion that was called off is still waited for after a restart");
+		puts("Safari streaming: a deleted profile takes only its own logins along, and only once it's gone.");
 	}
 	return 0;
 }

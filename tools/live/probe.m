@@ -3,6 +3,7 @@
 // Commands arrive as JSON in $ARCMOD_PROBE/in and answers go to $ARCMOD_PROBE/out, one at a time.
 // The test build gets a clipboard of its own, and page context menus are answered without opening.
 #import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -287,6 +288,40 @@ static NSDictionary *browserState(id page) {
   return ([page respondsToSelector:state] ? ((id (*)(id, SEL))objc_msgSend)(page, state) : nil) ?: @{};
 }
 
+// A new Chromium profile, its deletion with the engine call that Arc's settings use, and its logins in Safari's engine.
+// The engine doesn't look at the object these are sent to.
+static NSString *newProfile;
+static NSNumber *safariStoreExists, *safariLogins; // nil: not looked yet
+static NSDictionary *safariData(NSDictionary *request) API_AVAILABLE(macos(14.0)) {
+  id application = [NSClassFromString(@"ArcBrowserApplication") alloc];
+  NSString *step = request[@"step"], *profile = request[@"profile"];
+  if ([step isEqual:@"make"]) {
+    SEL create = NSSelectorFromString(@"createBrowserContext:isHidden:type:completion:error:");
+    if (![application respondsToSelector:create]) return @{};
+    ((BOOL (*)(id, SEL, NSString *, BOOL, NSUInteger, void (^)(id), NSError **))objc_msgSend)(application, create, @"Live test", NO, 0, ^(id context) {
+      newProfile = [[context valueForKey:@"id"] valueForKey:@"directoryBasename"];
+    }, NULL);
+  }
+  if ([step isEqual:@"delete"])
+    return @{@"deleted": @(((BOOL (*)(id, SEL, NSString *, NSError **))objc_msgSend)(application, NSSelectorFromString(@"deleteBrowserContext:error:"), profile, NULL))};
+  if ([step isEqual:@"look"]) {
+    safariStoreExists = safariLogins = nil;
+    NSUUID *store = [[NSUUID alloc] initWithUUIDString:request[@"store"]];
+    [WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *identifiers) {
+      safariStoreExists = @(store && [identifiers containsObject:store]);
+      // Asking for a store makes it, so only for one that's there.
+      if (!safariStoreExists.boolValue) { safariLogins = @0; return; }
+      WKWebsiteDataStore *data = [WKWebsiteDataStore dataStoreForIdentifier:store];
+      [data.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+        (void)data;
+        safariLogins = @([[cookies valueForKey:@"name"] containsObject:@"login"]);
+      }];
+    }];
+  }
+  NSArray *profiles = ((NSArray *(*)(id, SEL))objc_msgSend)(application, NSSelectorFromString(@"availableBrowserContextAttributes"));
+  return @{@"profile": newProfile ?: @"", @"profiles": [profiles valueForKey:@"directoryBasename"] ?: @[], @"exists": safariStoreExists ?: NSNull.null, @"login": safariLogins ?: NSNull.null};
+}
+
 static void addTexts(NSView *view, NSMutableArray *texts) {
   if ([view isKindOfClass:NSTextField.class] && ((NSTextField *)view).stringValue.length) [texts addObject:((NSTextField *)view).stringValue];
   for (NSView *child in view.subviews) addTexts(child, texts);
@@ -480,6 +515,10 @@ static NSDictionary *answer(NSDictionary *request) {
     if (took && [type isEqual:@"text"]) [NSApp sendAction:@selector(selectAll:) to:focusedWindow.firstResponder from:nil];
     id answers = [NSApp targetForAction:NSSelectorFromString(@"copyAction:") to:nil from:nil];
     return @{@"focused": @(took), @"window": NSStringFromClass(focusedWindow.class), @"keyboard": NSStringFromClass(focusedWindow.firstResponder.class) ?: @"", @"copy": answers ? NSStringFromClass([answers class]) : @"nothing"};
+  }
+  if ([action isEqual:@"safariData"]) {
+    if (@available(macOS 14.0, *)) return safariData(request);
+    return @{@"old": @YES};
   }
   // What the sheet on a window says.
   if ([action isEqual:@"sheet"]) {
