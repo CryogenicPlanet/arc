@@ -105,7 +105,8 @@ const update = async (args: ReadonlySet<string>): Promise<void> => {
 
   if (needsSource) {
     const branch = git("rev-parse", "--abbrev-ref", "HEAD").out;
-    if (branch !== "master") throw new Error(`check out master first (this checkout is on ${branch})`);
+    // "HEAD": the README's checkout of a release, which can move on to the next one.
+    if (branch !== "master" && branch !== "HEAD") throw new Error(`check out master first (this checkout is on ${branch})`);
     if (git("status", "--porcelain", "--untracked-files=no").out) throw new Error("this checkout has local changes; commit or stash them first");
     if (!git("merge-base", "--is-ancestor", "HEAD", latest.tag).ok) {
       throw new Error(`${branch} has commits that aren't in ${latest.tag}; update it yourself (git merge ${latest.tag})`);

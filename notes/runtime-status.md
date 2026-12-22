@@ -71,6 +71,21 @@ that fails without it.
   ArcMod → Update to vX, press Update, then Cancel while it downloads. The window has to close within a few seconds, no
   `arcmod-install.sh` or `curl` may still run, nothing named `.ArcMod-*` may be left, and Update has to work again.
 
+- **Building from source needed `--untested`.** The builder asked for live test results, which stay on the Mac that ran
+  them. A checkout of a release now builds without them: `tested` in `resources/engine-release.json` records which engine
+  (its SHA-256) and which app (a hash of everything of ArcMod's own that ends up in it, `appFiles` in
+  `tools/engine-gate.ts`) went through the live tests together, and both have to match. Everything else needs a passing
+  full run on that Mac or `--untested`, and the message says what's missing: another engine, one that was just pinned,
+  `--dist`, a partial run, and app changes that aren't the released ones, so also a checkout of `master` with unreleased
+  commits. A failed run of the released pair stops it too.
+  - Making a release: once the live tests have passed, put the pair in `tested`. `tools/build-dmg.ts` refuses to build a
+    versioned release while it's wrong, and prints the right one.
+  - The value for v0.2.4 is computed from its tag with today's list of files. No checkout can match it, because the
+    builder itself counts and has changed since. v0.2.4 has the old builder, so its own checkout still needs
+    `--untested`; all of this holds from the next release on.
+  - Check, in a fresh clone of a release with no `build/live-tests`: `bun tools/build-mod.ts --engine release --stage-only
+    --debug` has to build. With one line changed in `mods/`, it has to refuse.
+
 ## Agent sessions
 
 `--agent <slug>` creates separate app/data/preferences ownership and routes
