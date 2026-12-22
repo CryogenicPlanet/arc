@@ -160,8 +160,8 @@ too, but hasn't been tested.
 
 - **Running** (engine `7bd89a8f` to `71c5cb72`, branch `links-in-groups`, not released): the copy joins its page's
   window, as Arc's engine does it (recorded 2026-12-22): right after the page, not active, same tab group and size,
-  opened by the active tab, and without telling the app about a new tab. Reviewed; the engine is being built and
-  hasn't been run.
+  opened by the active tab, and without telling the app about a new tab. Reviewed, built
+  and checked live on 2026-12-22 (engine `4C4C4447-5555-3144-A158-86B20768851E`, which also has `2433d740`).
   The first full build failed at 03:56 on 2026-12-22. The compiler found it: the build folder still had
   `tab_strip_model.cc` from an earlier version of the patches, and the build script didn't reset files that the final
   version no longer touches. The patches themselves had only been syntax-checked, on a clean copy, which can't show
@@ -176,26 +176,28 @@ too, but hasn't been tested.
 - **Running** (same engine commits): an incognito page is never added to an ordinary window. Review found that the
   engine didn't check. Forcing it on the old engine put the page there. We haven't seen Arc's app do it.
 - **Running** (`89d5605`): live checks on the tab an action started from, for each kind of tab, and after every group
-  of checks, that each page on screen belongs to a window. They fail on the old engine, and haven't run on the new
-  one.
+  of checks, that each page on screen belongs to a window. They fail on the old
+  engine and pass on the new one: 25 passed, 0 failed.
 - **Running** (first part in `78e280b`, not merged): a problem recorder for the maintainer's own build, off by default,
   which keeps the last few steps and says where a click or scroll got lost. The first part, for scrolling, has run
   live: 9 of 12 checks passed in a run that was cut off, two of the rest had passed on the same build earlier, and the
   Peek check failed because the test opened an ordinary tab. Its report on a tab has never run live.
-- **Planned:** the same checks for the other ways Arc asks for a copy: Duplicate, Back and Forward into a new tab,
-  Reload into a new tab, and a page picked from the history menu.
+- **Planned:** live checks for the other ways Arc asks for a copy. A one-time script tried them on the new engine, from a
+  favorite, a pinned tab and a normal tab: Duplicate in the sidebar menu, and Command-click on Back and on Forward, each
+  give a copy with a window, and its links open. Reload into a new tab and a page picked from the history menu are
+  untested, because the script couldn't reach them.
 
 ### Checks
 
 | Check | Test build of v0.2.4, before the fix | With the fix |
 |---|---|---|
-| Favorite, pinned tab, pinned tab in a folder: Open Link in Split View, another tab, back | all 3 fail | not run yet |
-| The same for New Tab, New Window and Little Arc, and all four from a normal tab | pass | not run yet |
-| A page given to a closed window, for each kind of tab: link, page menu, full screen | all 4 fail | not run yet |
-| An incognito page stays out of an ordinary window | fails | not run yet |
-| A copy made while the tabs change goes next to its page | fails | not run yet |
-| A page that comes while a window asks whether it may close, and the close is cancelled | passes | not run yet |
-| After every group: each page on screen belongs to a window | fails | not run yet |
+| Favorite, pinned tab, pinned tab in a folder: Open Link in Split View, another tab, back | all 3 fail | passes |
+| The same for New Tab, New Window and Little Arc, and all four from a normal tab | pass | passes |
+| A page given to a closed window, for each kind of tab: link, page menu, full screen | all 4 fail | passes |
+| An incognito page stays out of an ordinary window | fails | passes |
+| A copy made while the tabs change goes next to its page | fails | passes |
+| A page that comes while a window asks whether it may close, and the close is cancelled | passes | passes |
+| After every group: each page on screen belongs to a window | fails | passes |
 
 **Not covered:** a shortcut the page doesn't use, such as ⌘F, because the checks send no keystrokes.
 
