@@ -130,6 +130,11 @@ const rules: readonly Rule[] = [
   [/^AppleScript: (command count|get .* of tab|get active tab)/, covered("no", "AppleScript: count and read tabs", "the values")],
   [/^AppleScript: (get .* of (window|application)|window elements)/, covered("no", "AppleScript: read windows and the app", "the values")],
   // From outside the app.
+  [/^outside: a https?: address that starts Arc$/, covered("ArcMod allows it", "a link starts ArcMod, and macOS brings the window back", "the page is on screen once, its links work, and so does the tab from before")],
+  [/^outside: a .* file that starts Arc$/, covered("no", "a file starts ArcMod", "the page is on screen, and the tab from before works")],
+  [/^outside: a arcBrowser: address that starts Arc$/, covered("no", "arcBrowser://max-preferences starts ArcMod and opens Settings", "the settings window")],
+  [/^outside: a mailto: address that starts Arc$/, none("no", "it would open this Mac's mail app")],
+  [/^outside: activity .* that starts Arc$/, gap("no", "a page from another device that starts Arc: the test can only hand one over once the app runs")],
   [/^outside: a https?: address$/, covered("ArcMod allows it", "Little Arc, then move the page to the sidebar", "the page shows in Little Arc")],
   [/^outside: a mailto: address$/, none("no", "it would open this Mac's mail app")],
   [/^outside: a arcBrowser: address$/, covered("no", "arcBrowser://max-preferences opens Settings", "the settings window")],

@@ -189,7 +189,7 @@ const freePort = async (): Promise<void> => {
   process.kill(Number(pid), "SIGKILL");
   if (await waitFor(() => portOwner() === "" ? true : undefined, 10) === undefined) throw new Error(`an earlier test app (${pid}) still holds port ${port}`);
 };
-export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean>> } = {}, tries = 3): Promise<void> => {
+export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean>>; readonly opening?: readonly string[] } = {}, tries = 3): Promise<void> => {
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
   await stop();
@@ -206,7 +206,10 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   // is for a start after quit(), where the open tab has to come back as it does in the everyday app.
   output(["defaults", "write", bundleId, "ApplePersistenceIgnoreState", "-bool", options.restore === true ? "NO" : "YES"]);
   const rules = output(["/usr/libexec/PlistBuddy", "-c", "Print :ArcModHostResolverRules", join(app, "Contents/Info.plist")]);
-  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, app, "--args", "--use-mock-keychain",
+  // `opening`: links or files that another app opens while the browser isn't running, so they start it. A Little Arc may
+  // then be its only window.
+  const opening = options.opening ?? [];
+  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, ...(opening.length === 0 ? [app] : ["-a", app, ...opening]), "--args", "--use-mock-keychain",
     "--no-default-browser-check", "--disable-sync", "--disable-background-networking", "--disable-backgrounding-occluded-windows", `--host-resolver-rules=${rules}`,
     ...(options.debuggingPort === false ? [] : ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`]), "--enable-unsafe-extension-debugging", "--enable-logging=stderr", ...(options.args ?? [])]);
   // Without the port, as the everyday app runs: only a window to wait for, and the checks can't use the page protocol.
@@ -218,7 +221,7 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   }
   // A window restored with only pinned tabs has no loaded page yet, so this asks for the port, not for pages.
   const answers = async (): Promise<boolean> => await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) }).then((reply) => reply.ok, () => false);
-  const ready = await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") && await answers() ? true : undefined, 25);
+  const ready = await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow" || opening.length > 0 && window.class === "Arc.LittleBrowserWindow") && await answers() ? true : undefined, 25);
   // Right after an earlier test app was killed, the next one sometimes can't open the port. That says nothing about the
   // browser, so try again. No window while the port is open is a real failure.
   if (ready === undefined && tries > 1 && processId() !== undefined && portOwner() === "") return await start(options, tries - 1);

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserWindows, clickLink, linkOpens, markOf, rightClick, selectTab, shownPage, splitIsShown, tabId, tabPlaces, withPlaces, type Group, type TabPlace } from "./checks";
 import { finalApp } from "../build-paths";
-import { bundleId, closeTab, openFromOutside, openTab, probe, start, targets, tell, waitFor, watch, windows, type Page } from "./harness";
+import { bundleId, closeTab, isVisible, openFromOutside, openTab, probe, quit, start, targets, tell, waitFor, watch, windows, type Page } from "./harness";
 import menuInventory from "../../resources/shortcut-menu-inventory.json";
 import { offReason, type MenuState } from "./off-items";
 
@@ -268,6 +268,67 @@ const closeExtraWindows = async (): Promise<void> => {
   }, 8);
 };
 
+// Each of these pages is open once, and a person can get to it: it's on screen or it has a tab in the sidebar.
+const allOpen = async (parts: readonly string[]): Promise<string | undefined> => {
+  for (const part of parts) {
+    const wrong = await pageOpens(part);
+    if (wrong !== undefined) return wrong;
+  }
+  // A later one may take the place of an earlier one.
+  await Bun.sleep(1500);
+  await probe({ do: "focus" });
+  const listed = await tabs();
+  for (const part of parts) {
+    const [found, ...more] = (await targets()).filter((target) => target.type === "page" && target.url.includes(part));
+    if (found === undefined) return `${part} opened and went away again`;
+    if (more.length > 0) return `${part} is open ${more.length + 1} times`;
+    if (!await isVisible(found) && !listed.some((tab) => tab.url.includes(part))) return `${part} is neither on screen nor in the sidebar`;
+  }
+  return undefined;
+};
+// A link or file that another app opens while ArcMod isn't running, which starts it. Arc keeps these aside until its
+// windows are back (AppState.urlsToOpenAfterStateRestoration) and opens them then, a path that a running Arc never uses.
+// macOS brings the windows back only if "Close windows when quitting an application" is off, so both ways are tried.
+export const startedByLink: Group = { name: "links that start ArcMod", run: async (site, report) => {
+  const folder = mkdtempSync(join(tmpdir(), "arcmod-live-"));
+  const file = join(folder, "starts.html");
+  writeFileSync(file, "<title>starts</title>starts");
+  const link = (mark: string): string => `${site.url}/menu?${mark}`;
+  const cases: readonly { readonly name: string; readonly opening: readonly string[]; readonly parts: readonly string[]; readonly restore: boolean; readonly windowless?: boolean }[] = [
+    { name: "a link starts ArcMod, and macOS brings the window back", opening: [link("starts-1")], parts: ["starts-1"], restore: true },
+    { name: "a link starts ArcMod, and macOS doesn't bring the window back", opening: [link("starts-2")], parts: ["starts-2"], restore: false },
+    { name: "a link starts ArcMod after every window was closed", opening: [link("starts-3")], parts: ["starts-3"], restore: true, windowless: true },
+    { name: "a file starts ArcMod", opening: [file], parts: ["starts.html"], restore: true },
+    { name: "two links at once start ArcMod", opening: [link("starts-4"), link("starts-5")], parts: ["starts-4", "starts-5"], restore: true },
+  ];
+  for (const one of cases) {
+    await start({ restore: one.restore });
+    (await openTab(link("before"))).close();
+    if (one.windowless === true) await waitFor(async () => { if (await browserWindows() === 0) return true; await tell("close front window"); await Bun.sleep(600); return undefined; }, 15);
+    const wrong = !await quit() ? "it didn't quit" : await start({ keepData: true, restore: one.restore, opening: one.opening }).then(() => undefined, (error: unknown) => `it didn't start: ${String(error)}`);
+    report(await watch(one.name, async () => {
+      if (wrong !== undefined) return wrong;
+      const problem = await allOpen(one.parts);
+      if (problem !== undefined) return problem;
+      const last = await shownPage(one.parts.at(-1) ?? "");
+      if (last === undefined) return "it isn't on screen";
+      const works = one.opening.includes(file) || await linkOpens(last, clickLink);
+      last.close();
+      if (!works) return "a link in its page does nothing";
+      if (one.windowless === true) return undefined;
+      // The tab from before has to be there still, and work.
+      const before = (await tabs()).find((tab) => tab.url.includes("/menu?before"));
+      return before === undefined ? "the tab from before is gone" : await tabWorks(before, false);
+    }));
+  }
+  await start({ restore: true });
+  const quitFirst = await quit();
+  const settings = quitFirst ? await start({ keepData: true, restore: true, opening: ["arcBrowser://max-preferences"] }).then(() => undefined, (error: unknown) => `it didn't start: ${String(error)}`) : "it didn't quit";
+  report(await watch("arcBrowser://max-preferences starts ArcMod and opens Settings", async () =>
+    settings ?? (await waitFor(async () => (await picture()).settings ? true : undefined, 8) === undefined ? "no settings window opened" : undefined)));
+  rmSync(folder, { recursive: true, force: true });
+} };
+
 // Files, addresses and pages handed over by macOS or another app, with Arc already running. `open -a` names the test
 // app, so nothing else on the Mac is asked.
 const pdf = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
@@ -285,8 +346,7 @@ export const fromOutside: Group = { name: "opened from outside", run: async (sit
   await start();
   report(await watch("three files opened at once are all open", async () => {
     openInApp(join(folder, "one.html"), join(folder, "two.html"), join(folder, "three.html"));
-    const missing = (await Promise.all(["one.html", "two.html", "three.html"].map(async (file) => await pageOpens(file)))).filter((wrong) => wrong !== undefined);
-    return missing.length === 0 ? undefined : missing.join(", ");
+    return await allOpen(["one.html", "two.html", "three.html"]);
   }));
   report(await watch("a page handed over from another device", async () => { await probe({ do: "handoff", url: `${site.url}/next?handoff` }); return await pageOpens("?handoff"); }));
   report(await watch("arcBrowser://max-preferences opens Settings", async () => {
@@ -400,4 +460,4 @@ const sharing: Group = { name: "sharing without an account", run: async (site, r
   }));
 } };
 
-export const entryGroups: readonly Group[] = [everyMenu, sameResult, sharing, fromOutside, settingsPanes, scripting];
+export const entryGroups: readonly Group[] = [everyMenu, sameResult, sharing, startedByLink, fromOutside, settingsPanes, scripting];

@@ -126,11 +126,16 @@ const appleScript = (): readonly EntryPoint[] => {
 const infoPlist = (): readonly EntryPoint[] => {
   const text = Bun.spawnSync(["plutil", "-convert", "json", "-o", "-", join(root, "resources/Info.plist")]).stdout.toString();
   const info = JSON.parse(text) as { readonly CFBundleURLTypes: readonly { readonly CFBundleURLSchemes: readonly string[] }[]; readonly CFBundleDocumentTypes: readonly { readonly LSItemContentTypes: readonly string[] }[]; readonly NSUserActivityTypes: readonly string[] };
-  return [
-    ...info.CFBundleURLTypes.flatMap((type) => type.CFBundleURLSchemes).map((scheme) => entry("outside", `a ${scheme}: address`, `${scheme}:`, "Info.plist")),
-    ...info.CFBundleDocumentTypes.flatMap((type) => type.LSItemContentTypes).map((type) => entry("outside", `a ${type} file`, type, "Info.plist")),
-    ...info.NSUserActivityTypes.map((type) => entry("outside", `activity ${type}`, type, "Info.plist")),
+  const accepted: readonly (readonly [name: string, route: string])[] = [
+    ...info.CFBundleURLTypes.flatMap((type) => type.CFBundleURLSchemes).map((scheme) => [`a ${scheme}: address`, `${scheme}:`] as const),
+    ...info.CFBundleDocumentTypes.flatMap((type) => type.LSItemContentTypes).map((type) => [`a ${type} file`, type] as const),
+    ...info.NSUserActivityTypes.map((type) => [`activity ${type}`, type] as const),
   ];
+  // Each of them can also start Arc, which then opens it by another path.
+  return accepted.flatMap(([name, route]) => [
+    entry("outside", name, route, "Info.plist"),
+    entry("outside", `${name} that starts Arc`, "AppState.urlsToOpenAfterStateRestoration", "Info.plist"),
+  ]);
 };
 
 const addresses = (): readonly EntryPoint[] => [...new Set([...read("dump/strings.txt").matchAll(/^.*?((?:arc|chrome):\/\/[\w./-]+)/gm)].map((found) => (found[1] ?? "").replace(/\.$/, "")))]
