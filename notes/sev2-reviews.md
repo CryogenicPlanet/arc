@@ -112,7 +112,8 @@ were also shown as chrome://. Based on reading Arc's app. **Workaround:** type t
 
 - **Running** (`a0e66e0`): "arc:// addresses" in the live tests opens every built-in page by both addresses, and covers back,
   forward, reload and restart, extensions, and 18 ways a web page could try to open one. Passes on the new
-  engine: 90 passed, 0 failed. That it fails on the old engine is expected, not confirmed; the check on a page's source should pass there.
+  engine: 90 passed, 0 failed. For 10 of the 67 pages, such as `welcome` and
+  `dino`, chrome:// shows no normal page either, so there it only shows that both addresses do the same. That it fails on the old engine is expected, not confirmed; the check on a page's source should pass there.
 - **Planned:** list every address built into Arc's app and check that each one opens. A suggestion, not agreed yet.
 
 ## 2026-12-22: a favorite's links, shortcuts and full screen stopped working
