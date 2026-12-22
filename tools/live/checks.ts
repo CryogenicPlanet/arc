@@ -1458,6 +1458,37 @@ const copying: Group = { name: "Edit > Copy", run: async (site, report) => {
   await start();
 } };
 
+// Safe Browsing asks Google for its lists with the key in Arc's executable. If Google ever refuses that key, warnings
+// stop and nothing says so. The other checks run without background downloads, so only this group has the lists.
+// It needs the internet: the test page is Google's own and harmless.
+const safeBrowsing: Group = { name: "Safe Browsing", run: async (site, report) => {
+  const testPage = "https://testsafebrowsing.appspot.com/s/phishing.html";
+  await start({ googleUpdates: true, args: ["--safebrowsing-fast-initial-lists-update"] });
+  report(await watch("a known phishing page gets the red warning", async () => {
+    const reachable = await fetch(testPage, { signal: AbortSignal.timeout(10_000) }).then((reply) => reply.ok, () => false);
+    if (!reachable) return "this Mac can't reach Google's test page, so nothing was checked";
+    // The first list comes 10 to 20 seconds after the start and takes a while to arrive. Until then the page just opens.
+    const warning = await waitFor(async () => {
+      const page = await openTab(testPage);
+      const shown = await page.evaluate("typeof loadTimeData==='object'&&loadTimeData.getString('type')==='SAFEBROWSING'?getComputedStyle(document.body).backgroundColor:''");
+      page.close();
+      if (typeof shown === "string" && shown !== "") return shown;
+      await closeTab(page.target);
+      await Bun.sleep(5000);
+      return undefined;
+    }, 180);
+    if (warning === undefined) return "the page opened without a warning for 3 minutes: no lists from Google, or they aren't used";
+    const color = (warning.match(/\d+/g) ?? []).slice(0, 3).map((part) => Number(part).toString(16).padStart(2, "0")).join("");
+    return await onScreen(color, 0.3) ? undefined : `the warning is loaded but not on screen (${warning})`;
+  }));
+  report(await watch("an ordinary page opens without a warning", async () => {
+    const page = await openTab(`${site.url}/color/20c040`);
+    page.close();
+    return await onScreen("20c040", 0.3) ? undefined : "the page isn't on screen";
+  }));
+  await start();
+} };
+
 // Things Arc does only for a signed-in user, although they need no account. ArcMod turns them on (tools/patch-local-mode.ts).
 const withoutAccount: Group = { name: "Arc without an account", run: async (site, report) => {
   const menu = async (): Promise<readonly MenuItem[]> => ((await probe({ do: "menuBar" }))?.items ?? []) as readonly MenuItem[];
@@ -1825,7 +1856,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions];
+export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, safeBrowsing, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

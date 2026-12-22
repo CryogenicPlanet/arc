@@ -136,6 +136,15 @@ that fails without it.
   the blocked list. They are now; `notes/local-mode.md` says what Arc uses each for. Unit tests cover the list and the
   refusal. No live check: Arc only sends either when someone uses its bug reporter or records a trace.
 
+- **Nothing checked that Safe Browsing works.** Chromium gets its lists from Google with the key Arc's executable sets
+  (`GOOGLE_API_KEY`, 0x100003138). If Google ever refuses it, warnings stop without a sign. The live tests couldn't notice:
+  the harness starts the app with `--disable-background-networking`, which turns list updates off. The new group
+  `Safe Browsing` starts it without that switch (`start({ googleUpdates: true })`), and with Chromium's
+  `--safebrowsing-fast-initial-lists-update`, which asks for the first list after 10 to 20 s instead of 1 to 5 minutes and
+  changes nothing else. It then opens Google's harmless test page until the red warning is on screen, for up to 3 minutes,
+  and checks that an ordinary page still opens. It's part of the normal run, so that run needs the internet now; without
+  it, the check fails and says so. To see it fail, start it without `googleUpdates`.
+
 Two reports turned out wrong when checked against the code. Each has a live check now, not run yet, that would show it:
 
 - **"Copy URL as Quote copies an arc.net link": it doesn't.** The command writes `"quote"`, an empty line and the page's
