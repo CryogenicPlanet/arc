@@ -83,8 +83,12 @@ person first), hidden buttons on Chromium's own pages, and anything that needs a
 
 **Detection:** another user, who asked about `arc://password-manager/passwords` on 2026-12-22 (time not recorded). The
 cause was then found by reading the code. The first release with it is v0.2.0 (2026-12-20), the first on our engine; that
-comes from the release history, the old releases weren't tested. **Why our checks missed it:** they opened built-in pages
+comes from the release history. A test build of v0.2.4 without the fix has it; the released versions weren't tested. **Why our checks missed it:** they opened built-in pages
 only with chrome:// addresses, accepted either kind, and never looked at the address Arc is given.
+
+**Seen in the app (2026-12-22):** the password manager, extensions, search engine settings, Settings help and a history
+search, each opened by both addresses. Without the fix, every arc:// address gave an empty tab called "Untitled", and
+every chrome:// address opened its page. Arc's own engine opens the page by either address and calls it arc://.
 
 **Impact (a guess):** anyone on v0.2.0 to v0.2.3 who types an arc:// address, or uses one of Arc's own links to one. The
 app contains arc:// addresses for the password manager, search engine settings, extensions, Settings help and history
@@ -111,9 +115,9 @@ were also shown as chrome://. Based on reading Arc's app. **Workaround:** type t
 **Structural fixes**
 
 - **Running** (`a0e66e0`): "arc:// addresses" in the live tests opens every built-in page by both addresses, and covers back,
-  forward, reload and restart, extensions, and 18 ways a web page could try to open one. Passes on the new
-  engine: 90 passed, 0 failed. For 10 of the 67 pages, such as `welcome` and
-  `dino`, chrome:// shows no normal page either, so there it only shows that both addresses do the same. That it fails on the old engine is expected, not confirmed; the check on a page's source should pass there.
+  forward, reload and restart, extensions, and 18 ways a web page could try to open one. Passes on the
+  new engine: 90 passed, 0 failed. For 10 of the 67 pages, such as `welcome` and `dino`, chrome:// shows no normal page
+  either, so there it only shows that both addresses do the same. The group itself hasn't run on the old engine.
 - **Planned:** list every address built into Arc's app and check that each one opens. A suggestion, not agreed yet.
 
 ## 2026-12-22: a favorite's links, shortcuts and full screen stopped working
@@ -277,7 +281,7 @@ commands in the File menu.
   app (2026-12-22, engine `4C4C4447-5555-3144-A158-86B20768851E`).
 - **Running** (`aac4429`): "Dock menu: …" in the live tests asks for the menu as macOS does, expects both items to be
   usable, presses each, and expects a new ordinary or incognito window, with a window open and with none. All
-  four pass with the fix. Not run on the old app yet, so it isn't shown that they fail without it.
+  four pass with the fix, and all four fail without it, because the item is greyed out.
 
 **Structural fixes**
 
@@ -285,7 +289,7 @@ commands in the File menu.
   delegate while it runs, and fails for a refused one that isn't on a short list of known ones, whichever menu uses
   it. Its first run failed on `handleScreenParametersDidChange`, which macOS calls when the
   screens change and no menu uses. That was a fault in the check, corrected in `22d325b`; it
-  has passed since.
+  has passed since. Without the fixes it names exactly the three commands that were missing: the two here and Copy.
 - **Running** (branch `entry-points`): a list of every way into the app, the Dock menu included, and a check that
   tries each one. Being written.
 
@@ -299,23 +303,25 @@ Looked at for the same mistake, by reading Arc's code:
 | Status menu | Arc has none |
 | Help Center, Contact the Team, Boost Gallery, Record Trace | Still refused, on purpose: they belong to Arc's services |
 
-## 2026-12-22: Edit > Copy may be off outside browser windows
+## 2026-12-22: Edit > Copy was off in Developer Tools and in questions
 
-**Severity:** not decided. Nobody has seen it happen: it follows from Arc's code. Copy works in all these windows
-with the fix, but the old app hasn't been tried yet, so Copy may never have been off in some of them.
+**Severity:** SEV-3 suggested, not agreed yet. It's real: without the fix, Copy is greyed out in Developer Tools in its own
+window and in a question with a text field. It was never off in browser windows or in Little Arc.
 
-**Detection:** reading Arc's code for the list of every way into the app, on 2026-12-22. If it's real, it's in every
-release: v0.1.0 (2026-11-28) already had the list without this name. **Why our checks missed it:** they press Copy in the
+**Detection:** reading Arc's code for the list of every way into the app, on 2026-12-22, then a check on a test build without the fix. Nobody had reported it. By the code
+it's in every release: v0.1.0 (2026-11-28) already had the list without this name. **Why our checks missed it:** they press Copy in the
 menus of pages, and Edit > Copy only in the browser window, which answers it by itself.
 
-**Impact (a guess):** everyone, in a window that isn't a browser window or Settings: Edit > Copy and ⌘C do nothing. That
-would be Developer Tools in its own window, a question with a text field, and maybe Little Arc. Based on the code only.
+**Impact (a guess):** everyone who copies in one of those two windows with Edit > Copy. ⌘C belongs to the same menu item, so
+it should have been off too; the checks send no keystrokes, so that wasn't tried. Based on the checks and the code.
 **Workaround:** Copy in the page's own menu, where there is one.
 
 **5 whys**
 
-1. **Why would Copy be off?** Arc has its own command for it, `copyAction:`. Three places answer it: the browser window,
-   Settings, and the app itself for every other window. The app refuses it without an account (`0x100235ad4`).
+1. **Why would Copy be off?** Arc has its own command for it, `copyAction:`. Three
+   places answer it: the browser window, Settings, and the app itself for other windows. Developer Tools gets the app's
+   answer, which is no without an account (`0x100235ad4`). For a question, the browser window behind it answers, and it
+   said no too.
 2. **Why didn't ArcMod allow it?** It was missing from the list of commands the app may do without an account
    (`ArcModLocalMenuAction`).
 3. **Why was it missing?** Copy was fixed for the browser window on 2026-10-13 (`9409e71`), in that window's own list.
@@ -334,7 +340,7 @@ would be Developer Tools in its own window, a question with a text field, and ma
 
 - **Running** (`c4f4941`): "Edit > Copy" in the live tests selects text and uses the menu item in a browser window, in
   Developer Tools in its own window, in a question with a text field and in Little Arc. All four pass with
-  the fix. Not run on the old app yet.
+  the fix. Without it, Developer Tools and the question fail, and the other two pass.
 - **Running** (`b762a7d`): the check for refused commands no longer accepts this one.
 - **Running** (branch `entry-points`): a list of every way into the app, and a check that tries each one. Being written.
 
