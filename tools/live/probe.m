@@ -6,6 +6,7 @@
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import "entry-probe.h"
 
 // The probe's execute javascript command, and the answer Arc gave it.
 static NSScriptCommand *javascriptCommand;
@@ -82,6 +83,7 @@ static void popUpContextMenu(NSMenu *menu, SEL command, id event, id view, id fo
   menuItems = [NSMutableArray new];
   NSString *wanted = armedItem;
   armedItem = nil;
+  noteMenu(menu);
   walk(menu, @"", nil, menuItems);
   menuResult = wanted ? @"pressing" : @"listed";
   if (wanted) menuResult = walk(menu, @"", wanted, nil) ? @"pressed" : @"missing";
@@ -338,6 +340,8 @@ static NSView *navigationButton(NSString *name) {
 
 static NSDictionary *answer(NSDictionary *request) {
   NSString *action = request[@"do"];
+  NSDictionary *entry = entryAnswer(request);
+  if (entry) return entry;
   if ([action isEqual:@"windows"]) {
     NSMutableArray *windows = [NSMutableArray new];
     for (NSWindow *window in NSApp.windows) {

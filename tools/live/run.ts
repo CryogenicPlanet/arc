@@ -4,11 +4,15 @@
 // The results go to build/live-tests/<engine id>.json. tools/build-mod.ts looks there before it builds the everyday
 // ArcMod with another engine, so an engine that hasn't passed can't be installed by accident.
 import { flagValue, finalApp, runningAt } from "../build-paths";
-import { groups, withSite } from "./checks";
+import { groups as checkGroups, withSite } from "./checks";
+import { entryGroups } from "./entries";
+import { checksNotRun } from "./entry-coverage";
 import { appChanges, cleanUp, engineId } from "./harness";
 import { excuse } from "./known";
+import { builtInPages } from "./known-menus";
 import { extensionAnswers, saveResults, type Result } from "./results";
 
+const groups = [...entryGroups, ...checkGroups];
 const args = process.argv.slice(2);
 const only = flagValue(args, "--only");
 const named = args.filter((argument, index) => !argument.startsWith("--") && args[index - 1] !== "--only");
@@ -36,6 +40,11 @@ try {
   });
 } finally {
   await cleanUp();
+}
+// A check that a way into Arc counts on may have been renamed or left out since.
+if (named.length === 0 && only === undefined) {
+  const missing = checksNotRun(new Set(results.map((result) => result.name)), new Set(builtInPages));
+  report({ name: "every check that entry-coverage.ts counts on ran", outcome: missing.length === 0 ? "pass" : "wrong", detail: missing.join("; ") });
 }
 const part = named.length === 0 && only === undefined ? "" : `-${[...named, only ?? ""].join("-").replaceAll(/[^a-z]+/gi, "-")}`;
 const { passed, failed, known: accepted } = saveResults(engineId(), appChanges(), part, results);

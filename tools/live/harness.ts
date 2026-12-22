@@ -36,7 +36,7 @@ const appLog = join(scratch, "app.log");
 export const downloads = join(scratch, "downloads");
 const probeLibrary = join(scratch, "probe.dylib");
 const buildProbe = (): void => {
-  const built = Bun.spawnSync(["clang", "-dynamiclib", "-fobjc-arc", "-arch", "arm64", "-framework", "AppKit", join(import.meta.dir, "probe.m"), "-o", probeLibrary]);
+  const built = Bun.spawnSync(["clang", "-dynamiclib", "-fobjc-arc", "-arch", "arm64", "-framework", "AppKit", join(import.meta.dir, "probe.m"), join(import.meta.dir, "entry-probe.m"), "-o", probeLibrary]);
   if (!built.success) throw new Error(`the probe didn't compile:\n${built.stderr.toString()}`);
 };
 
