@@ -1,6 +1,7 @@
 {
 "native": [
-  "arc.net", "diabrowser.engineering", "thebrowser.company", "browser.company",
+  "arc.net", "diabrowser.engineering", "diabrowser.com", "thebrowser.company", "browser.company",
+  "browserinternal.com", "filestackapi.com",
   "launchdarkly.com", "segment.io", "segment.com", "sentry.io",
   "datadoghq.com", "datadoghq.eu", "datadog.pool.ntp.org",
   "browser-intake-datadoghq.com", "browser-intake-datadoghq.eu",
@@ -10,5 +11,5 @@
   "firebaseapp.com", "firebaseio.com", "cloudfunctions.net",
   "releases.arc.net.s3.us-east-2.amazonaws.com"
 ],
-"chromium": ["arc.net", "diabrowser.engineering", "thebrowser.company", "browser.company", "releases.arc.net.s3.us-east-2.amazonaws.com"]
+"chromium": ["arc.net", "diabrowser.engineering", "thebrowser.company", "browser.company", "browserinternal.com", "releases.arc.net.s3.us-east-2.amazonaws.com"]
 }
