@@ -507,20 +507,7 @@ typedef BOOL (*HandleReopenIMP)(id, SEL, NSApplication *, BOOL);
 static HandleReopenIMP gOriginalHandleReopen;
 static BOOL gLaunchWindowChecked; // until then, launch makes sure there's a window
 
-// The engine's FairPlay player lives in a bare window far off the screen, which AppKit counts as a visible one.
-static BOOL ArcModOnlyPlayerWindowsVisible(void) {
-	BOOL player = NO;
-	for (NSWindow *window in NSApp.windows) {
-		if (window.miniaturized) return NO;
-		if (!window.visible) continue;
-		if (window.screen || window.class != NSWindow.class || !window.ignoresMouseEvents) return NO;
-		player = YES;
-	}
-	return player;
-}
-
 static BOOL ArcModHandleReopen(id self, SEL command, NSApplication *application, BOOL hasVisibleWindows) {
-	if (hasVisibleWindows && ArcModOnlyPlayerWindowsVisible()) hasVisibleWindows = NO;
 	BOOL handled = gOriginalHandleReopen(self, command, application, hasVisibleWindows);
 	if (!hasVisibleWindows && gLaunchWindowChecked)
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{ ArcModEnsureLocalWindow(YES); });
@@ -530,6 +517,27 @@ static BOOL ArcModHandleReopen(id self, SEL command, NSApplication *application,
 static void ArcModInstallReopenHook(void) {
 	Method method = class_getInstanceMethod([NSApp.delegate class], @selector(applicationShouldHandleReopen:hasVisibleWindows:));
 	if (method && !gOriginalHandleReopen) gOriginalHandleReopen = (HandleReopenIMP)method_setImplementation(method, (IMP)ArcModHandleReopen);
+}
+
+// The engine's FairPlay player lives in a bare window far off the screen, and AppKit counts it like any other: the Dock
+// icon then neither opens a window nor brings a minimized one back, and the app never looks like its last window closed.
+// AppKit has a flag for windows that don't count, which covers all of these. Any level but the normal one also keeps the
+// window out of the lists of windows to share.
+typedef void (*OrderFrontRegardlessIMP)(id, SEL);
+static OrderFrontRegardlessIMP gOriginalOrderFrontRegardless;
+static void ArcModOrderFrontRegardless(NSWindow *self, SEL command) {
+	gOriginalOrderFrontRegardless(self, command);
+	if (self.class != NSWindow.class || self.styleMask != NSWindowStyleMaskBorderless || !self.ignoresMouseEvents ||
+		!self.excludedFromWindowsMenu || self.frame.origin.x > -10000) return;
+	self.level = NSNormalWindowLevel - 1;
+	SEL exclude = NSSelectorFromString(@"_setExcludedFromVisibleWindowList:");
+	if ([self respondsToSelector:exclude]) ((void (*)(id, SEL, BOOL))objc_msgSend)(self, exclude, YES);
+	else ArcModLog(@"this macOS counts the FairPlay player's window as one of the app's");
+}
+
+static void ArcModInstallPlayerWindowFix(void) {
+	Method method = class_getInstanceMethod(NSWindow.class, @selector(orderFrontRegardless));
+	if (method && !gOriginalOrderFrontRegardless) gOriginalOrderFrontRegardless = (OrderFrontRegardlessIMP)method_setImplementation(method, (IMP)ArcModOrderFrontRegardless);
 }
 
 static void ArcModConsolidateLittleWindows(NSWindow *preferred) {
@@ -1839,6 +1847,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		ArcModLog(@"didFinishLaunching, NSApp class = %@", NSStringFromClass([NSApp class]));
 		ArcModInstallHooks();
 		ArcModInstallReopenHook();
+		ArcModInstallPlayerWindowFix();
 		ArcModInstallAppleScriptFix();
 		ArcModInstallSheetQuitFix();
 		ArcModRefreshAppIcon(NO);

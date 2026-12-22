@@ -299,6 +299,24 @@ static NSDictionary *answer(NSDictionary *request) {
     }
     return @{@"windows": windows};
   }
+  // How many windows macOS takes the app to have: AppKit's own answers (Dock clicks, quitting after the last window), the
+  // Window menu, and the ones that apps which share windows would list.
+  if ([action isEqual:@"windowCounts"]) {
+    NSMutableDictionary *counts = [NSMutableDictionary new];
+    for (NSString *name in @[@"_appHasOpenNSWindow", @"_appHasNonMiniaturizedWindow", @"_appHasOpenNSWindowOrPanel"]) {
+      SEL selector = NSSelectorFromString(name);
+      if ([NSApp respondsToSelector:selector]) counts[name] = @(((BOOL (*)(id, SEL))objc_msgSend)(NSApp, selector));
+    }
+    NSUInteger listed = 0, player = 0;
+    for (NSMenuItem *item in NSApp.windowsMenu.itemArray) listed += [item.target isKindOfClass:NSWindow.class];
+    for (NSWindow *window in NSApp.windows) player += window.visible && window.class == NSWindow.class && window.frame.origin.x < -10000;
+    NSArray *shown = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    NSUInteger shareable = 0;
+    for (NSDictionary *window in shown)
+      shareable += [window[(id)kCGWindowOwnerPID] intValue] == getpid() && [window[(id)kCGWindowLayer] intValue] == 0;
+    counts[@"menu"] = @(listed); counts[@"shareable"] = @(shareable); counts[@"player"] = @(player);
+    return counts;
+  }
   if ([action isEqual:@"look"]) {
     NSMutableArray *seen = [NSMutableArray new];
     for (NSWindow *window in NSApp.windows) {
