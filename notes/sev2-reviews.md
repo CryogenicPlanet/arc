@@ -118,7 +118,8 @@ above. ArcMod then doesn't open. Nothing is lost: tabs, Spaces and logins are st
 Default profile aren't affected. Based on the reproduction and on reading the code; we have no reports. **Workaround:**
 with ArcMod closed, this tells Chromium that every profile had a window. It lasts until the next quit in one of those
 ways. It keeps a copy of the file it changes. The change was tested on a broken test profile with the names typed in;
-the full command ran only on a copy of the file.
+the full command ran only on a copy of the file. **Getting the fix:** ArcMod can't update itself while it can't start,
+so the release notes tell people to run the install command again.
 
 ```sh
 cd ~/Library/Application\ Support/ArcMod/User\ Data && cp "Local State" "Local State before" && plutil -replace profile.last_active_profiles -json "[$(plutil -extract profile.info_cache raw "Local State" | sed 's/.*/"&"/' | paste -sd, -)]" "Local State"
@@ -154,10 +155,11 @@ cd ~/Library/Application\ Support/ArcMod/User\ Data && cp "Local State" "Local S
 - **Done** (this review): every field Arc passes at launch, and whether our engine uses it, in the table below. It found
   a second one that is ignored and matters, `sessionRestorationPolicy`.
 - **Running:** a live test of what that second field changes at a restart.
-- **Planned:** a check in the engine that fails when it stores something the app passes and never reads it. A
-  suggestion, not agreed yet.
-- **Planned:** a list of the states ArcMod must start from, such as several profiles, no window, a missing profile
-  folder and damaged settings, with a live check for each. A suggestion, not agreed yet.
+- **Planned** for the next version: a check in the engine that fails when it stores something the app passes and never
+  reads it.
+- **Planned**, once the fix is released: run both cases on Arc's own engine, to prove that it starts.
+- **Planned** for the next version: a list of the states ArcMod must start from, such as several profiles, no window, a
+  missing profile folder and damaged settings, with a live check for each.
 
 ### What Arc passes at launch
 
