@@ -180,6 +180,7 @@ const freePort = async (): Promise<void> => {
   process.kill(Number(pid), "SIGKILL");
   if (await waitFor(() => portOwner() === "" ? true : undefined, 10) === undefined) throw new Error(`an earlier test app (${pid}) still holds port ${port}`);
 };
+const running: { pid: number | undefined } = { pid: undefined }; // the test app that start() last started
 export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean>>; readonly link?: string; readonly googleUpdates?: boolean } = {}, tries = 3): Promise<void> => {
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
@@ -208,17 +209,22 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   // Without the port, as the everyday app runs: only a window to wait for, and the checks can't use the page protocol.
   if (options.debuggingPort === false) {
     if (await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 25) === undefined) throw new Error("the test build didn't open a window");
+    running.pid = processId();
     await Bun.sleep(1500);
     await probe({ do: "focus" });
     return;
   }
   // A window restored with only pinned tabs has no loaded page yet, so this asks for the port, not for pages.
   const answers = async (): Promise<boolean> => await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) }).then((reply) => reply.ok, () => false);
-  const ready = await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") && await answers() ? true : undefined, 25);
+  const opened = Date.now();
+  const gone = (): boolean => Date.now() > opened + 3000 && processId() === undefined;
+  const ready = await waitFor<boolean>(async () => gone() ? false : (await windows()).some((window) => window.class === "Arc.BrowserWindow") && await answers() ? true : undefined, 25);
+  if (ready === false) throw new Error(`the browser quit while it was starting${lastError()}`);
   // Right after an earlier test app was killed, the next one sometimes can't open the port. That says nothing about the
   // browser, so try again. No window while the port is open is a real failure.
   if (ready === undefined && tries > 1 && processId() !== undefined && portOwner() === "") return await start(options, tries - 1);
   if (ready === undefined) throw new Error(`the test build didn't open a window (${processId() === undefined ? "it isn't running" : `it has ${(await windows()).length} windows and ${(await targets()).length} pages`})`);
+  running.pid = processId();
   await Bun.sleep(1500);
   await probe({ do: "focus" });
   const browser = await browserPage();
@@ -258,17 +264,19 @@ export const closeTab = async (target: Target): Promise<void> => { await fetch(`
 
 // Chromium's own words. Optimized engines leave them out, so use an ordinary build to read them.
 const lastError = (): string => {
-  const line = existsSync(appLog) ? readFileSync(appLog, "utf8").split("\n").findLast((text) => /:FATAL:|[Cc]heck failed|NOTREACHED/.test(text)) : undefined;
+  const line = existsSync(appLog) ? readFileSync(appLog, "utf8").split("\n").findLast((text) => /:FATAL:|[Cc]heck failed|NOTREACHED|Fatal error:/.test(text)) : undefined;
   return line === undefined ? "" : `: ${line.slice(0, 220)}`;
 };
 // Runs one step and says whether the browser survived it. `check` looks at the result and returns what is wrong, if anything.
 export const watch = async (name: string, step: () => Promise<string | undefined>): Promise<Result> => {
-  const pid = processId();
   const reports = reportCount();
   const wrong = await step().catch((error: unknown) => `the check itself failed: ${error instanceof Error ? error.message : String(error)}`);
   await Bun.sleep(300);
-  if (processId() !== pid) return { name, outcome: "crash", detail: `the browser quit${lastError()}` };
-  if (await probe({ do: "windows" }, 8) === undefined) return { name, outcome: processId() === pid ? "stuck" : "crash", detail: "the app stopped answering" };
+  // Also if it was gone before the step, as after a launch that failed. A step may start it again itself.
+  const alive = (): boolean => running.pid !== undefined && processId() === running.pid;
+  const quitted: Result = { name, outcome: "crash", detail: `the browser quit${lastError()}${wrong === undefined ? "" : `; ${wrong}`}` };
+  if (!alive()) return quitted;
+  if (await probe({ do: "windows" }, 8) === undefined) return alive() ? { name, outcome: "stuck", detail: "the app stopped answering" } : quitted;
   if (reportCount() > reports) return { name, outcome: "report", detail: `kept running, but Chromium reported an error${lastError()}${wrong === undefined ? "" : `; ${wrong}`}` };
   return wrong === undefined ? { name, outcome: "pass", detail: "" } : { name, outcome: "wrong", detail: wrong };
 };
