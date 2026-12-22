@@ -80,7 +80,7 @@ test("the hash covers all the code that makes the app", () => {
   const notInApp = new Set([
     "resources/engine-release.json", "tools/fetch-engine.ts", // the engine
     "tools/engine-gate.ts", "tools/live/results.ts", "tools/live/known.ts", "tools/agent-lease.ts", "tools/build-paths.ts", "tools/arc-source.ts", // may it be built, and where
-    "tools/update.ts", // the version it's stamped with
+    "tools/update.ts", "tools/release-build.ts", // the version it's stamped with
     "tools/shortcut-coverage.ts", "tools/shortcut-inventory.ts", "tools/shortcut-generated-coverage.ts", "resources/shortcut-menu-routing.json",
     "resources/shortcut-menu-inventory.json", "resources/shortcut-generated-inventory.json", // checks
   ]);

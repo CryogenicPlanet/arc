@@ -204,7 +204,7 @@ const describe = options.version
 plutil("-insert", "ArcModVersion", "-string", describe || "unknown");
 plutil("-insert", "ArcModBuildEngine", "-string", engineChoice === "release" ? "release" : options.dist ? (ENGINE ? "custom" : "arc") : ENGINE ? engineName(resolve(ENGINE, "../../..")) ?? ENGINE : "arc");
 plutil("-insert", "ArcModAppChanges", "-string", APP_CHANGES);
-if (!options.dist) plutil("-insert", "ArcModRepository", "-string", root);
+if (!options.dist) plutil("-insert", "ArcModRepository", "-string", options.repository ?? root);
 // The everyday ArcMod uses the Keychain, not Chromium's test key (tools/keychain-profile.ts checks for this).
 if (MOD_BUNDLE_ID === "company.thebrowser.Browser.mod") plutil("-insert", "ArcModKeychain", "-bool", "YES");
 const shownName = !options.dist && session.agent === undefined && MOD_BUNDLE_ID === "company.thebrowser.Browser.mod"

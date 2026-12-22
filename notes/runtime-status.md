@@ -83,8 +83,14 @@ that fails without it.
   - The value for v0.2.4 is computed from its tag with today's list of files. No checkout can match it, because the
     builder itself counts and has changed since. v0.2.4 has the old builder, so its own checkout still needs
     `--untested`; all of this holds from the next release on.
+  - `tools/update.ts` moves a checkout that can to the release, and builds there. If the checkout has more than the
+    release (later commits, changed or new files), it builds the release in a temporary worktree
+    (`build/release-source`, `tools/release-build.ts`) that's removed afterwards, also after a failure, Ctrl-C or a closed
+    Terminal window. The checkout, its branch and its files stay as they are, and ArcMod keeps updating from it. Changes
+    that were only in that checkout aren't in the updated ArcMod.
   - Check, in a fresh clone of a release with no `build/live-tests`: `bun tools/build-mod.ts --engine release --stage-only
-    --debug` has to build. With one line changed in `mods/`, it has to refuse.
+    --debug` has to build. With one line changed in `mods/`, it has to refuse, and `bun tools/update.ts` with an older
+    ArcMod still has to update to the release.
 
 ## Agent sessions
 
