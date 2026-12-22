@@ -224,8 +224,18 @@ made by Reload into a new tab, and one made by picking a page from the history m
 | 01:39 to 01:54 | The user reports what works and what doesn't: ⌘C, ⌘F, the menu bar, other tabs. That gives the lost-window explanation, and full screen failing is predicted before it's tried |
 | 01:56 | The broken state is recreated by force on the other Mac |
 | 02:16 | The real trigger is found |
+| 02:28 | First version of the engine fix (`7bd89a8f`). Review rounds follow until 03:06 (`71c5cb72`) |
+| 03:32 | The arc:// fix joins the same engine build (`2433d740`) |
+| 03:56 | The first full build fails, because of a file left in the build folder |
+| 04:03 | Second build starts, and is ready at 04:16 |
+| 04:21 | The new checks pass on it: 25 of 25 |
+| 05:30 | First full run: 613 passed, 3 failed, all in the extension checks. **The release is held** |
+| 05:30 to 06:31 | The same extension checks, over and over, on the old and the new engine. Answers come late on both when the Mac is busy, because macOS runs an extension at background priority. The checks gave up after 6 s; now they wait 20 s and print the time. About 13 minutes of this went to a bug in the test script |
+| 07:22 | Second full run: 616 passed, 0 failed |
+| 07:32 | v0.2.4 released |
 
-Report to trigger: 1 h 37 min. The useful symptoms arrived an hour in and gave the explanation in 15 minutes.
+Report to trigger: 1 h 37 min. The useful symptoms arrived an hour in and gave the explanation in 15 minutes. Report to
+release: 6 h 53 min.
 
 ### Every path looked at
 
