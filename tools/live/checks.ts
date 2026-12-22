@@ -70,6 +70,8 @@ export const serve = () => Bun.serve({
     }
     // A page with the one above from another site in it.
     if (path === "/embed") return html("embed", `<iframe src="http://localhost:${new URL(request.url).port}/drm?mode=refuse" allow="encrypted-media"></iframe><script>addEventListener("message",e=>{if(e.origin!==location.origin)window.outcome=e.data})</script>`);
+    // Draws once, so a picture that Chromium drops isn't replaced by the next frame.
+    if (path === "/webgl") return html("webgl", `<style>html{background:#123}body{margin:0}canvas{width:100vw;height:100vh;display:block}</style><canvas id=c width=1600 height=1000></canvas><script>window.lost=0;window.hidden=0;c.addEventListener('webglcontextlost',()=>lost++);document.addEventListener('visibilitychange',()=>{if(document.hidden)window.hidden++});const g=c.getContext('webgl2');g.clearColor(0x70/255,0xc0/255,0x20/255,1);g.clear(g.COLOR_BUFFER_BIT)</script>`);
     if (path === "/film") return html("film", `<style>html{background:#123}</style><canvas id=c width=320 height=180></canvas><video id=v width=320 muted autoplay></video><script>const x=c.getContext('2d');setInterval(()=>{x.fillStyle='#e02080';x.fillRect(0,0,320,180)},50);v.srcObject=c.captureStream()</script>`);
     if (path === "/menu") return html("menus", menuPage);
     if (path === "/with-icon") return html("icon", `<link rel=icon href="${new URL(request.url).searchParams.get("at") ?? ""}">`);
@@ -686,6 +688,20 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     const back = await onScreen("c02060", 0.3);
     await closeTab(page.target);
     return back ? undefined : "blank after the reload";
+  }), start);
+  await steadily(report, await watch("a WebGL page keeps its picture while its tab is hidden", async () => {
+    const page = await openTab(`${site.url}/webgl`);
+    if (!await onScreen("70c020", 0.3)) return "the page never showed its picture";
+    const cover = await openTab(`${site.url}/color/c02060`);
+    if (!await onScreen("c02060", 0.3)) return "the other tab didn't open over it";
+    await Bun.sleep(5000);
+    await tell('tell front window to tell (first tab whose URL contains "/webgl") to select');
+    const back = await onScreen("70c020", 0.3);
+    const [hidden, lost] = [await page.evaluate("window.hidden"), await page.evaluate("window.lost")];
+    page.close();
+    cover.close();
+    for (const target of [cover.target, page.target]) await closeTab(target);
+    return hidden !== 1 ? `the page was hidden ${String(hidden)} times` : lost !== 0 ? "the page lost its WebGL context" : back ? undefined : "the picture is gone";
   }), start);
   await steadily(report, await watch("full-screen video", async () => {
     const page = await openTab(`${site.url}/film`);
