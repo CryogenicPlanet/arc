@@ -210,7 +210,8 @@ too, but hasn't been tested.
 | After every group: each page on screen belongs to a window | fails | passes |
 
 **Not covered:** a shortcut the page doesn't use, such as ⌘F, because the checks send no keystrokes. **Untested:** a copy
-made by Reload into a new tab, and one made by picking a page from the history menu.
+made by Reload into a new tab, one made by picking a page from the history menu, and a split view made by dragging a tab
+into the page: the probe can't do a real drag.
 
 ### Timeline (2026-12-22, PST)
 
