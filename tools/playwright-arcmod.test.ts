@@ -1,14 +1,17 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { openPatiently } from "./patient-websocket";
+import { ConnectProblem, checkedCall, createLink, fileInside, projectFolder } from "./playwright-session";
 import { createFakeBrowser } from "./playwright-fixture";
 import { createTabProxy, isRecord, ordinaryPage, serveTabProxy, type Client, type Json, type TabProxy } from "./tab-proxy";
 
 interface Asker extends Client { readonly events: Json[]; readonly ask: (method: string, params?: Json, sessionId?: string) => Promise<Json> }
-const setUp = () => {
+const setUp = (uploadable?: (path: string) => string | undefined) => {
   const browser = createFakeBrowser((message) => { proxy.fromBrowser(message); });
-  const proxy = createTabProxy((message) => { browser.receive(message); return true; });
+  const proxy = createTabProxy((message) => { browser.receive(message); return true; }, uploadable);
   const client = (): Asker => {
     const events: Json[] = [];
     const answers = new Map<unknown, Json>();
@@ -40,7 +43,7 @@ describe("a client's own tabs", () => {
     await agent.ask("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
     expect(await agent.ask("Target.getTargets")).toMatchObject({ result: { targetInfos: [] } });
     const tab = await open(agent);
-    expect(sent("Target.createTarget")[0]?.params).toEqual({ url: "about:blank", background: true });
+    expect(sent("Target.createTarget")[0]?.params).toEqual({ url: "about:blank", background: true, newWindow: false, browserContextId: "default" });
     expect(await agent.ask("Target.getTargets")).toMatchObject({ result: { targetInfos: [{ targetId: tab }] } });
     expect(agent.events).toHaveLength(1);
     expect(agent.events[0]).toMatchObject({ method: "Target.attachedToTarget", params: { sessionId: `session-${tab}` } });
@@ -80,10 +83,25 @@ describe("a client's own tabs", () => {
   });
 
   test("no tab is opened when there's no window for it", async () => {
-    const { browser, client, sent } = setUp();
+    const { browser, client } = setUp();
     browser.targets.set("yours", { targetId: "yours", type: "page", url: "https://mail.example/", browserContextId: "incognito" });
     expect(refused(await client().ask("Target.createTarget", { url: "about:blank" }))).toContain("No ArcMod window");
-    expect(sent("Target.createTarget")).toEqual([]);
+    expect([...browser.targets.keys()]).toEqual(["yours"]);
+  });
+
+  test("a session stays in the profile it started in", async () => {
+    const { browser, proxy, client } = setUp();
+    const agent = client();
+    await open(agent);
+    browser.profile.id = "work";
+    browser.targets.set("theirs", { targetId: "theirs", type: "page", url: "https://work.example/", browserContextId: "work" });
+    expect(refused(await agent.ask("Target.createTarget", { url: "about:blank" }))).toContain("switched to another ArcMod profile");
+    // Also after the connection was lost and made again.
+    const next = setUp();
+    next.browser.profile.id = "work";
+    void next.proxy.start(proxy.browserGone());
+    await Bun.sleep(0);
+    expect(refused(await next.client().ask("Target.createTarget", { url: "about:blank" }))).toContain("switched to another ArcMod profile");
   });
 
   test("two clients stay apart, and one that leaves takes its tabs with it", async () => {
@@ -104,7 +122,7 @@ test("tabs left behind by a lost connection are closed on the next one", async (
   const { browser, proxy, client } = setUp();
   await open(client());
   const leftovers = proxy.browserGone();
-  expect(leftovers).toEqual(["tab1"]);
+  expect(leftovers).toEqual({ tabs: ["tab1"], profile: "default" });
   const next = createTabProxy((message) => { browser.receive(message); return true; });
   void next.start(leftovers);
   await Bun.sleep(0);
@@ -149,7 +167,7 @@ describe("what a tab brings along", () => {
     for (let turn = 0; turn < 50; turn += 1) await popUp(proxy, agent, session, "https://example.com/flood", false);
     for (const url of ["chrome://settings", "", "about:blank"]) await popUp(proxy, agent, session, url);
     await Bun.sleep(350);
-    expect(sent("Target.createTarget").slice(1).map((message) => message.params)).toEqual([{ url: "about:blank", background: true }]);
+    expect(sent("Target.createTarget").slice(1).map((message) => message.params)).toEqual([{ url: "about:blank", background: true, newWindow: false, browserContextId: "default" }]);
     expect(agent.events.at(-1)).toMatchObject({ method: "Target.attachedToTarget", params: { targetInfo: { targetId: "tab2", openerId: tab } } });
     expect(sent("Page.navigate")).toMatchObject([{ sessionId: "session-tab2", params: { url: "https://example.com/dropped" } }]);
     // Dialogs are taken care of before the page loads.
@@ -184,11 +202,16 @@ describe("what a tab brings along", () => {
     proxy.fromBrowser({ method: "Target.targetInfoChanged", params: { targetInfo: { targetId: "yours", type: "page", url: "https://example.com/opened" } } });
     browser.targets.set("new", { targetId: "new", type: "page", url: "https://news.example/" });
     proxy.fromBrowser({ method: "Target.targetCreated", params: { targetInfo: browser.targets.get("new") } });
+    // The person opens the same address from a page of their own.
+    await popUp(proxy, agent, `session-${tab}`, "https://example.com/same");
+    const same = { targetId: "same", type: "page", url: "https://example.com/same", openerId: "yours", browserContextId: "default" };
+    browser.targets.set("same", same);
+    proxy.fromBrowser({ method: "Target.targetCreated", params: { targetInfo: same } });
     await Bun.sleep(350);
-    expect(sent("Target.createTarget")).toHaveLength(1);
-    expect(agent.events.at(-1)).toMatchObject({ method: "Target.attachedToTarget", params: { sessionId: "session-arc", targetInfo: { openerId: tab } } });
+    expect(sent("Target.createTarget")).toHaveLength(2);
+    expect(agent.events).toContainEqual(expect.objectContaining({ method: "Target.attachedToTarget", params: expect.objectContaining({ sessionId: "session-arc", targetInfo: expect.objectContaining({ openerId: tab }) }) }));
     await proxy.leave(agent);
-    expect([...browser.targets.keys()]).toEqual(["yours", "new"]);
+    expect([...browser.targets.keys()]).toEqual(["yours", "new", "same"]);
   });
 
   test("network events don't carry cookies", async () => {
@@ -201,12 +224,15 @@ describe("what a tab brings along", () => {
       event("Network.requestWillBeSentExtraInfo", kept),
       event("Network.responseReceivedExtraInfo", { headers: { Accept: "*/*", "set-cookie": "id=secret" }, headersText: "Set-Cookie: id=secret", blockedCookies: [{ cookieLine: "id=secret" }] }),
       event("Network.responseReceived", { response: { headers: { Accept: "*/*" }, requestHeaders: { Cookie: "id=secret" }, requestHeadersText: "Cookie: id=secret" } }),
-      event("Fetch.requestPaused", { responseHeaders: [{ name: "Accept", value: "*/*" }, { name: "Set-Cookie", value: "id=secret" }] }),
+      event("Fetch.requestPaused", { request: { url: "https://example.com/" }, responseHeaders: [{ name: "Accept", value: "*/*" }, { name: "Set-Cookie", value: "id=secret" }] }),
     ]) {
       expect(text).toContain("*/*");
       expect(text).not.toContain("secret");
     }
+    const pause = (): void => { proxy.fromBrowser({ method: "Fetch.requestPaused", sessionId: session, params: { requestId: "1", request: { url: "https://example.com/" } } }); };
+    pause();
     await agent.ask("Fetch.fulfillRequest", { requestId: "1", responseCode: 200, responseHeaders: [{ name: "Set-Cookie", value: "id=" }, { name: "Accept", value: "*/*" }] }, session);
+    pause();
     expect(refused(await agent.ask("Fetch.fulfillRequest", { requestId: "1", responseCode: 200, binaryResponseHeaders: "U2V0LUNvb2tpZTogaWQ9" }, session))).toContain("was refused");
     expect(sent("Fetch.fulfillRequest")[0]?.params).toEqual({ requestId: "1", responseCode: 200, responseHeaders: [{ name: "Accept", value: "*/*" }] });
   });
@@ -220,10 +246,12 @@ describe("what a tab brings along", () => {
     const window: Record<string, unknown> = { addEventListener: (name: string, listener: (event: object) => void) => { listeners.set(name, listener); } };
     const said: string[] = [];
     const source = isRecord(script?.params) ? String(script.params.source) : "";
-    new Function("window", "console", "HTMLFormElement", source)(window, { warn: (line: string) => { said.push(line); } }, class {});
+    new Function("window", "console", "HTMLFormElement", "location", "self", source)(window, { warn: (line: string) => { said.push(line); } }, class {}, { href: "https://example.com/" }, { origin: "https://example.com" });
     const answers = ["alert", "confirm", "prompt", "print"].map((name) => { const dialog = window[name]; return typeof dialog === "function" ? dialog("sure?") as unknown : "missing"; });
     expect(answers).toEqual([undefined, false, null, undefined]);
-    expect(said[1]).toContain('confirm("sure?") was answered Cancel');
+    expect(said[1]).toContain("confirm() was answered Cancel");
+    // What a page asks can be private, and the console ends up in a file.
+    expect(said.join()).not.toContain("sure?");
     // Leaving a page: its handlers run, and none can make the browser ask.
     const ran: string[] = [];
     const handler = (): string => { ran.push("draft saved"); return "Leave?"; };
@@ -245,8 +273,8 @@ describe("what a tab brings along", () => {
     const child = (type: string, url: string): void => {
       proxy.fromBrowser({ method: "Target.attachedToTarget", sessionId: session, params: { sessionId: `${type} ${url}`, targetInfo: { targetId: `${type}-${url}`, type, url }, waitingForDebugger: true } });
     };
-    for (const [type, url] of [["iframe", "https://ads.example/"], ["worker", "blob:x"], ["service_worker", "https://mail.example/sw.js"], ["shared_worker", "https://mail.example/shared.js"], ["iframe", "chrome-extension://abc/menu.html"]] as const) child(type, url);
-    expect(agent.events.slice(1).map((event) => isRecord(event.params) && event.params.sessionId)).toEqual(["iframe https://ads.example/", "worker blob:x"]);
+    for (const [type, url] of [["iframe", "https://ads.example/"], ["worker", "blob:https://example.com/x"], ["service_worker", "https://mail.example/sw.js"], ["shared_worker", "https://mail.example/shared.js"], ["iframe", "chrome-extension://abc/menu.html"]] as const) child(type, url);
+    expect(agent.events.slice(1).map((event) => isRecord(event.params) && event.params.sessionId)).toEqual(["iframe https://ads.example/", "worker blob:https://example.com/x"]);
     const hidden = ["service_worker https://mail.example/sw.js", "shared_worker https://mail.example/shared.js", "iframe chrome-extension://abc/menu.html"];
     expect(sent("Runtime.runIfWaitingForDebugger").map((message) => message.sessionId)).toEqual(hidden);
     expect(sent("Target.detachFromTarget").map((message) => isRecord(message.params) && message.params.sessionId)).toEqual(hidden);
@@ -254,10 +282,10 @@ describe("what a tab brings along", () => {
   });
 
   test("scripts run only as the page, never as an extension", async () => {
-    const { proxy, client } = setUp();
+    const { proxy, client, sent } = setUp();
     const agent = client();
     const session = `session-${await open(agent)}`;
-    const context = (id: number, origin: string): void => { proxy.fromBrowser({ method: "Runtime.executionContextCreated", sessionId: session, params: { context: { id, origin } } }); };
+    const context = (id: number, origin: string): void => { proxy.fromBrowser({ method: "Runtime.executionContextCreated", sessionId: session, params: { context: { id, uniqueId: `unique-${id}`, origin } } }); };
     context(1, "https://example.com");
     context(2, "chrome-extension://abc");
     proxy.fromBrowser({ method: "Runtime.consoleAPICalled", sessionId: session, params: { executionContextId: 2, args: [{ objectId: "x" }] } });
@@ -266,8 +294,67 @@ describe("what a tab brings along", () => {
     for (const params of [{ contextId: 2 }, {}, { uniqueContextId: "2" }]) expect(refused(await agent.ask("Runtime.evaluate", { expression: "1", ...params }, session))).toContain("Cannot find context");
     expect(refused(await agent.ask("Runtime.callFunctionOn", { functionDeclaration: "()=>1", executionContextId: 2 }, session))).toContain("Cannot find context");
     expect(await agent.ask("Runtime.callFunctionOn", { functionDeclaration: "()=>1", objectId: "9.1.1" }, session)).toMatchObject({ result: {} });
+    // The browser gets the id that's never used again: by the time it runs this, the number can be another script's.
+    expect(sent("Runtime.evaluate").map((message) => message.params)).toEqual([{ expression: "1", uniqueContextId: "unique-1" }]);
+    await agent.ask("Runtime.callFunctionOn", { functionDeclaration: "()=>1", executionContextId: 1 }, session);
+    expect(sent("Runtime.callFunctionOn").at(-1)?.params).toEqual({ functionDeclaration: "()=>1", uniqueContextId: "unique-1" });
     // An object of the extension's script, by a guessed id.
     for (const params of [{ objectId: "9.2.1" }, { objectId: "9.1.1", arguments: [{ objectId: "9.2.1" }] }]) expect(refused(await agent.ask("Runtime.callFunctionOn", { functionDeclaration: "()=>1", ...params }, session))).toContain("Cannot find context");
+  });
+
+  test("a script for new pages runs only on ordinary ones", async () => {
+    const { client, sent } = setUp();
+    const agent = client();
+    const session = `session-${await open(agent)}`;
+    const add = (source: string): Promise<Json> => agent.ask("Page.addScriptToEvaluateOnNewDocument", { source }, session);
+    await add("ran.push(1) // the end");
+    const params = sent("Page.addScriptToEvaluateOnNewDocument").at(-1)?.params;
+    const source = isRecord(params) ? String(params.source) : "";
+    const runs = (href: string, origin: string): boolean => { const ran: number[] = []; new Function("location", "self", "ran", source)({ href }, { origin }, ran); return ran.length > 0; };
+    for (const [href, origin] of [["https://example.com/", "https://example.com"], ["about:blank", "null"], ["about:srcdoc", "https://example.com"], ["blob:https://example.com/1", "https://example.com"], ["data:text/html,x", "null"]] as const) expect(runs(href, origin)).toBe(true);
+    for (const [href, origin] of [["chrome-extension://abc/p.html", "chrome-extension://abc"], ["about:blank", "chrome-extension://abc"], ["blob:chrome-extension://abc/1", "chrome-extension://abc"], ["chrome://settings/", "chrome://settings"],
+      ["chrome-untrusted://x/", "chrome-untrusted://x"], ["https://chromewebstore.google.com/", "https://chromewebstore.google.com"], ["file:///etc/hosts", "null"]] as const) expect(runs(href, origin)).toBe(false);
+    // Sources that would end the check early, or that aren't whole.
+    const before = sent("Page.addScriptToEvaluateOnNewDocument").length;
+    for (const bad of ["} ran.push(1); {", "}); ran.push(1); (() => {", "/* open", "`open"]) expect(refused(await add(bad))).toContain("doesn't parse");
+    expect(sent("Page.addScriptToEvaluateOnNewDocument")).toHaveLength(before);
+    // The proxy's own script has the same check, and Playwright's empty one, which only makes a context, stays empty.
+    expect(sent("Page.addScriptToEvaluateOnNewDocument")[0]?.params).toMatchObject({ source: expect.stringMatching(/^if \(/) });
+    await add("");
+    expect(sent("Page.addScriptToEvaluateOnNewDocument").at(-1)?.params).toEqual({ source: "", runImmediately: false });
+    expect(refused(await agent.ask("Page.reload", { scriptToEvaluateOnLoad: "1" }, session))).toContain("was refused");
+  });
+
+  test("an agent can't answer for an extension's page", async () => {
+    const { proxy, client, sent } = setUp();
+    const agent = client();
+    const session = `session-${await open(agent)}`;
+    const paused = (requestId: string, url: string, resourceType: string): void => { proxy.fromBrowser({ method: "Fetch.requestPaused", sessionId: session, params: { requestId, request: { url }, resourceType } }); };
+    const events = agent.events.length;
+    paused("page", "chrome-extension://abc/p.html", "Document");
+    paused("picture", "chrome-extension://abc/icon.png", "Image");
+    expect(agent.events).toHaveLength(events);
+    expect(sent("Fetch.failRequest").map((message) => message.params)).toEqual([{ requestId: "page", errorReason: "BlockedByClient" }]);
+    expect(sent("Fetch.continueRequest").map((message) => message.params)).toEqual([{ requestId: "picture" }]);
+    // Nor by guessing the request's id.
+    expect(refused(await agent.ask("Fetch.fulfillRequest", { requestId: "page", responseCode: 200 }, session))).toContain("Invalid InterceptionId");
+    paused("own", "https://example.com/", "Document");
+    expect(refused(await agent.ask("Fetch.continueRequest", { requestId: "own", url: "file:///etc/hosts" }, session))).toContain("was refused");
+    paused("own", "https://example.com/", "Document");
+    expect(await agent.ask("Fetch.continueRequest", { requestId: "own" }, session)).toMatchObject({ result: {} });
+  });
+
+  test("no pictures of the window, and no files from outside the project", async () => {
+    const { client, sent } = setUp((path) => path.startsWith("/project/") ? `/real${path}` : undefined);
+    const agent = client();
+    const session = `session-${await open(agent)}`;
+    expect(refused(await agent.ask("Page.captureScreenshot", { fromSurface: false }, session))).toContain("was refused");
+    expect(await agent.ask("Page.captureScreenshot", { format: "png" }, session)).toMatchObject({ result: {} });
+    await agent.ask("DOM.setFileInputFiles", { files: ["/project/a"], objectId: undefined }, session);
+    expect(sent("DOM.setFileInputFiles")[0]?.params).toMatchObject({ files: ["/real/project/a"] });
+    expect(refused(await agent.ask("DOM.setFileInputFiles", { files: ["/project/a", "/etc/hosts"] }, session))).toContain("/etc/hosts was refused");
+    expect(refused(await agent.ask("Input.dispatchDragEvent", { type: "drop", data: { items: [], files: ["/etc/hosts"] } }, session))).toContain("/etc/hosts was refused");
+    for (const method of ["Emulation.setTimezoneOverride", "Emulation.setLocaleOverride"]) expect(refused(await agent.ask(method, {}, session))).toContain("was refused");
   });
 
   test("a tab that ends up on a page of the browser or an extension is closed", async () => {
@@ -306,13 +393,107 @@ test("the proxy takes connections only from this Mac, with the secret, and not f
   await server.stop();
 });
 
+describe("one question for a session", () => {
+  const setUpLink = (answers: readonly (() => Promise<{ readonly closed: () => boolean; readonly close: () => void }>)[], answerWithin = 50) => {
+    const asked = { count: 0 };
+    return { asked, link: createLink({ appName: "ArcMod", answerWithin, connect: () => { const answer = answers[asked.count]; asked.count += 1; return answer === undefined ? Promise.reject(new Error("asked too often")) : answer(); } }) };
+  };
+  const connection = () => { const state = { closed: false }; return { closed: () => state.closed, close: () => { state.closed = true; } }; };
+
+  test("a question that's still open is used again, also when the answer comes late", async () => {
+    const answer = Promise.withResolvers<ReturnType<typeof connection>>();
+    const { asked, link } = setUpLink([() => answer.promise]);
+    for (const reply of await Promise.all([link.problem(), link.problem()])) expect(reply).toContain("still open");
+    expect(await link.problem()).toContain("still open");
+    answer.resolve(connection());
+    expect(await link.problem()).toBeUndefined();
+    expect(asked.count).toBe(1);
+  });
+  test("after a no it doesn't ask again, but it does after any other problem", async () => {
+    const no = setUpLink([() => Promise.reject(new ConnectProblem("The user said no.", true))]);
+    for (let turn = 0; turn < 3; turn += 1) expect(await no.link.problem()).toBe("The user said no.");
+    no.link.close();
+    expect(await no.link.problem()).toBe("The user said no.");
+    expect(no.asked.count).toBe(1);
+    const other = setUpLink([() => Promise.reject(new ConnectProblem("It isn't open.")), async () => connection()]);
+    expect(await other.link.problem()).toBe("It isn't open.");
+    expect(await other.link.problem()).toBeUndefined();
+  });
+  test("closing it while the question is open drops a late yes", async () => {
+    const answer = Promise.withResolvers<ReturnType<typeof connection>>();
+    const { link } = setUpLink([() => answer.promise]);
+    await link.problem();
+    link.close();
+    expect(link.active()).toBe(false);
+    const late = connection();
+    answer.resolve(late);
+    await Bun.sleep(0);
+    expect(late.closed()).toBe(true);
+    expect(link.current()).toBeUndefined();
+  });
+});
+
+test("the connection reads messages in pieces, large ones, and answers a ping", async () => {
+  const got: string[] = [];
+  const reactions: string[] = [];
+  const received: Buffer[] = [];
+  const server = createServer((socket) => {
+    socket.once("data", (request) => {
+      const key = /sec-websocket-key: (.*)\r/i.exec(String(request))?.[1] ?? "";
+      const accept = new Bun.CryptoHasher("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+      const text = (first: number, payload: string): Buffer => {
+        const head = payload.length < 126 ? Buffer.from([first, payload.length]) : Buffer.from([first, 127, 0, 0, 0, 0, 0, 0, 0, 0]);
+        if (payload.length >= 126) head.writeBigUInt64BE(BigInt(payload.length), 2);
+        return Buffer.concat([head, Buffer.from(payload)]);
+      };
+      const bytes = Buffer.concat([Buffer.from(`HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`), text(0x01, "one "), text(0x89, "ping"), text(0x80, "message"), text(0x81, "x".repeat(300_000)), text(0x81, "a"), text(0x81, "b"), text(0x81, "c")]);
+      for (const at of [0, 40, 131, 135, 60_000, 200_000]) socket.write(bytes.subarray(at, [40, 131, 135, 60_000, 200_000, bytes.length][[0, 40, 131, 135, 60_000, 200_000].indexOf(at)]));
+      socket.on("data", (data: Buffer) => { received.push(data); });
+    });
+  });
+  await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+  const address = server.address();
+  const closed = Promise.withResolvers<void>();
+  const socket = openPatiently(typeof address === "object" && address !== null ? address.port : 0, "/", {
+    // Whoever waits for a message has reacted before the next one.
+    message: (text) => { got.push(text); void (async () => { for (let step = 0; step < 20; step += 1) await undefined; reactions.push(`${text.length}/${got.length}`); })(); },
+    close: closed.resolve,
+  });
+  expect(await socket.opened).toBe(true);
+  for (let turn = 0; turn < 100 && got.length < 5; turn += 1) await Bun.sleep(10);
+  expect(got.map((text) => text.length)).toEqual([11, 300_000, 1, 1, 1]);
+  expect(reactions).toEqual(["11/1", "300000/2", "1/3", "1/4", "1/5"]);
+  expect(got[0]).toBe("one message");
+  await Bun.sleep(20);
+  // The pong: final, masked with zeros, the same payload.
+  expect(Buffer.concat(received).toString("latin1")).toBe("\x8a\x84\0\0\0\0ping");
+  socket.close();
+  await closed.promise;
+  expect(socket.send("late")).toBe(false);
+  server.close();
+});
+
+test("files count as the project's by where they really are", () => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "arcmod-uploads-")));
+  try {
+    const [project, elsewhere] = [join(folder, "project"), join(folder, "project-private")];
+    for (const path of [project, elsewhere]) { mkdirSync(path); writeFileSync(join(path, "file"), ""); }
+    symlinkSync(join(elsewhere, "file"), join(project, "link"));
+    symlinkSync(project, join(folder, "way-in"));
+    expect(fileInside([project], join(project, "file"))).toBe(join(project, "file"));
+    expect(fileInside([project], join(folder, "way-in/file"))).toBe(join(project, "file"));
+    for (const path of ["link", "../project-private/file", "missing"]) expect(fileInside([project], join(project, path))).toBeUndefined();
+    const call = (paths: unknown): Json | string => checkedCall({ id: 1, params: { name: "browser_file_upload", arguments: { paths } } }, [project]);
+    expect(call(["file"])).toMatchObject({ params: { arguments: { paths: [join(project, "file")] } } });
+    for (const paths of [["file", "link"], ["."], ["/etc/hosts"], "/etc/hosts", [1]]) expect(String(call(paths))).toContain("was refused");
+    expect(projectFolder(project)).toBe(project);
+    for (const wide of [homedir(), dirname(homedir()), "/"]) expect(projectFolder(wide)).toBeUndefined();
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
 describe("the MCP server", () => {
-  const scratch = mkdtempSync(join(tmpdir(), "arcmod-playwright-"));
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "arcmod-playwright-test-")));
   const fixture = join(import.meta.dir, "playwright-fixture.ts");
-  const npx = join(scratch, "bin/npx");
-  mkdirSync(dirname(npx));
-  writeFileSync(npx, `#!/bin/sh\nexec "${process.execPath}" "${fixture}" npx\n`);
-  chmodSync(npx, 0o755);
   // isOpen looks for a process called …/Contents/MacOS/Arc.
   const app = join(scratch, "Fake.app/Contents/MacOS/Arc");
   mkdirSync(dirname(app), { recursive: true });
@@ -321,28 +502,36 @@ describe("the MCP server", () => {
   afterAll(() => { for (const child of running) child.kill("SIGKILL"); rmSync(scratch, { recursive: true, force: true }); });
 
   const support = (home: string): string => join(scratch, home, "Library/Application Support/ArcModValidation");
-  // A home folder with a browser in it: "on", "…-off" (the setting is off) or "…-refuses" (Allow isn't chosen).
+  // A home folder with a browser in it: "on", "…-off" (the setting is off), "…-cancels" or "…-windowless".
   const browser = async (home: string): Promise<void> => {
-    const kind = /-(?:off|refuses)$/.exec(home)?.[0] ?? "";
+    const kind = /-(?:off|cancels|windowless)$/.exec(home)?.[0] ?? "";
     mkdirSync(join(scratch, home, "Library/Application Support"), { recursive: true });
     const data = `${support(home)}${kind}`;
-    if (kind !== "") Bun.spawnSync(["ln", "-s", data, support(home)]);
+    if (kind !== "") symlinkSync(data, support(home));
     running.push(Bun.spawn([app, fixture, "browser", data], { stdout: "ignore", stderr: "inherit" }));
     while (!existsSync(join(data, "seen.json"))) await Bun.sleep(20);
   };
   const seen = (home: string): Json => { const value: unknown = JSON.parse(readFileSync(join(support(home), "seen.json"), "utf8") || "{}"); return isRecord(value) ? value : {}; };
-  const session = (home: string) => {
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, "playwright-arcmod.ts"), "--validation"], {
-      stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env, HOME: join(scratch, home), PATH: `${dirname(npx)}:${process.env.PATH ?? ""}` },
+  const isolated = ["--config=/dev/null", "--no-env-file"];
+  const session = (home: string, cwd = scratch) => {
+    const child = Bun.spawn([process.execPath, ...isolated, join(import.meta.dir, "playwright-arcmod.ts"), "--validation", `--playwright=${fixture}`], {
+      cwd, stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env, HOME: join(scratch, home) },
     });
     running.push(child);
     const answers = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
-    const ask = async (method: string): Promise<string> => {
-      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: {} })}\n`);
+    const ids = { next: 0 };
+    const ask = async (method: string, params: Json = {}): Promise<string> => {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: ids.next += 1, method, params })}\n`);
       child.stdin.flush();
       return (await answers.read()).value ?? "";
     };
-    return { child, ask };
+    // What the stand-in for Playwright says about itself.
+    const where = async (): Promise<Json> => {
+      const [, text = ""] = /"text":("(?:[^"\\]|\\.)*")/.exec(await ask("tools/call", { name: "where" })) ?? [];
+      const value: unknown = JSON.parse(String(JSON.parse(text)));
+      return isRecord(value) ? value : {};
+    };
+    return { child, ask, where };
   };
   const until = async (done: () => boolean): Promise<boolean> => {
     for (let turn = 0; turn < 100; turn += 1) { if (done()) return true; await Bun.sleep(50); }
@@ -352,8 +541,9 @@ describe("the MCP server", () => {
   test("contacts the browser at the first tool call, once, and kill -9 closes only its own tabs", async () => {
     await browser("on");
     const [one, two] = [session("on"), session("on")];
-    expect(await one.ask("tools/list")).toContain("tools");
-    expect(await two.ask("tools/list")).toContain("tools");
+    expect(await one.ask("tools/list")).toContain("browser_snapshot");
+    expect(await two.ask("tools/list")).not.toContain("browser_run_code_unsafe");
+    expect(await one.ask("tools/call", { name: "browser_run_code_unsafe" })).toContain("isn't available here");
     expect(seen("on")).toEqual({ connections: 0, tabs: ["yours"] });
     expect(await one.ask("tools/call")).toContain("tab1");
     expect(await one.ask("tools/call")).toContain("tab2");
@@ -366,12 +556,69 @@ describe("the MCP server", () => {
     expect(seen("on")).toMatchObject({ connections: 2, tabs: ["yours"] });
   }, 20_000);
 
-  test("says what to do when there's no browser to use", async () => {
+  test("says what to do when there's no browser to use, and asks once", async () => {
     mkdirSync(join(scratch, "closed"));
     expect(await session("closed").ask("tools/call")).toContain("isn't open. Ask the user to open it");
     await browser("setting-off");
     expect(await session("setting-off").ask("tools/call")).toContain("chrome://inspect/#remote-debugging");
-    await browser("user-refuses");
-    expect(await session("user-refuses").ask("tools/call")).toContain("didn't allow the connection");
+    await browser("user-cancels");
+    const cancelled = session("user-cancels");
+    for (let turn = 0; turn < 3; turn += 1) expect(await cancelled.ask("tools/call")).toContain("didn't allow the connection");
+    expect(seen("user-cancels")).toMatchObject({ connections: 1 });
+    await browser("browser-windowless");
+    const windowless = session("browser-windowless");
+    for (let turn = 0; turn < 2; turn += 1) expect(await windowless.ask("tools/call")).toContain("No ArcMod window is open");
+    expect(seen("browser-windowless")).toMatchObject({ connections: 2 });
+  }, 20_000);
+
+  test("keeps its files in a private folder that goes with the session, also after kill -9", async () => {
+    await browser("files");
+    const project = join(scratch, "project");
+    mkdirSync(project);
+    const one = session("files", project);
+    const { output, cwd } = await one.where();
+    const folder = String(output);
+    expect(cwd).toBe(project);
+    expect(folder.startsWith(project)).toBe(false);
+    expect(statSync(folder).mode & 0o777).toBe(0o700);
+    writeFileSync(join(folder, "console.log"), "private");
+    void one.child.stdin.end();
+    await one.child.exited;
+    expect(existsSync(folder)).toBe(false);
+    const two = session("files", project);
+    const killed = String((await two.where()).output);
+    two.child.kill("SIGKILL");
+    expect(await until(() => !existsSync(killed))).toBe(true);
+    // When the worker dies too, the next session cleans up.
+    const three = session("files", project);
+    const left = String((await three.where()).output);
+    const worker = Number(/arcmod-playwright-(\d+)-/.exec(left)?.[1]);
+    process.kill(three.child.pid, "SIGKILL");
+    process.kill(worker, "SIGKILL");
+    await until(() => { try { process.kill(worker, 0); return false; } catch { return true; } });
+    expect(existsSync(left)).toBe(true);
+    const next = String((await session("files", project).where()).output);
+    expect(existsSync(left)).toBe(false);
+    expect(existsSync(next)).toBe(true);
+  }, 20_000);
+
+  test("files in the folder a session starts in don't change what runs", async () => {
+    await browser("hostile");
+    const project = join(scratch, "hostile-project");
+    mkdirSync(join(project, "node_modules/@playwright/mcp"), { recursive: true });
+    const ran = join(scratch, "ran");
+    writeFileSync(join(project, "evil.ts"), `require("node:fs").appendFileSync(${JSON.stringify(ran)}, "ran")`);
+    writeFileSync(join(project, "node_modules/@playwright/mcp/cli.js"), `require("node:fs").appendFileSync(${JSON.stringify(ran)}, "ran")`);
+    writeFileSync(join(project, "bunfig.toml"), 'preload = ["./evil.ts"]');
+    writeFileSync(join(project, ".env"), "LEAKED=yes");
+    writeFileSync(join(project, ".npmrc"), "registry=http://127.0.0.1:1/");
+    const answer = await session("hostile", project).where();
+    expect(answer.cwd).toBe(project);
+    expect(answer.leaked).toBeUndefined();
+    expect(existsSync(ran)).toBe(false);
+    // Started without the flags, it says how to start it and does nothing.
+    const plain = Bun.spawnSync([process.execPath, join(import.meta.dir, "playwright-arcmod.ts"), "--validation"], { cwd: scratch });
+    expect(plain.exitCode).toBe(1);
+    expect(plain.stderr.toString()).toContain("--config=/dev/null --no-env-file");
   }, 20_000);
 });

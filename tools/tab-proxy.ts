@@ -4,6 +4,7 @@
 // side of the proxy: commands go through only if they're on the lists below and about the client's own tabs, and events
 // about anything else are dropped. tools/playwright-arcmod.ts runs it.
 import { timingSafeEqual } from "node:crypto";
+import { Script } from "node:vm";
 import type { ServerWebSocket } from "bun";
 
 export type Json = Readonly<Record<string, unknown>>;
@@ -14,13 +15,14 @@ const text = (value: unknown): string => typeof value === "string" ? value : "";
 //   Browser.*, Storage.*, Network.*Cookies, Network.clearBrowserCache   the whole browser or profile
 //   Debugger.*, Profiler.*, Tracing.*                                   also shows extensions' scripts, or every tab
 //   Security.setIgnoreCertificateErrors                                 these tabs have real logins
+//   Emulation.setLocaleOverride, Emulation.setTimezoneOverride          every tab that shares the page's process
 const allowed: ReadonlySet<string> = new Set([
   "CSS.disable", "CSS.enable", "CSS.getStyleSheetText",
   "DOM.describeNode", "DOM.disable", "DOM.enable", "DOM.getBoxModel", "DOM.getContentQuads", "DOM.getFrameOwner", "DOM.resolveNode",
   "DOM.scrollIntoViewIfNeeded", "DOM.setFileInputFiles",
   "Emulation.setDefaultBackgroundColorOverride", "Emulation.setDeviceMetricsOverride", "Emulation.setEmulatedMedia",
-  "Emulation.setFocusEmulationEnabled", "Emulation.setGeolocationOverride", "Emulation.setLocaleOverride",
-  "Emulation.setScriptExecutionDisabled", "Emulation.setTimezoneOverride", "Emulation.setTouchEmulationEnabled", "Emulation.setUserAgentOverride",
+  "Emulation.setFocusEmulationEnabled", "Emulation.setGeolocationOverride",
+  "Emulation.setScriptExecutionDisabled", "Emulation.setTouchEmulationEnabled", "Emulation.setUserAgentOverride",
   "Fetch.continueRequest", "Fetch.continueWithAuth", "Fetch.disable", "Fetch.enable", "Fetch.failRequest", "Fetch.fulfillRequest",
   "HeapProfiler.collectGarbage", "IO.close", "IO.read",
   "Input.dispatchDragEvent", "Input.dispatchKeyEvent", "Input.dispatchMouseEvent", "Input.dispatchTouchEvent", "Input.insertText", "Input.setInterceptDrags",
@@ -37,14 +39,23 @@ const allowed: ReadonlySet<string> = new Set([
 
 // Pages of extensions and of the browser itself can reach every tab, so an agent's tab may only show ordinary ones.
 // about:settings and the like are other names for the browser's pages, and the Web Store may turn extensions off.
-const ordinaryAddress = /^(?:$|:$|(?:https?|data|blob|chrome-error):|about:(?:blank|srcdoc)(?:[?#]|$))/i;
+const ordinaryAddress = /^(?:$|:$|(?:https?|data|chrome-error):|blob:(?:https?:|null\/)|about:(?:blank|srcdoc)(?:[?#]|$))/i;
 const webStore = /^(?:blob:)?https?:\/\/(?:[^/?#]*@)?(?:chromewebstore\.google\.com|chrome\.google\.com(?::\d+)?\/webstore)(?:[/:?#]|$)/i;
 export const ordinaryPage = (address: string): boolean => ordinaryAddress.test(address) && !webStore.test(address);
+// Where a script runs. A blank frame inside an extension's page has an ordinary address, but the extension's origin.
+const privilegedOrigin = /^(?:chrome(?!-error)[\w-]*|devtools|isolated-app|file):/i;
+
+// A script for new pages runs before anyone can tell what page it is, also in an extension's, with the extension's
+// powers. So it looks for itself first. Declarations stay in the block; outside it they'd replace the page's functions.
+const onOrdinaryPages = (source: string): string =>
+  `if (${ordinaryAddress}.test(location.href) && !${webStore}.test(location.href) && !${privilegedOrigin}.test(self.origin)) {\n${source}\n}`;
+// Only parses. A source that isn't a whole script could close the block early.
+const isWholeScript = (source: string): boolean => { try { return new Script(source) instanceof Script; } catch { return false; } };
 
 // ArcMod shows a page's dialogs as a sheet on the person's window, whatever tab they come from, and the sheet stays
 // there after Playwright answers. So these tabs answer their own dialogs, with Cancel, and say so in the console.
 const answerDialogs = `(() => {
-  const answer = (name, value, how) => { window[name] = (message = "") => { console.warn(name + "(" + JSON.stringify(String(message)) + ") was " + how + ": dialogs aren't shown, they would cover the window of the person using this browser. To answer differently, replace window." + name + " first."); return value; }; };
+  const answer = (name, value, how) => { window[name] = () => { console.warn(name + "() was " + how + ": dialogs aren't shown, they would cover the window of the person using this browser. To answer differently, replace window." + name + " first."); return value; }; };
   answer("alert", undefined, "closed");
   answer("confirm", false, "answered Cancel");
   answer("prompt", null, "answered Cancel");
@@ -83,6 +94,7 @@ export const withoutCookies = (value: unknown): unknown => {
 const cookieHeader = /^(?:set-)?cookie$/i;
 const cookieless = (params: Json): Json => { const cleaned = withoutCookies(params); return isRecord(cleaned) ? cleaned : {}; };
 
+export const noWindow = "No ArcMod window is open. Ask the user to open one (File > New Window), then try again";
 class Refusal extends Error { constructor(message: string, readonly code = -32000) { super(message); } }
 const refusal = (method: string): Refusal => new Refusal(/cookie/i.test(method)
   ? `${method} was refused: cookies belong to the whole browser, and this connection only controls the tabs it opened`
@@ -97,24 +109,31 @@ interface Session {
   readonly client: Client;
   readonly target: string;
   readonly parent: string | undefined;
-  // Script contexts of the page itself, by id. Extensions' content scripts run in contexts of their own.
-  readonly contexts: Set<number>;
+  // Script contexts of the page itself: their number, and the id that no other context ever gets. Extensions' content
+  // scripts run in contexts of their own.
+  readonly contexts: Map<number, string>;
+  // Requests that wait for the client's answer.
+  readonly paused: Set<string>;
 }
 interface Work { readonly resolve: (result: Json) => void; readonly reject: (error: Refusal) => void }
+
+// What a session keeps when its connection to the browser is lost: the tabs left open, and the profile they're in.
+export interface Kept { readonly tabs: readonly string[]; readonly profile: string | undefined }
 
 export interface TabProxy {
   // Call first: the browser starts to report new tabs, which is how a pop-up of an agent's tab is noticed. Closes the
   // tabs that a lost connection left behind.
-  readonly start: (leftovers?: readonly string[]) => Promise<void>;
+  readonly start: (kept?: Kept) => Promise<void>;
   readonly fromBrowser: (message: Json) => void;
   readonly fromClient: (client: Client, message: Json) => Promise<void>;
   // Closes the client's tabs.
   readonly leave: (client: Client) => Promise<void>;
-  // The connection to the browser is gone. Returns the tabs that were open.
-  readonly browserGone: () => readonly string[];
+  // The connection to the browser is gone.
+  readonly browserGone: () => Kept;
 }
 
-export const createTabProxy = (toBrowser: (message: Json) => boolean): TabProxy => {
+// `uploadable` gives the real path of a file the client may put into a page, if it may.
+export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable: (path: string) => string | undefined = () => undefined): TabProxy => {
   const ids = { next: 0 };
   const waiting = new Map<number, Work>();
   const tabs = new Map<string, Client>();
@@ -122,6 +141,8 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean): TabProxy 
   // Tabs being opened, so that a client that leaves meanwhile doesn't leave one behind.
   const opening = new Map<Promise<unknown>, Client>();
   const left = new WeakSet<Client>();
+  // The first tab decides. Another profile has other logins, so tabs don't move there when the person does.
+  const profile: { id?: string } = {};
   // Pop-ups that a page asked for, until it's clear whether ArcMod opens them.
   const popups = new Set<{ readonly client: Client; readonly opener: string; readonly url: string; readonly created: Set<string>; opened: boolean }>();
   // The page that asked for a pop-up the proxy opened.
@@ -170,11 +191,18 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean): TabProxy 
     if (params.browserContextId !== undefined) throw refusal("Target.createTarget in another profile");
     const address = text(params.url) || "about:blank";
     if (!ordinaryPage(address)) throw new Refusal(`${address} was refused: an agent's tab can only open web pages`);
-    // Without a window for it, ArcMod would come to the front with a bare Chrome window.
-    const [{ defaultBrowserContextId }, { targetInfos }] = await Promise.all([ask("Target.getBrowserContexts"), ask("Target.getTargets")]);
-    const hasWindow = (Array.isArray(targetInfos) ? targetInfos : []).some((info: unknown) => isRecord(info) && info.type === "page" && info.browserContextId === defaultBrowserContextId);
-    if (!hasWindow) throw new Refusal("No ArcMod window with a tab is open. Ask the user to open one (File > New Window), then try again");
-    const { targetId } = await ask("Target.createTarget", { url: address, background: true });
+    if (profile.id === undefined) {
+      const { defaultBrowserContextId } = await ask("Target.getBrowserContexts");
+      if (typeof defaultBrowserContextId !== "string") throw new Refusal("the browser didn't say which profile is in use");
+      profile.id ??= defaultBrowserContextId;
+    }
+    // newWindow: without a window, ArcMod would come to the front with a bare Chrome one.
+    const { targetId } = await ask("Target.createTarget", { url: address, background: true, newWindow: false, browserContextId: profile.id }).catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : "";
+      if (/no browser is open/i.test(reason)) throw new Refusal(noWindow);
+      if (/browser context/i.test(reason)) throw new Refusal("The user switched to another ArcMod profile, with other logins. This session only opens tabs in the profile it started in. Ask the user to go back to it, then try again");
+      throw error;
+    });
     if (typeof targetId !== "string") throw new Refusal("the browser didn't open a tab");
     if (popup !== undefined) openers.set(targetId, popup.opener);
     const sessionId = await adopt(client, targetId);
@@ -213,7 +241,7 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean): TabProxy 
     const target = text(info.targetId);
     if (isNew) for (const popup of popups) popup.created.add(target);
     if (info.type !== "page" || tabs.has(target)) return;
-    const found = [...popups].find((popup) => !popup.opened && popup.created.has(target) && (info.openerId === popup.opener || info.url === popup.url));
+    const found = [...popups].find((popup) => !popup.opened && popup.created.has(target) && (info.openerId === undefined ? info.url === popup.url : text(info.openerId) === popup.opener));
     if (found !== undefined) {
       found.opened = true;
       openers.set(target, found.opener);
@@ -269,15 +297,56 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean): TabProxy 
     }
     // Without a context, or with one it wasn't told about, a script could run as one of the person's extensions. The ids
     // of objects are easy to guess, and name their context too: <isolate>.<context>.<number>.
-    const context = params.contextId ?? params.executionContextId;
-    if (params.uniqueContextId !== undefined || (context === undefined ? method === "Runtime.evaluate" : typeof context !== "number" || !session.contexts.has(context))) throw noContext();
+    const { contextId, executionContextId, ...others } = params;
+    const context = contextId ?? executionContextId;
+    const unique = typeof context === "number" ? session.contexts.get(context) : undefined;
+    if (params.uniqueContextId !== undefined || (unique === undefined && (context !== undefined || method === "Runtime.evaluate"))) throw noContext();
     const objects = [params, ...(Array.isArray(params.arguments) ? params.arguments : [])].flatMap((part: unknown) => isRecord(part) && part.objectId !== undefined ? [text(part.objectId)] : []);
     if (method !== "Runtime.releaseObject" && !objects.every((id) => session.contexts.has(Number(id.split(".")[1])))) throw noContext();
     if (/^(?:Input\.dispatch|Runtime\.(?:evaluate|callFunctionOn)$)/.test(method)) acted.add(session.client);
-    if (method === "Fetch.fulfillRequest" && params.binaryResponseHeaders !== undefined) throw refusal("Fetch.fulfillRequest with binaryResponseHeaders");
-    if (method === "Fetch.fulfillRequest" || method === "Network.loadNetworkResource") return cookieless(await ask(method, cookieless(params), sessionId));
+    switch (method) {
+      // The browser holds a command back while a page is being replaced. By then the number can be another script's.
+      case "Runtime.evaluate":
+      case "Runtime.callFunctionOn":
+        if (unique === undefined) return await ask(method, params, sessionId);
+        return await ask(method, { ...others, uniqueContextId: unique }, sessionId).catch((error: unknown) => {
+          throw error instanceof Error && /uniqueContextId/.test(error.message) ? noContext() : error;
+        });
+      case "Page.addScriptToEvaluateOnNewDocument": {
+        const source = text(params.source);
+        const checked = source === "" ? "" : onOrdinaryPages(source);
+        if (!isWholeScript(source) || !isWholeScript(checked)) throw new Refusal("The script was refused: it doesn't parse");
+        return await ask(method, { source: checked, ...(params.worldName === undefined ? {} : { worldName: params.worldName }), runImmediately: params.runImmediately === true }, sessionId);
+      }
+      case "Page.reload":
+        if (params.scriptToEvaluateOnLoad !== undefined) throw refusal("Page.reload with a script");
+        break;
+      // This one takes a picture of the window, with whatever tab the person is looking at.
+      case "Page.captureScreenshot":
+        if (params.fromSurface !== undefined && params.fromSurface !== true) throw refusal("A picture of the window");
+        break;
+      case "DOM.setFileInputFiles": return await ask(method, { ...params, files: uploads(params.files) }, sessionId);
+      case "Input.dispatchDragEvent": {
+        const data = isRecord(params.data) ? params.data : {};
+        return await ask(method, { ...params, data: { ...data, ...(data.files === undefined ? {} : { files: uploads(data.files) }) } }, sessionId);
+      }
+      case "Fetch.continueRequest":
+      case "Fetch.continueWithAuth":
+      case "Fetch.failRequest":
+      case "Fetch.fulfillRequest":
+        if (!session.paused.delete(text(params.requestId))) throw new Refusal("Invalid InterceptionId.");
+        if (params.binaryResponseHeaders !== undefined) throw refusal(`${method} with binaryResponseHeaders`);
+        if (params.url !== undefined && !ordinaryPage(text(params.url))) throw refusal(`${method} to ${text(params.url)}`);
+        return await ask(method, method === "Fetch.fulfillRequest" ? cookieless(params) : params, sessionId);
+      case "Network.loadNetworkResource": return cookieless(await ask(method, params, sessionId));
+    }
     return await ask(method, params, sessionId);
   };
+  const uploads = (files: unknown): readonly string[] => (Array.isArray(files) ? files : []).map((file: unknown) => {
+    const path = uploadable(text(file));
+    if (path === undefined) throw new Refusal(`${text(file)} was refused: only files in this project's folder can be uploaded`);
+    return path;
+  });
 
   const attached = (params: Json, parent: string | undefined): void => {
     const info = isRecord(params.targetInfo) ? params.targetInfo : {};
@@ -291,11 +360,11 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean): TabProxy 
       quietly("Target.detachFromTarget", { sessionId }, parent);
       return;
     }
-    sessions.set(sessionId, { client, target, parent, contexts: new Set() });
+    sessions.set(sessionId, { client, target, parent, contexts: new Map(), paused: new Set() });
     addresses.set(sessionId, text(info.url));
     if (info.type !== "worker") {
       quietly("Page.enable", {}, sessionId);
-      quietly("Page.addScriptToEvaluateOnNewDocument", { source: answerDialogs, runImmediately: true }, sessionId);
+      quietly("Page.addScriptToEvaluateOnNewDocument", { source: onOrdinaryPages(answerDialogs), runImmediately: true }, sessionId);
     }
     const openerId = openers.get(target);
     client.send({
@@ -340,8 +409,8 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean): TabProxy 
       }
     } else if (method === "Runtime.executionContextCreated") {
       const context = isRecord(params.context) ? params.context : {};
-      if (typeof context.id !== "number" || /^(?:chrome|chrome-extension|devtools):/.test(text(context.origin))) return;
-      session.contexts.add(context.id);
+      if (typeof context.id !== "number" || typeof context.uniqueId !== "string" || privilegedOrigin.test(text(context.origin))) return;
+      session.contexts.set(context.id, context.uniqueId);
     } else if (method === "Runtime.executionContextsCleared") session.contexts.clear();
     else if (method === "Runtime.executionContextDestroyed") {
       if (typeof params.executionContextId === "number") session.contexts.delete(params.executionContextId);
@@ -349,6 +418,17 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean): TabProxy 
       // These can hand over objects of an extension's script.
       const context = (isRecord(params.exceptionDetails) ? params.exceptionDetails : params).executionContextId;
       if (typeof context === "number" && context !== 0 && !session.contexts.has(context)) return;
+    }
+    // An extension's page loads through the same door as any other. Whoever answers for it decides what it runs.
+    if (method === "Fetch.requestPaused" || method === "Fetch.authRequired") {
+      const request = isRecord(params.request) ? params.request : {};
+      if (!ordinaryPage(text(request.url))) {
+        if (method === "Fetch.authRequired") quietly("Fetch.continueWithAuth", { requestId: params.requestId, authChallengeResponse: { response: "Default" } }, sessionId);
+        else if (params.resourceType === "Document") quietly("Fetch.failRequest", { requestId: params.requestId, errorReason: "BlockedByClient" }, sessionId);
+        else quietly("Fetch.continueRequest", { requestId: params.requestId }, sessionId);
+        return;
+      }
+      session.paused.add(text(params.requestId));
     }
     // Without a click or a key behind it, a browser blocks a pop-up. An empty one is for the page to fill, which it can't.
     const popup = method === "Page.windowOpen" && params.userGesture === true ? text(params.url) : "";
@@ -359,9 +439,10 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean): TabProxy 
   };
 
   return {
-    start: async (leftovers = []) => {
+    start: async (kept) => {
+      if (kept?.profile !== undefined) profile.id = kept.profile;
       await ask("Target.setDiscoverTargets", { discover: true });
-      for (const targetId of leftovers) quietly("Target.closeTarget", { targetId });
+      for (const targetId of kept?.tabs ?? []) quietly("Target.closeTarget", { targetId });
     },
     fromBrowser: (message) => {
       if (typeof message.id === "number") {
@@ -402,14 +483,14 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean): TabProxy 
       await close();
     },
     browserGone: () => {
-      const open = [...tabs.keys()];
+      const kept = { tabs: [...tabs.keys()], profile: profile.id };
       for (const work of waiting.values()) work.reject(new Refusal("the browser is gone"));
       waiting.clear();
       tabs.clear();
       sessions.clear();
       openers.clear();
       addresses.clear();
-      return open;
+      return kept;
     },
   };
 };

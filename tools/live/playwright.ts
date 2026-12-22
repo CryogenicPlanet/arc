@@ -1,4 +1,5 @@
-// A small MCP client for tools/playwright-arcmod.ts, to use the tools the way Claude does.
+// A small MCP client for tools/playwright-arcmod.ts, to use the tools the way Claude does. `withCode` adds
+// browser_run_code_unsafe, which agents don't get, so that a check can use all of Playwright.
 import { join } from "node:path";
 import { isRecord } from "./harness";
 
@@ -8,12 +9,13 @@ export interface PlaywrightSession {
   readonly tool: (name: string, args?: Readonly<Record<string, unknown>>) => Promise<string>;
   // Runs a function with Playwright's page, and returns what it gave back or threw.
   readonly run: (code: string) => Promise<string>;
+  readonly tools: readonly string[];
   readonly kill: () => void;
   readonly end: () => Promise<void>;
 }
 
-export const playwrightSession = async (folder: string): Promise<PlaywrightSession> => {
-  const child = Bun.spawn([process.execPath, entry, "--validation"], { cwd: folder, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+export const playwrightSession = async (folder: string, { withCode = true } = {}): Promise<PlaywrightSession> => {
+  const child = Bun.spawn([process.execPath, "--config=/dev/null", "--no-env-file", entry, "--validation", ...(withCode ? ["--with-code"] : [])], { cwd: folder, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   const answers = new Map<number, (message: Record<string, unknown>) => void>();
   const ids = { next: 0 };
   void (async () => {
@@ -42,8 +44,10 @@ export const playwrightSession = async (folder: string): Promise<PlaywrightSessi
   };
   await ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "live-test", version: "1" } });
   send({ method: "notifications/initialized" });
-  await ask("tools/list", {});
+  const { result: offered } = await ask("tools/list", {});
+  const tools = isRecord(offered) && Array.isArray(offered.tools) ? offered.tools.filter(isRecord).map((entry) => String(entry.name)) : [];
   return {
+    tools,
     tool,
     run: async (code) => await tool("browser_run_code_unsafe", { code: `async (page) => { try { return await (${code})(page) } catch (error) { return "threw " + error.message } }` }),
     kill: () => { child.kill("SIGKILL"); },

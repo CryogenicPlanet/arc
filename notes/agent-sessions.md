@@ -151,7 +151,7 @@ remains a separate capability.
 v0.2.4, over Chromium's user-enabled remote debugging. The checks are the live group "Playwright in your browser".
 
 - `Target.createTarget` with `background: true` leaves the selected tab and the front app alone. With no ArcMod window
-  open it opens a bare Chrome window (`BrowserNativeWidgetWindow`) and comes to the front, so the proxy checks first.
+  open it opens a bare Chrome window (`BrowserNativeWidgetWindow`) and comes to the front, so the proxy asks for no new one.
 - Arc drops every pop-up of a tab that isn't on screen, the person's own included: no target is ever created, although
   `window.open` returns a window. `Page.windowOpen` still fires, and the proxy opens the tab from it.
 - `alert`, `confirm` and `prompt` show an `_NSAlertPanel` sheet on the window, also for a background tab. The sheet
@@ -159,6 +159,23 @@ v0.2.4, over Chromium's user-enabled remote debugging. The checks are the live g
   isn't about agents. An HTTP password prompt shows a sheet too.
 - File pickers, permission questions and unknown link types from a background tab showed nothing.
 - `Network.setBlockedURLs` doesn't stop a page from going to a web-accessible extension page. The proxy closes the tab
-  when it gets there, so a script the agent registered earlier may run in that page for a moment.
+  when it gets there, which is too late for a script the agent registered earlier (`Page.addScriptToEvaluateOnNewDocument`),
+  so every such script first checks what page it's in. Seen on 645a480 with a test extension: the script ran in its page
+  and in its frame, and opened a tab through `chrome.tabs`.
+- `Fetch` never offered an extension's page to the agent in the test, on 645a480 either. The proxy refuses it anyway.
+- `Page.captureScreenshot` with `fromSurface: false` takes the picture from the window. On 645a480 it worked while the agent's
+  tab was on screen. Once another tab was, it answered "Unable to capture screenshot" each time, 0 to 4 s after the
+  switch. The proxy refuses it.
+- Context numbers can be used again while a page is replaced, so scripts are sent with `uniqueContextId`.
+- Bun's WebSocket client gives up after 124 s without an answer to its request, which looks like Cancel. ArcMod's
+  question can stay open longer, so `tools/patient-websocket.ts` waits without a limit. It gives each message
+  its own turn of the event loop. Without that, events overtook answers and Playwright lost pop-ups (4 of 10 runs).
+- On a busy Mac a click can fail. In 4 of 40 sessions the pop-up check failed while the browser took 3 to 17 s for commands
+  as simple as reading a title, and Playwright gives up after 5 s. The Mac's load was about 30 to 55 then. The likely
+  cause is that macOS gives background tabs little time on a busy Mac; that wasn't tested apart.
+- With no window to ask in, Chromium refuses the connection at once. The server takes a refusal within 500 ms for that.
+- `newWindow: false` makes `Target.createTarget` fail when the profile has no window. `browserContextId` works only for the
+  profile used last, so in another profile a pinned session gets an error instead of a tab with other logins. This is from
+  Chromium's source and a stand-in browser, not from a live switch of profiles.
 - Playwright MCP's own `--extension` mode wasn't used. From its source: it starts the browser by its path, shows a
   connect page in every session, and needs an extension in the person's profile.

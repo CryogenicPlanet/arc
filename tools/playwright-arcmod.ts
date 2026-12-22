@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // Playwright's MCP server (@playwright/mcp) in the ArcMod you already have open. Register it in place of the
 // Playwright plugin:
-//   claude mcp add -s user playwright -- bun /absolute/path/to/arc/tools/playwright-arcmod.ts
+//   claude mcp add -s user playwright -- bun --config=/dev/null --no-env-file /absolute/path/to/arc/tools/playwright-arcmod.ts
+// The two flags matter: Bun would run code named in the bunfig.toml of whatever folder a session starts in.
 // Nothing starts and nothing is asked until the first browser tool. Then it connects through Chromium's own setting
 // (chrome://inspect/#remote-debugging), and ArcMod asks "Allow remote debugging?" once per session. Playwright gets
 // only the tabs it opens, through tools/tab-proxy.ts; they open in the background and close when the session ends.
@@ -11,16 +12,22 @@
 // which notices when the first is gone, even after kill -9, and still has the connection it needs to close the tabs.
 //
 // stdout belongs to the MCP connection, so nothing here prints to it.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { agentToolsEnabled, sessionIdentity } from "./agent-session";
 import { isOpen } from "./import-arc-data";
-import { createTabProxy, isRecord, serveTabProxy, type TabProxy } from "./tab-proxy";
+import { openPatiently, type PatientSocket } from "./patient-websocket";
+import { ConnectProblem, checkedCall, createLink, createSessionFolder, fileInside, hiddenTool, projectFolder, removeOldSessionFolders, withoutHiddenTool } from "./playwright-session";
+import { createTabProxy, isRecord, noWindow, serveTabProxy, type Kept, type TabProxy } from "./tab-proxy";
 
-// A fixed version: a new one may need commands the proxy refuses, and it runs next to your logins.
-const playwright = "@playwright/mcp@0.0.88";
+// The version in bun.lock, by its own path: a project's node_modules or .npmrc can't put another one in its place.
+const playwright = join(import.meta.dir, "../node_modules/@playwright/mcp/cli.js");
+// Keeps Bun from reading bunfig.toml and .env in the folder it starts in.
+const isolated = ["--config=/dev/null", "--no-env-file"];
 const answerWithin = 120_000;
+// Without a window to ask in, ArcMod says no at once. Nobody chooses Cancel that fast.
+const tooFastForAPerson = 500;
 
 // Lines of a stream, whole ones only.
 const lines = async function* (stream: AsyncIterable<Uint8Array>): AsyncGenerator<string> {
@@ -38,38 +45,56 @@ const lines = async function* (stream: AsyncIterable<Uint8Array>): AsyncGenerato
 
 export interface Connection { readonly proxy: TabProxy; readonly closed: () => boolean; readonly close: () => void }
 
-// Connects to the browser that has this data folder open. Throws a sentence for the agent if it can't.
-// `onClose` gets the tabs that were open when an allowed connection was lost.
-export const connect = async (data: string, name: string, onClose: (proxy: TabProxy, open: readonly string[]) => void, leftovers: readonly string[] = []): Promise<Connection> => {
-  const portFile = join(data, "User Data/DevToolsActivePort");
-  if (!isOpen(data)) throw new Error(`${name} isn't open. Ask the user to open it, then try again.`);
-  const off = `${name} doesn't let agents in yet. Ask the user to open chrome://inspect/#remote-debugging in ${name} and turn on "Allow remote debugging for this browser instance", then try again.`;
-  if (!existsSync(portFile)) throw new Error(off);
-  const [port = "", path = ""] = readFileSync(portFile, "utf8").split("\n");
-  if (!/^\d+$/.test(port) || !/^\/devtools\/browser\/[\w-]+$/.test(path)) throw new Error(off);
-  // Chromium leaves the file behind when the setting is turned off or the browser quits.
-  if (!await listening(Number(port))) throw new Error(off);
+// What a lost connection leaves, and the run of the browser it was in. Another run doesn't have these tabs, and its
+// profiles have other ids.
+interface Left extends Kept { readonly browser: string }
+const runningBrowser = (data: string): string => { try { return readlinkSync(join(data, "User Data/SingletonLock")); } catch { return ""; } };
 
-  const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
-  const proxy = createTabProxy((message) => {
-    if (socket.readyState !== WebSocket.OPEN) return false;
-    socket.send(JSON.stringify(message));
-    return true;
+// Connects to the browser that has this data folder open. Throws a sentence for the agent if it can't. The person may
+// take their time to answer; `stop` ends the wait. `onClose` gets what an allowed connection leaves behind.
+export const connect = async ({ data, name, onClose, kept, stop, uploadable }: {
+  readonly data: string;
+  readonly name: string;
+  readonly onClose?: (proxy: TabProxy, left: Left) => void;
+  readonly kept?: Left | undefined;
+  readonly stop?: AbortSignal;
+  readonly uploadable?: (path: string) => string | undefined;
+}): Promise<Connection> => {
+  const portFile = join(data, "User Data/DevToolsActivePort");
+  const notOpen = `${name} isn't open. Ask the user to open it, then try again.`;
+  const off = `${name} doesn't let agents in yet. Ask the user to open chrome://inspect/#remote-debugging in ${name} and turn on "Allow remote debugging for this browser instance", then try again.`;
+  if (!isOpen(data)) throw new ConnectProblem(notOpen);
+  if (!existsSync(portFile)) throw new ConnectProblem(off);
+  const [port = "", path = ""] = readFileSync(portFile, "utf8").split("\n");
+  if (!/^\d+$/.test(port) || !/^\/devtools\/browser\/[\w-]+$/.test(path)) throw new ConnectProblem(off);
+  // Chromium leaves the file behind when the setting is turned off or the browser quits.
+  if (!await listening(Number(port))) throw new ConnectProblem(off);
+
+  const browser = runningBrowser(data);
+  const asked = performance.now();
+  // The browser may speak before this function goes on, so the proxy exists first.
+  const socket: { current?: PatientSocket } = {};
+  const proxy = createTabProxy((message) => socket.current?.send(JSON.stringify(message)) ?? false, uploadable);
+  const connection = openPatiently(Number(port), path, {
+    message: (line) => {
+      const message: unknown = JSON.parse(line);
+      if (isRecord(message)) proxy.fromBrowser(message);
+    },
+    close: () => { onClose?.(proxy, { ...proxy.browserGone(), browser }); },
   });
-  const refused = `The user didn't allow the connection when ${name} asked "Allow remote debugging?". Don't try again unless they say so.`;
-  const ended = Promise.withResolvers<never>();
-  ended.promise.catch(() => undefined);
-  const timer = setTimeout(() => { ended.reject(new Error(`Nobody answered "Allow remote debugging?" in ${name} within ${answerWithin / 60_000} minutes. Ask the user to choose Allow there, then try again.`)); socket.close(); }, answerWithin);
-  const opened = new Promise<void>((resolve) => { socket.addEventListener("open", () => { resolve(); }); });
-  socket.addEventListener("message", (event) => {
-    const message: unknown = JSON.parse(String(event.data));
-    if (isRecord(message)) proxy.fromBrowser(message);
-  });
-  socket.addEventListener("close", () => { ended.reject(new Error(refused)); onClose(proxy, proxy.browserGone()); });
-  try {
-    await Promise.race([opened.then(() => proxy.start(leftovers)), ended.promise]);
-  } finally { clearTimeout(timer); }
-  return { proxy, closed: () => socket.readyState !== WebSocket.OPEN, close: () => { socket.close(); } };
+  socket.current = connection;
+  stop?.addEventListener("abort", connection.close);
+  const allowed = await connection.opened;
+  stop?.removeEventListener("abort", connection.close);
+  if (stop?.aborted === true) throw new ConnectProblem("The connection was ended.");
+  if (!allowed) {
+    if (performance.now() - asked < tooFastForAPerson) throw new ConnectProblem(noWindow);
+    if (!isOpen(data)) throw new ConnectProblem(notOpen);
+    if (!await listening(Number(port))) throw new ConnectProblem(off);
+    throw new ConnectProblem(`The user didn't allow the connection when ${name} asked "Allow remote debugging?". This session won't ask again. If they change their mind, they can reconnect the playwright server with /mcp.`, true);
+  }
+  await proxy.start(kept?.browser === browser ? kept : undefined);
+  return { proxy, closed: () => !connection.isOpen(), close: connection.close };
 };
 const listening = async (port: number): Promise<boolean> => {
   try {
@@ -79,82 +104,141 @@ const listening = async (port: number): Promise<boolean> => {
 };
 
 // The MCP server: Playwright's, plus a stop before each tool call to make sure there's a browser to use.
-const serve = async (identity: { readonly appName: string; readonly bundleId: string; readonly displayName: string }, extra: readonly string[]): Promise<void> => {
+const serve = async ({ identity, cli, withCode, extra }: {
+  readonly identity: { readonly appName: string; readonly bundleId: string; readonly displayName: string };
+  readonly cli: string;
+  readonly withCode: boolean;
+  readonly extra: readonly string[];
+}): Promise<void> => {
   const data = join(homedir(), "Library/Application Support", identity.appName);
   const parent = process.ppid;
-  const state: { connection?: Connection | undefined; connecting?: Promise<void> | undefined; ending?: Promise<void> } = {};
-  // Tabs of this session that a lost connection left open, to close when there's a connection again.
-  const leftovers = new Set<string>();
-  const server = serveTabProxy(() => state.connection?.closed() === false ? state.connection.proxy : undefined);
-  const mcp = Bun.spawn(["npx", "-y", playwright, ...extra], {
-    stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env, PLAYWRIGHT_MCP_CDP_ENDPOINT: server.endpoint },
+  removeOldSessionFolders();
+  const folder = createSessionFolder();
+  const project = projectFolder(process.cwd());
+  const folders = project === undefined ? [folder] : [project, folder];
+  const state: { kept?: Left | undefined; ending?: Promise<void> } = {};
+  const link = createLink({
+    appName: identity.displayName,
+    answerWithin,
+    connect: async (stop) => {
+      const connection = await connect({
+        data, name: identity.displayName, kept: state.kept, stop, uploadable: (path) => fileInside(folders, path),
+        // What an earlier connection left is still there if this one was never allowed.
+        onClose: (proxy, left) => {
+          const before = state.kept?.browser === left.browser ? state.kept : undefined;
+          state.kept = { ...left, tabs: [...new Set([...before?.tabs ?? [], ...left.tabs])], profile: left.profile ?? before?.profile };
+          void server.dropClients(proxy);
+        },
+      });
+      if (state.kept !== undefined) state.kept = { ...state.kept, tabs: [] };
+      return connection;
+    },
+  });
+  const server = serveTabProxy(() => link.current()?.proxy);
+  // Settings from the shell could undo what's set here, or run other code.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:PLAYWRIGHT_|PWMCP_|PWTEST_|NODE_|BUN_)/.test(name)));
+  const mcp = Bun.spawn([process.execPath, ...isolated, cli, ...extra], {
+    cwd: project ?? folder, stdin: "pipe", stdout: "pipe", stderr: "inherit",
+    env: { ...env, PLAYWRIGHT_MCP_CDP_ENDPOINT: server.endpoint, PLAYWRIGHT_MCP_OUTPUT_DIR: folder, PLAYWRIGHT_MCP_FILE_PATHS: "absolute", PLAYWRIGHT_MCP_IGNORE_ROOTS: "true" },
   });
 
   // Closes the tabs, then the connection. A browser that doesn't answer doesn't hold the session up.
   const disconnect = async (): Promise<void> => {
     await Promise.race([server.dropClients(), Bun.sleep(4000)]);
-    state.connection?.close();
+    link.close();
   };
   const end = async (): Promise<never> => {
     state.ending ??= disconnect();
     await state.ending;
     mcp.kill();
+    await Promise.race([mcp.exited, Bun.sleep(2000)]);
+    rmSync(folder, { recursive: true, force: true });
     process.exit(0);
   };
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => { void end(); });
   setInterval(() => { if (process.ppid !== parent) void end(); }, 300);
 
-  // Why there's no browser for this tool call, if so.
-  const problem = async (): Promise<string | undefined> => {
-    if (!agentToolsEnabled(identity.bundleId)) {
-      await disconnect();
-      return "The user turned off agent browser tools (Settings → ArcMod → Agent browser tools).";
-    }
-    if (state.ending !== undefined) return "This session is ending.";
-    if (state.connection?.closed() === false) return undefined;
-    // Calls that come in while ArcMod is asking wait for the same answer.
-    const lost = (proxy: TabProxy, open: readonly string[]): void => { for (const tab of open) leftovers.add(tab); void server.dropClients(proxy); };
-    state.connecting ??= connect(data, identity.displayName, lost, [...leftovers])
-      .then((connection) => { state.connection = connection; leftovers.clear(); })
-      .finally(() => { state.connecting = undefined; });
-    try { await state.connecting; } catch (error) { return error instanceof Error ? error.message : String(error); }
-    return undefined;
-  };
+  const toClient = (message: unknown): void => { process.stdout.write(`${JSON.stringify(message)}\n`); };
+  const explain = (id: unknown, reason: string): void => { toClient({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: reason }] } }); };
+  const toPlaywright = (message: unknown): void => { void mcp.stdin.write(`${JSON.stringify(message)}\n`); void mcp.stdin.flush(); };
 
-  const waiting = new Set<unknown>();
-  const toClient = (line: string): void => { process.stdout.write(`${line}\n`); };
-  const toPlaywright = (line: string): void => { void mcp.stdin.write(`${line}\n`); void mcp.stdin.flush(); };
-  const callTool = async (line: string, id: unknown): Promise<void> => {
-    waiting.add(id);
+  // Tool calls that aren't answered yet, and the ones Playwright's answer to isn't wanted any more.
+  const calls = new Set<unknown>();
+  const unwanted = new Set<unknown>();
+  const turnedOff = "The user turned off agent browser tools (Settings → ArcMod → Agent browser tools).";
+  const off: { ending?: Promise<void> | undefined } = {};
+  const turnOff = (): Promise<void> => {
+    for (const id of calls) { unwanted.add(id); explain(id, turnedOff); }
+    calls.clear();
+    return off.ending ??= disconnect().finally(() => { off.ending = undefined; });
+  };
+  // The setting counts at once, also in the middle of a call or while ArcMod is asking.
+  setInterval(() => { if (link.active() && !agentToolsEnabled(identity.bundleId)) void turnOff(); }, 500);
+
+  const callTool = async (message: Readonly<Record<string, unknown>>): Promise<void> => {
+    const { id } = message;
+    calls.add(id);
+    const code = !withCode && isRecord(message.params) && message.params.name === hiddenTool;
+    const checked = code ? `${hiddenTool} isn't available here. Use browser_evaluate for code in the page, or your shell for Node code.` : checkedCall(message, folders);
+    const problem = async (): Promise<string | undefined> => {
+      if (typeof checked === "string") return checked;
+      if (!agentToolsEnabled(identity.bundleId)) { await turnOff(); return turnedOff; }
+      return state.ending === undefined ? await link.problem() : "This session is ending.";
+    };
     const reason = await problem();
-    // Cancelled meanwhile.
-    if (!waiting.delete(id)) return;
-    if (reason === undefined) toPlaywright(line);
-    else toClient(JSON.stringify({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: reason }] } }));
+    // Cancelled or answered meanwhile. Playwright never saw it, so there's no answer to drop.
+    if (!calls.has(id)) { unwanted.delete(id); return; }
+    if (reason === undefined) { toPlaywright(checked); return; }
+    calls.delete(id);
+    explain(id, reason);
   };
   const parse = (line: string): unknown => { try { return JSON.parse(line); } catch { return undefined; } };
 
   void (async () => {
-    for await (const line of lines(mcp.stdout)) toClient(line);
+    for await (const line of lines(mcp.stdout)) {
+      const message = parse(line);
+      if (!isRecord(message)) continue;
+      // Requests from Playwright have ids of their own.
+      if (message.method === undefined) {
+        calls.delete(message.id);
+        if (unwanted.delete(message.id)) continue;
+      }
+      toClient(withCode ? message : withoutHiddenTool(message));
+    }
     await end();
   })();
   for await (const line of lines(Bun.stdin.stream())) {
     const message = parse(line);
-    if (isRecord(message) && message.method === "tools/call") void callTool(line, message.id);
-    else if (isRecord(message) && message.method === "notifications/cancelled" && isRecord(message.params) && waiting.delete(message.params.requestId)) continue;
-    else toPlaywright(line);
+    if (!isRecord(message)) continue;
+    if (message.method === "tools/call") { void callTool(message); continue; }
+    if (message.method === "notifications/cancelled" && isRecord(message.params)) calls.delete(message.params.requestId);
+    toPlaywright(message);
   }
   await end();
 };
 
 if (import.meta.main) {
-  // --validation uses the test build (bun tools/build-mod.ts --validation) in place of the everyday ArcMod.
+  // For tests: --validation uses the test build (bun tools/build-mod.ts --validation) in place of the everyday ArcMod.
+  // Only then, --with-code offers every tool, and --playwright=<file> stands in for Playwright.
   const args = process.argv.slice(2);
-  const extra = args.filter((argument) => argument !== "--validation" && argument !== "--serve");
-  if (args.includes("--serve")) await serve(sessionIdentity(args.includes("--validation")), extra);
-  else {
-    const worker = Bun.spawn([process.execPath, import.meta.path, "--serve", ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit", detached: true });
+  const testing = args.includes("--validation");
+  const own = /^--(?:validation|serve|with-code|playwright=.*)$/;
+  if (isolated.some((flag) => !process.execArgv.includes(flag))) {
+    process.stderr.write(`Start this with bun ${isolated.join(" ")} ${import.meta.path}, so that files in the current folder can't change what runs.\n`);
+    process.exit(1);
+  }
+  if (args.includes("--serve")) {
+    const standIn = testing ? args.find((argument) => argument.startsWith("--playwright="))?.slice("--playwright=".length) : undefined;
+    if (standIn === undefined && !existsSync(playwright)) {
+      process.stderr.write(`Playwright isn't installed. Run bun install in ${join(import.meta.dir, "..")}.\n`);
+      process.exit(1);
+    }
+    await serve({ identity: sessionIdentity(testing), cli: standIn ?? playwright, withCode: testing && args.includes("--with-code"), extra: args.filter((argument) => !own.test(argument)) });
+  } else {
+    const worker = Bun.spawn([process.execPath, ...isolated, import.meta.path, "--serve", ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit", detached: true });
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => { worker.kill(signal); });
-    process.exit(await worker.exited);
+    const code = await worker.exited;
+    removeOldSessionFolders();
+    process.exit(code);
   }
 }

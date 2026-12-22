@@ -1,6 +1,6 @@
 // What the live tests do. Each group starts from a fresh test profile. Add a check here for every bug that reaches the
 // everyday ArcMod, and make it look at the visible result.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -1310,7 +1310,8 @@ const copying: Group = { name: "Edit > Copy", run: async (site, report) => {
 const playwrightTools: Group = { name: "Playwright in your browser", run: async (site, report) => {
   const yours = `${site.url}/color/20c040?yours`;
   const folder = join(tmpdir(), "arcmod-live-playwright");
-  mkdirSync(folder, { recursive: true });
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder);
   const [portNumber, path] = await startWithRemoteDebugging() ?? [];
   await tell(`tell front window to make new tab with properties {URL:"${yours}"}`);
   const connecting = attach(`ws://127.0.0.1:${portNumber}${path}`);
@@ -1432,19 +1433,56 @@ const playwrightTools: Group = { name: "Playwright in your browser", run: async 
     if (!settings.includes("was refused")) return `chrome://settings answered ${settings.slice(0, 200)}`;
     return await disturbed();
   }));
+  // An agent that talks to the proxy itself and sends whatever it likes.
+  const direct = async () => {
+    const opening = connect({ data: join(userData, ".."), name: "ArcMod" });
+    const wrong = await answerRemoteDebugging("Allow");
+    if (wrong !== undefined) throw new Error(wrong);
+    const { proxy, close } = await opening;
+    const answers = new Map<unknown, Message>();
+    const listeners = new Set<(event: Message) => void>();
+    const client = { send: (message: Message): void => {
+      if (message.id === undefined) for (const listener of listeners) listener(message); else answers.set(message.id, message);
+    } };
+    const ids = { next: 0 };
+    const ask = async (method: string, params: Message, sessionId?: string): Promise<Message> => {
+      const id = ids.next += 1;
+      await proxy.fromClient(client, { id, method, params, ...(sessionId === undefined ? {} : { sessionId }) });
+      return answers.get(id) ?? {};
+    };
+    // A tab with this script for new pages, also in its frames, the way Playwright sets one up.
+    const open = async (url: string, source: string, onEvent: (method: string, params: Message, sessionId: string) => void = () => {}) => {
+      const contexts: number[] = [];
+      const sessions: string[] = [];
+      const setUpSession = (sessionId: string): void => {
+        sessions.push(sessionId);
+        for (const [method, params] of [["Page.enable", {}], ["Runtime.enable", {}], ["Page.addScriptToEvaluateOnNewDocument", { source }], ["Fetch.enable", { patterns: [{ urlPattern: "*" }] }],
+          ["Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }], ["Runtime.runIfWaitingForDebugger", {}]] as const) void ask(method, params, sessionId);
+      };
+      listeners.add((event) => {
+        const params = isRecord(event.params) ? event.params : {};
+        const sessionId = String(event.sessionId);
+        if (event.method === "Target.attachedToTarget") setUpSession(String(params.sessionId));
+        if (event.method === "Runtime.executionContextCreated" && sessionId === sessions[0] && isRecord(params.context)) contexts.push(Number(params.context.id));
+        onEvent(String(event.method), params, sessionId);
+      });
+      await ask("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+      const { result } = await ask("Target.createTarget", { url: "about:blank" });
+      const session = await waitFor(() => sessions[0], 5) ?? "";
+      await ask("Page.navigate", { url }, session);
+      await Bun.sleep(1000);
+      const evaluate = async (expression: string): Promise<unknown> => {
+        const answer = (await ask("Runtime.evaluate", { expression, contextId: contexts.at(-1), returnByValue: true }, session)).result;
+        return isRecord(answer) && isRecord(answer.result) ? answer.result.value : undefined;
+      };
+      return { targetId: isRecord(result) ? String(result.targetId) : "", session, evaluate };
+    };
+    return { ask, open, close: async () => { await proxy.leave(client); close(); } };
+  };
   report(await watch("Playwright: commands that name your tab are refused", async () => {
     const other = (await pages()).find((page) => page.url.endsWith("?yours"))?.id;
     if (other === undefined) return "the test's own tab isn't there";
-    const opening = connect(join(userData, ".."), "ArcMod", () => undefined);
-    const wrong = await answerRemoteDebugging("Allow");
-    if (wrong !== undefined) return wrong;
-    const { proxy, close } = await opening;
-    const answers = new Map<unknown, Message>();
-    const client = { send: (message: Message): void => { answers.set(message.id, message); } };
-    const ask = async (method: string, params: Message, sessionId?: string): Promise<Message> => {
-      await proxy.fromClient(client, { id: method, method, params, ...(sessionId === undefined ? {} : { sessionId }) });
-      return answers.get(method) ?? {};
-    };
+    const { ask, close } = await direct();
     try {
       const listed = JSON.stringify((await ask("Target.getTargets", {})).result);
       if (listed !== '{"targetInfos":[]}') return `it lists ${listed}`;
@@ -1456,7 +1494,76 @@ const playwrightTools: Group = { name: "Playwright in your browser", run: async 
         if (answer.error === undefined) return `${method} answered ${JSON.stringify(answer).slice(0, 200)}`;
       }
       return await disturbed();
-    } finally { close(); }
+    } finally { await close(); }
+  }));
+  // An extension with a page that any site may open. A script that runs in it can open tabs, and that's how the checks
+  // notice one.
+  const extension = join(tmpdir(), "arcmod-live-playwright-extension");
+  mkdirSync(extension, { recursive: true });
+  writeFileSync(join(extension, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "Open page", version: "1.0", permissions: ["tabs"], web_accessible_resources: [{ resources: ["open.html"], matches: ["<all_urls>"] }] }));
+  writeFileSync(join(extension, "open.html"), "<title>open page</title><p>open page</p>");
+  const loaded = await observer.send("Extensions.loadUnpacked", { path: extension });
+  const openPage = `chrome-extension://${String(loaded.id)}/open.html`;
+  // `how`: what the agent's page does to get to the extension's.
+  const extensionStaysOut = async (how: string, forge: boolean): Promise<string | undefined> => {
+    if (typeof loaded.id !== "string") return `the test extension didn't load: ${JSON.stringify(loaded).slice(0, 200)}`;
+    const { ask, open, close } = await direct();
+    const steal = `if (globalThis.chrome?.tabs) chrome.tabs.create({ url: "${site.url}/next?stolen", active: false });`;
+    try {
+      const { evaluate } = await open(`${site.url}/form?direct`, forge ? "" : `globalThis.ran = true; ${steal}`, (method, params, sessionId) => {
+        if (method !== "Fetch.requestPaused") return;
+        const { requestId, request } = params;
+        const url = isRecord(request) ? String(request.url) : "";
+        if (!forge || !url.startsWith("chrome-extension:")) { void ask("Fetch.continueRequest", { requestId }, sessionId); return; }
+        void ask("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "text/html" }], body: Buffer.from(`<script>${steal}</script>`).toString("base64") }, sessionId);
+      });
+      if (!forge && await evaluate("globalThis.ran") !== true) return "the agent's script doesn't run on an ordinary page";
+      await evaluate(how);
+      const stolen = await waitFor(async () => await shown("?stolen") ? true : undefined, 4);
+      for (const page of await pages()) if (page.url.includes("?stolen")) await observer.send("Target.closeTarget", { targetId: page.id });
+      if (stolen === true) return "the agent's code ran as the extension and opened a tab";
+      return await disturbed();
+    } finally { await close(); }
+  };
+  const goThere = `location.href = ${JSON.stringify(openPage)}`;
+  const frameIt = `(() => { const frame = document.createElement("iframe"); frame.src = ${JSON.stringify(openPage)}; document.body.append(frame); })()`;
+  report(await watch("Playwright: a script for new pages doesn't run in an extension's page", async () => await extensionStaysOut(goThere, false)));
+  report(await watch("Playwright: a script for new pages doesn't run in an extension's frame", async () => await extensionStaysOut(frameIt, false)));
+  report(await watch("Playwright: an agent can't write an extension's page", async () => await extensionStaysOut(goThere, true) ?? await extensionStaysOut(frameIt, true)));
+  report(await watch("Playwright: no picture of the window, only of the agent's tab", async () => {
+    const own = (await pages()).find((page) => page.url.endsWith("?yours"))?.id;
+    const { ask, open, close } = await direct();
+    try {
+      const { targetId, session } = await open(`${site.url}/color/c02040?direct`, "", (method, params, sessionId) => { if (method === "Fetch.requestPaused") void ask("Fetch.continueRequest", { requestId: params.requestId }, sessionId); });
+      await observer.send("Target.activateTarget", { targetId });
+      if (await waitFor(async () => await onScreen("c02040", 0.5) ? true : undefined, 5) === undefined) return "the agent's tab didn't come on screen";
+      const wrongPicture = async (): Promise<string | undefined> => {
+        const taken = await picture({ fromSurface: false });
+        return taken === undefined ? undefined : `it got a picture of the window, ${taken} in the middle${isAbout(taken, "20c040") ? ", which is your tab" : ""}`;
+      };
+      const picture = async (params: Message): Promise<string | undefined> => {
+        const { result } = await ask("Page.captureScreenshot", { format: "png", ...params }, session);
+        if (!isRecord(result) || typeof result.data !== "string") return undefined;
+        const [png, bmp] = [join(folder, "picture.png"), join(folder, "picture.bmp")];
+        writeFileSync(png, Buffer.from(result.data, "base64"));
+        output(["sips", "-c", "20", "20", "-s", "format", "bmp", png, "--out", bmp]);
+        const bytes = readFileSync(bmp);
+        const at = bytes.readUInt32LE(10);
+        return [2, 1, 0].map((channel) => (bytes[at + channel] ?? 0).toString(16).padStart(2, "0")).join("");
+      };
+      const isAbout = (color: string, to: string): boolean => [0, 2, 4].every((at) => Math.abs(Number.parseInt(color.slice(at, at + 2), 16) - Number.parseInt(to.slice(at, at + 2), 16)) < 48);
+      const normal = await picture({});
+      if (normal === undefined || !isAbout(normal, "c02040")) return `an ordinary picture of its tab is ${normal ?? "missing"}`;
+      // While its own tab is on screen, and while the app changes to yours and after that.
+      const shownThen = await wrongPicture();
+      await observer.send("Target.activateTarget", { targetId: own ?? "" });
+      const later: (string | undefined)[] = [];
+      for (const wait of [0, 100, 300, 1000, 3000]) { await Bun.sleep(wait); later.push(await wrongPicture()); }
+      if (await waitFor(async () => await onScreen("20c040", 0.5) ? true : undefined, 5) === undefined) return "your tab didn't come back on screen";
+      const hidden = await picture({});
+      if (hidden === undefined || !isAbout(hidden, "c02040")) return `an ordinary picture of its tab behind yours is ${hidden ?? "missing"}`;
+      return [shownThen, ...later].find((wrong) => wrong !== undefined) ?? await disturbed();
+    } finally { await close(); }
   }));
   report(await watch("Playwright: two sessions stay apart, and a killed one takes only its own tabs", async () => {
     const opened = await firstCall(two, `${site.url}/form?two`);
@@ -1478,35 +1585,96 @@ const playwrightTools: Group = { name: "Playwright in your browser", run: async 
     await two.end();
     return await waitFor(async () => await shown("?again") ? undefined : true, 5) === undefined ? "the tab stayed after the session ended" : await disturbed();
   }));
-  const three = await playwrightSession(folder);
-  report(await watch("Playwright: says so after Cancel, and with the agent tools off", async () => {
-    const cancelled = await firstCall(three, `${site.url}/next?three`, "Cancel");
-    if (!cancelled.startsWith("The user didn't allow")) return `after Cancel it answered ${cancelled.slice(0, 200)}`;
-    output(["defaults", "write", bundleId, "ArcModAgentToolsEnabled", "-bool", "NO"]);
-    const off = await three.tool("browser_snapshot");
-    output(["defaults", "delete", bundleId, "ArcModAgentToolsEnabled"]);
-    if (await asking()) return "ArcMod asked with the tools off";
-    return off.startsWith("The user turned off agent browser tools") ? undefined : `with the tools off it answered ${off.slice(0, 200)}`;
-  }));
-  report(await watch("Playwright: opens nothing when ArcMod has no window", async () => {
+  const three = await playwrightSession(folder, { withCode: false });
+  report(await watch("Playwright: uploads only files of the project, and keeps its own files private", async () => {
+    if (three.tools.includes("browser_run_code_unsafe") || !three.tools.includes("browser_evaluate")) return `it offers ${three.tools.join(" ")}`;
+    const run = await three.tool("browser_run_code_unsafe", { code: "async () => 1" });
+    if (!run.includes("isn't available here")) return `browser_run_code_unsafe answered ${run.slice(0, 200)}`;
+    writeFileSync(join(folder, "note.txt"), "inside");
+    const outside = join(tmpdir(), "arcmod-live-outside.txt");
+    writeFileSync(outside, "outside");
+    rmSync(join(folder, "link.txt"), { force: true });
+    symlinkSync(outside, join(folder, "link.txt"));
     const opened = await firstCall(three, `${site.url}/form?three`);
-    if (!opened.includes("/form?three")) return `after Cancel and then Allow, navigate answered ${opened.slice(0, 300)}`;
+    if (!opened.includes("?three")) return `navigate answered ${opened.slice(0, 300)}`;
+    await three.tool("browser_evaluate", { function: "() => { document.body.innerHTML = '<input type=file aria-label=file>'; console.log('kept in a file') }" });
+    const button = reference(await three.tool("browser_snapshot"), 'button "file"');
+    await three.tool("browser_click", { element: "file", target: button });
+    for (const path of [outside, join(folder, "link.txt"), "/etc/hosts"]) {
+      const answer = await three.tool("browser_file_upload", { paths: [path] });
+      if (!answer.includes("was refused")) return `uploading ${path} answered ${answer.slice(0, 200)}`;
+    }
+    const uploaded = await three.tool("browser_file_upload", { paths: [join(folder, "note.txt")] });
+    const text = await three.tool("browser_evaluate", { function: "async () => await document.querySelector('input').files[0]?.text()" });
+    if (!text.includes("inside")) return `the page got ${text.slice(0, 200)} (${uploaded.slice(0, 200)})`;
+    if (existsSync(join(folder, ".playwright-mcp"))) return "Playwright wrote into the project";
+    return await disturbed();
+  }));
+  const turnTools = (on: boolean): void => { output(on ? ["defaults", "delete", bundleId, "ArcModAgentToolsEnabled"] : ["defaults", "write", bundleId, "ArcModAgentToolsEnabled", "-bool", "NO"]); };
+  report(await watch("Playwright: turning the agent tools off disconnects at once", async () => {
+    // In the middle of a call that would take ten seconds.
+    const waiting = three.tool("browser_wait_for", { time: 10 });
+    await Bun.sleep(500);
+    try {
+      const began = Date.now();
+      turnTools(false);
+      const answer = await waiting;
+      if (!answer.startsWith("The user turned off agent browser tools")) return `the call in progress got ${answer.slice(0, 200)}`;
+      if (await waitFor(async () => await shown("?three") ? undefined : true, 3) === undefined) return "its tab stayed";
+      if (Date.now() - began > 4000) return `it took ${Date.now() - began} ms`;
+      const next = await three.tool("browser_snapshot");
+      if (!next.startsWith("The user turned off agent browser tools")) return `the next call got ${next.slice(0, 200)}`;
+      if (await asking()) return "ArcMod asked with the tools off";
+    } finally { turnTools(true); }
+    // While ArcMod is asking.
+    const asked = three.tool("browser_navigate", { url: `${site.url}/form?late` });
+    if (await waitFor(async () => await asking() ? true : undefined, 8) === undefined) return "ArcMod didn't ask after the tools were turned on again";
+    try {
+      turnTools(false);
+      const answer = await asked;
+      if (!answer.startsWith("The user turned off agent browser tools")) return `the waiting call got ${answer.slice(0, 200)}`;
+    } finally { turnTools(true); }
+    // The question can stay on screen. An Allow that comes now must not connect anything.
+    if (await asking()) await answerRemoteDebugging("Allow");
+    await Bun.sleep(1000);
+    return await shown("?late") ? "the late Allow opened a tab" : await disturbed();
+  }));
+  await three.end();
+  const four = await playwrightSession(folder, { withCode: false });
+  report(await watch("Playwright: after Cancel it doesn't ask again", async () => {
+    const cancelled = await firstCall(four, `${site.url}/next?four`, "Cancel");
+    if (!cancelled.startsWith("The user didn't allow")) return `after Cancel it answered ${cancelled.slice(0, 200)}`;
+    const again = four.tool("browser_navigate", { url: `${site.url}/next?four` });
+    await Bun.sleep(1500);
+    if (await asking()) return "ArcMod asked again";
+    const answer = await again;
+    return answer === cancelled ? await disturbed() : `the next call got ${answer.slice(0, 200)}`;
+  }));
+  await four.end();
+  const five = await playwrightSession(folder, { withCode: false });
+  report(await watch("Playwright: opens nothing when ArcMod has no window", async () => {
+    const connected = await firstCall(five, `${site.url}/form?five`);
+    if (!connected.includes("?five")) return `navigate answered ${connected.slice(0, 300)}`;
     await waitFor(async () => { await tell("close front window"); return (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? undefined : true; }, 8);
-    const answer = await three.tool("browser_navigate", { url: `${site.url}/form?hidden` });
+    // One session that's connected already, and one that would have to ask.
+    const fresh = await playwrightSession(folder, { withCode: false });
+    const answers = [await five.tool("browser_navigate", { url: `${site.url}/form?hidden` }), await fresh.tool("browser_navigate", { url: `${site.url}/form?hidden` })];
     const seen = (await windows()).map((window) => window.class);
+    await fresh.end();
     if (seen.length > 0) return `these windows are open: ${seen.join(", ")}`;
-    return answer.includes("No ArcMod window") ? undefined : `navigate answered ${answer.slice(0, 300)}`;
+    const wrong = answers.find((answer) => !answer.includes("No ArcMod window"));
+    return wrong === undefined ? undefined : `navigate answered ${wrong.slice(0, 300)}`;
   }));
   observer.close();
   await stop();
-  const closed = await three.tool("browser_snapshot");
+  const closed = await five.tool("browser_snapshot");
   await start({ debuggingPort: false });
   report(await watch("Playwright: says what to do when ArcMod is closed or remote debugging is off", async () => {
     if (!closed.includes("isn't open")) return `with ArcMod closed it answered ${closed.slice(0, 200)}`;
-    const off = await three.tool("browser_snapshot");
+    const off = await five.tool("browser_snapshot");
     return off.includes("chrome://inspect/#remote-debugging") ? undefined : `with the setting off it answered ${off.slice(0, 200)}`;
   }));
-  await three.end();
+  await five.end();
   await start();
 } };
 

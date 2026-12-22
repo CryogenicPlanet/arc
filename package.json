@@ -16,5 +16,8 @@
     "@types/chrome": "^0.3.10",
     "@typescript/native-preview": "^7.0.0-dev.20260707.2",
     "oxlint": "^1.87.0"
+  },
+  "dependencies": {
+    "@playwright/mcp": "0.0.88"
   }
 }
