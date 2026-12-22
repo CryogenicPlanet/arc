@@ -568,10 +568,10 @@ const frontWindowShowsOld = async (): Promise<string | undefined> => {
   return wrong ?? (green === 1 ? undefined : `${green} windows show the page, not 1`);
 };
 const extensionWindows: readonly (readonly [string, string, (answer: string) => Promise<string | undefined>])[] = [
-  ["show a tab it opens", "chrome.tabs.create({url:GREEN}).then(()=>0)", async () => await greenIn("Arc.BrowserWindow", 0.5) ? await unexpectedWindow() : "the window doesn't show the new tab"],
-  ["keep a background tab behind", "chrome.tabs.create({url:GREEN,active:false}).then(()=>0)", async () => (await shows("20c060")).some((seen) => seen.part > 0.2) ? "the window shows the background tab" : await unexpectedWindow()],
+  ["show a tab it opens", "chrome.tabs.create({url:GREEN}).then(()=>0)", async (answer) => answer !== "0" ? `the extension got ${answer}` : await greenIn("Arc.BrowserWindow", 0.5) ? await unexpectedWindow() : "the window doesn't show the new tab"],
+  ["keep a background tab behind", "chrome.tabs.create({url:GREEN,active:false}).then(()=>0)", async (answer) => answer !== "0" ? `the extension got ${answer}` : (await shows("20c060")).some((seen) => seen.part > 0.2) ? "the window shows the background tab" : await unexpectedWindow()],
   ["switch to another tab", "chrome.tabs.create({url:GREEN,active:false}).then(t=>wait(1500).then(()=>chrome.tabs.update(t.id,{active:true}))).then(t=>t.active)", async (answer) => answer !== "true" ? `the extension got ${answer}` : await greenIn("Arc.BrowserWindow", 0.5) ? await unexpectedWindow() : "the window still shows the old tab"],
-  ["close the tab in front", "chrome.tabs.create({url:SITE+'/color/c02040'}).then(t=>chrome.tabs.create({url:GREEN}).then(()=>wait(1500)).then(()=>chrome.tabs.query({active:true,currentWindow:true})).then(a=>chrome.tabs.remove(a[0].id))).then(()=>0)", async () => (await shows("20c060")).some((seen) => seen.part > 0.2) ? "the window still shows the closed tab" : await unexpectedWindow()],
+  ["close the tab in front", "chrome.tabs.create({url:SITE+'/color/c02040'}).then(t=>chrome.tabs.create({url:GREEN}).then(()=>wait(1500)).then(()=>chrome.tabs.query({active:true,currentWindow:true})).then(a=>chrome.tabs.remove(a[0].id))).then(()=>0)", async (answer) => answer !== "0" ? `the extension got ${answer}` : (await shows("20c060")).some((seen) => seen.part > 0.2) ? "the window still shows the closed tab" : await unexpectedWindow()],
   // Chromium unloads background tabs when memory is short. The tab has to come back, and Reload has to act on it.
   ["come back to a tab that was unloaded to save memory", "chrome.tabs.create({url:GREEN,active:false}).then(t=>wait(1500).then(()=>chrome.tabs.discard(t.id))).then(t=>wait(1500).then(()=>chrome.tabs.update(t.id,{active:true})).then(()=>wait(1500)).then(()=>t.discarded))", async (answer) => {
     if (answer !== "true") return `the extension got ${answer}`;
@@ -627,22 +627,36 @@ const worker = async (): Promise<Page> => {
   const browser = await browserPage();
   const loaded = await browser.send("Extensions.loadUnpacked", { path: extensionFolder() });
   browser.close();
-  // Loading it again replaces its worker, and the old one stays in the list for a moment.
+  // Loading it again replaces its worker, and the old one stays in the list for a moment. macOS runs an extension at the
+  // priority of Spotlight's indexing, so on a busy Mac an answer can take several seconds longer (2026-12-22).
   const page = await waitFor(async () => {
     const target = (await targets()).find((candidate) => candidate.type === "service_worker" && candidate.url.includes(String(loaded.id)));
-    return target === undefined ? undefined : await attach(target.webSocketDebuggerUrl).catch(() => undefined);
+    return target === undefined ? undefined : await attach(target.webSocketDebuggerUrl, 20_000).catch(() => undefined);
   }, 8);
   if (page === undefined) throw new Error(`the test extension didn't load: ${JSON.stringify(loaded)}`);
   return page;
 };
+// What the extension answers, or why it didn't: an extension that never answers mustn't look like one that did its job.
+// `extra`: how long that took beyond the waits in `code`, in ms.
+const ask = async (background: Page, code: string): Promise<{ readonly answer: string; readonly extra: number }> => {
+  const planned = [...code.matchAll(/wait\((\d+)\)/g)].reduce((sum, wait) => sum + Number(wait[1]), 0);
+  const began = Date.now();
+  const reply = await background.send("Runtime.evaluate", { userGesture: true, awaitPromise: true, returnByValue: true,
+    expression: `(()=>{const wait=ms=>new Promise(r=>setTimeout(r,ms));return Promise.resolve().then(()=>${code}).then(v=>JSON.stringify(v)).catch(String)})()` });
+  const extra = Math.max(0, Date.now() - began - planned);
+  const answer = isRecord(reply.result) && reply.result.value !== undefined ? String(reply.result.value) : `no answer (${JSON.stringify(reply.error ?? reply.exceptionDetails ?? reply.result ?? "nothing came back")})`;
+  return { answer, extra };
+};
 // What Chromium changes by itself while a tab is open has to reach the app, and mustn't take away what it already has.
 const tabState: Group = { name: "what a tab shows", run: async (site, report) => {
   const red = 100; // an icon in the sidebar has about 900 pixels
+  const answers: number[] = [];
   const askExtension = async (code: string): Promise<string> => {
     const background = await worker();
-    const answer = await background.evaluate(`(()=>{const wait=ms=>new Promise(r=>setTimeout(r,ms));return Promise.resolve().then(()=>${code}).then(v=>JSON.stringify(v)).catch(String)})()`);
+    const { answer, extra } = await ask(background, code);
     background.close();
-    return String(answer);
+    answers.push(extra);
+    return answer;
   };
   await start();
   report(await watch("an icon stays when downloading it again fails", async () => {
@@ -662,14 +676,14 @@ const tabState: Group = { name: "what a tab shows", run: async (site, report) =>
     return undefined;
   }));
   await start();
-  report(await watch("a tab that an extension moves keeps its icon", async () => {
+  report({ ...await watch("a tab that an extension moves keeps its icon", async () => {
     (await openTab(`${site.url}/pinned`)).close();
     if (await waitFor(async () => await pixels("ff0000") > red ? true : undefined, 8) !== true) return "the icon never showed";
     await probe({ do: "icons" });
     await askExtension("chrome.tabs.query({active:true}).then(t=>chrome.windows.create({tabId:t[0].id})).then(()=>0)");
     await Bun.sleep(2500);
     return await pixels("ff0000") > red ? await unexpectedWindow() : "the icon is gone";
-  }));
+  }), answers: answers.splice(0) });
   await start();
   // Arc Engine's status issue: Archive Tab once did nothing after a tab that was in the background was selected.
   report(await watch("Archive Tab closes a tab you switched back to", async () => {
@@ -686,7 +700,7 @@ const tabState: Group = { name: "what a tab shows", run: async (site, report) =>
     return gone ? undefined : "the tab is still open";
   }));
   await start();
-  report(await watch("the app hears about a new zoom level", async () => {
+  report({ ...await watch("the app hears about a new zoom level", async () => {
     (await openTab(`${site.url}/next`)).close();
     await Bun.sleep(1000);
     await probe({ do: "icons" });
@@ -694,21 +708,24 @@ const tabState: Group = { name: "what a tab shows", run: async (site, report) =>
     await Bun.sleep(1000);
     const seen = (await probe({ do: "icons" }))?.icons;
     return JSON.stringify(seen ?? []).includes('"zoom":1.5') ? undefined : `it heard ${JSON.stringify(seen)} (the extension got ${answer})`;
-  }));
+  }), answers: answers.splice(0) });
 } };
 const extensions: Group = { name: "extensions", run: async (site, report) => {
   for (const [name, code, check] of extensionWindows) {
     await start();
-    report(await watch(`extension: ${name}`, async () => {
+    const answers: number[] = [];
+    const result = await watch(`extension: ${name}`, async () => {
       const page = await openTab(`${site.url}/next`);
       const background = await worker();
       const text = code.replaceAll("SITE", JSON.stringify(site.url)).replaceAll("GREEN", JSON.stringify(`${site.url}/color/20c060`));
-      const answer = await background.evaluate(`(()=>{const wait=ms=>new Promise(r=>setTimeout(r,ms));return Promise.resolve().then(()=>${text}).then(v=>JSON.stringify(v)).catch(String)})()`);
+      const { answer, extra } = await ask(background, text);
+      answers.push(extra);
       await Bun.sleep(1000);
       background.close();
       page.close();
-      return await check(String(answer));
-    }));
+      return await check(answer);
+    });
+    report({ ...result, answers });
   }
   await start();
   report(await watch("extension: inspecting its service worker opens DevTools", async () => {
@@ -1337,7 +1354,7 @@ const withoutAccount: Group = { name: "Arc without an account", run: async (site
     const refused = answer?.refused;
     if (!Array.isArray(refused) || !refused.includes("visitHelpCenter:")) return "the app didn't say which commands it refuses";
     // What macOS calls on the app, which is no menu's command.
-    const events = /^(\.cxx_destruct|dealloc|application[A-Z].*|computer[A-Z].*|screen[A-Z].*|screensaver[A-Z].*|setMainMenuOutlets:|setAppleScript(Tabs|Windows):)$/;
+    const events = /^(\.cxx_destruct|dealloc|application[A-Z].*|computer[A-Z].*|handleScreenParametersDidChange|screen[A-Z].*|screensaver[A-Z].*|setMainMenuOutlets:|setAppleScript(Tabs|Windows):)$/;
     const unknown = refused.map(String).filter((name) => ![...services, ...byState].includes(name) && !events.test(name));
     return unknown.length === 0 ? undefined : `greyed out: ${unknown.join(", ")}`;
   }));

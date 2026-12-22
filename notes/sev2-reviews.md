@@ -57,8 +57,13 @@ At each Chromium update, search again for `BrowserView::GetBrowserViewForBrowser
 
 ## Last full run
 
-2026-12-16, optimized engine `4C4C448C-5555-3144-A16A-428E631FC51D` with app changes `4c57ecc74aa2a61a`, on
-The second Mac: 449 passed, 0 failed, 0 known problems, and the Google sign-in check passed. Installed at 22:47.
+2026-12-22, engine `4C4C4447-5555-3144-A158-86B20768851E` with app changes `b10b3ea1c67e2203` (v0.2.4), on the second Mac:
+616 passed, 0 failed, 0 known problems, and the Google sign-in check passed. The run before it had 3 failures: a test
+extension answered after the check's 6 s limit, because macOS gives extensions background priority and that Mac was busy.
+An earlier v0.2.4 engine without the fixes was as late under the same load. The limit is 20 s now, and each run prints how late the answers were.
+
+The run before those: 2026-12-16, optimized engine `4C4C448C-5555-3144-A16A-428E631FC51D` with app changes `4c57ecc74aa2a61a`, on
+the second Mac: 449 passed, 0 failed, 0 known problems, and the Google sign-in check passed. Installed at 22:47.
 Installed before that, at 18:52: `4C4C44AF-5555-3144-A1D0-CC7EA26F508D`, 443 passed, 0 failed.
 
 Not covered by a check: an infobar that is already showing when an extension moves its tab, and reopening a private
@@ -83,8 +88,12 @@ person first), hidden buttons on Chromium's own pages, and anything that needs a
 
 **Detection:** another user, who asked about `arc://password-manager/passwords` on 2026-12-22 (time not recorded). The
 cause was then found by reading the code. The first release with it is v0.2.0 (2026-12-20), the first on our engine; that
-comes from the release history, the old releases weren't tested. **Why our checks missed it:** they opened built-in pages
+comes from the release history. A test build of v0.2.4 without the fix has it; the released versions weren't tested. **Why our checks missed it:** they opened built-in pages
 only with chrome:// addresses, accepted either kind, and never looked at the address Arc is given.
+
+**Seen in the app (2026-12-22):** the password manager, extensions, search engine settings, Settings help and a history
+search, each opened by both addresses. Without the fix, every arc:// address gave an empty tab called "Untitled", and
+every chrome:// address opened its page. Arc's own engine opens the page by either address and calls it arc://.
 
 **Impact (a guess):** anyone on v0.2.0 to v0.2.3 who types an arc:// address, or uses one of Arc's own links to one. The
 app contains arc:// addresses for the password manager, search engine settings, extensions, Settings help and history
@@ -105,14 +114,15 @@ were also shown as chrome://. Based on reading Arc's app. **Workaround:** type t
 
 **Immediate fixes**
 
-- **Running** (engine `2433d740`, not released): arc:// addresses open the chrome:// page, and Arc is told arc://.
-  Reviewed, not built yet.
+- **Done** (engine `2433d740`, v0.2.4): arc:// addresses open the chrome:// page, and Arc is told arc://.
+  Reviewed, built and checked live on 2026-12-22 (engine `4C4C4447-5555-3144-A158-86B20768851E`).
 
 **Structural fixes**
 
-- **Running** (`a0e66e0`): "arc:// addresses" in the live tests opens every built-in page by both addresses, and covers back,
-  forward, reload and restart, extensions, and 18 ways a web page could try to open one. Hasn't run yet. That it fails on
-  the old engine is expected, not confirmed; the check on a page's source should pass there.
+- **Done** (`a0e66e0`): "arc:// addresses" in the live tests opens every built-in page by both addresses, and covers back,
+  forward, reload and restart, extensions, and 18 ways a web page could try to open one. Passes on the
+  new engine: 90 passed, 0 failed. For 10 of the 67 pages, such as `welcome` and `dino`, chrome:// shows no normal page
+  either, so there it only shows that both addresses do the same. The group itself hasn't run on the old engine.
 - **Planned:** list every address built into Arc's app and check that each one opens. A suggestion, not agreed yet.
 
 ## 2026-12-22: a favorite's links, shortcuts and full screen stopped working
@@ -158,42 +168,49 @@ too, but hasn't been tested.
 
 **Immediate fixes**
 
-- **Running** (engine `7bd89a8f` to `71c5cb72`, branch `links-in-groups`, not released): the copy joins its page's
+- **Done** (engine `7bd89a8f` to `71c5cb72`, v0.2.4): the copy joins its page's
   window, as Arc's engine does it (recorded 2026-12-22): right after the page, not active, same tab group and size,
-  opened by the active tab, and without telling the app about a new tab. Reviewed; the engine is being built and
-  hasn't been run.
+  opened by the active tab, and without telling the app about a new tab. Reviewed, built
+  and checked live on 2026-12-22 (engine `4C4C4447-5555-3144-A158-86B20768851E`, which also has `2433d740`).
+  The first full build failed at 03:56 on 2026-12-22. The compiler found it: the build folder still had
+  `tab_strip_model.cc` from an earlier version of the patches, and the build script didn't reset files that the final
+  version no longer touches. The patches themselves had only been syntax-checked, on a clean copy, which can't show
+  that. The build now checks that its folder matches the patches.
 
 **Structural fixes**
 
-- **Running** (same engine commits): a page the app gives to a window is never dropped. If the window is closing, is
+- **Done** (same engine commits): a page the app gives to a window is never dropped. If the window is closing, is
   asking its pages whether it may close, or is changing its tabs, the page waits. If the window is gone, the page goes
   to the window that shows it. A page on screen that lost its window gets one back within a third of a second, with
   one log line and no address.
-- **Running** (same engine commits): an incognito page is never added to an ordinary window. Review found that the
+- **Done** (same engine commits): an incognito page is never added to an ordinary window. Review found that the
   engine didn't check. Forcing it on the old engine put the page there. We haven't seen Arc's app do it.
-- **Running** (`89d5605`): live checks on the tab an action started from, for each kind of tab, and after every group
-  of checks, that each page on screen belongs to a window. They fail on the old engine, and haven't run on the new
-  one.
+- **Done** (`89d5605`): live checks on the tab an action started from, for each kind of tab, and after every group
+  of checks, that each page on screen belongs to a window. They fail on the old
+  engine and pass on the new one: 25 passed, 0 failed.
 - **Running** (first part in `78e280b`, not merged): a problem recorder for the maintainer's own build, off by default,
   which keeps the last few steps and says where a click or scroll got lost. The first part, for scrolling, has run
   live: 9 of 12 checks passed in a run that was cut off, two of the rest had passed on the same build earlier, and the
   Peek check failed because the test opened an ordinary tab. Its report on a tab has never run live.
-- **Planned:** the same checks for the other ways Arc asks for a copy: Duplicate, Back and Forward into a new tab,
-  Reload into a new tab, and a page picked from the history menu.
+- **Planned:** live checks for the other ways Arc asks for a copy. A one-time script tried them on the new engine, from a
+  favorite, a pinned tab and a normal tab: Duplicate in the sidebar menu, and Command-click on Back and on Forward, each
+  give a copy with a window, and its links open. Reload into a new tab and a page picked from the history menu are
+  untested, because the script couldn't reach them.
 
 ### Checks
 
 | Check | Test build of v0.2.4, before the fix | With the fix |
 |---|---|---|
-| Favorite, pinned tab, pinned tab in a folder: Open Link in Split View, another tab, back | all 3 fail | not run yet |
-| The same for New Tab, New Window and Little Arc, and all four from a normal tab | pass | not run yet |
-| A page given to a closed window, for each kind of tab: link, page menu, full screen | all 4 fail | not run yet |
-| An incognito page stays out of an ordinary window | fails | not run yet |
-| A copy made while the tabs change goes next to its page | fails | not run yet |
-| A page that comes while a window asks whether it may close, and the close is cancelled | passes | not run yet |
-| After every group: each page on screen belongs to a window | fails | not run yet |
+| Favorite, pinned tab, pinned tab in a folder: Open Link in Split View, another tab, back | all 3 fail | passes |
+| The same for New Tab, New Window and Little Arc, and all four from a normal tab | pass | passes |
+| A page given to a closed window, for each kind of tab: link, page menu, full screen | all 4 fail | passes |
+| An incognito page stays out of an ordinary window | fails | passes |
+| A copy made while the tabs change goes next to its page | fails | passes |
+| A page that comes while a window asks whether it may close, and the close is cancelled | passes | passes |
+| After every group: each page on screen belongs to a window | fails | passes |
 
-**Not covered:** a shortcut the page doesn't use, such as ⌘F, because the checks send no keystrokes.
+**Not covered:** a shortcut the page doesn't use, such as ⌘F, because the checks send no keystrokes. **Untested:** a copy
+made by Reload into a new tab, and one made by picking a page from the history menu.
 
 ### Timeline (2026-12-22, PST)
 
@@ -265,17 +282,19 @@ commands in the File menu.
 
 **Immediate fixes**
 
-- **Running** (`aac4429`, not released): both names are on the list, whose size now follows from its contents. Not run
-  in the app yet.
-- **Running** (`aac4429`): "Dock menu: …" in the live tests asks for the menu as macOS does, expects both items to be
-  usable, presses each, and expects a new ordinary or incognito window, with a window open and with none. Hasn't run
-  yet, with or without the fix.
+- **Done** (`aac4429`, v0.2.4): both names are on the list, whose size now follows from its contents. Works in the
+  app (2026-12-22, engine `4C4C4447-5555-3144-A158-86B20768851E`).
+- **Done** (`aac4429`): "Dock menu: …" in the live tests asks for the menu as macOS does, expects both items to be
+  usable, presses each, and expects a new ordinary or incognito window, with a window open and with none. All
+  four pass with the fix, and all four fail without it, because the item is greyed out.
 
 **Structural fixes**
 
-- **Running** (`aac4429`): "no other command is greyed out for want of an account" reads every command from Arc's app
+- **Done** (`aac4429`): "no other command is greyed out for want of an account" reads every command from Arc's app
   delegate while it runs, and fails for a refused one that isn't on a short list of known ones, whichever menu uses
-  it. Hasn't run yet.
+  it. Its first run failed on `handleScreenParametersDidChange`, which macOS calls when the
+  screens change and no menu uses. That was a fault in the check, corrected in `22d325b`; it
+  has passed since. Without the fixes it names exactly the three commands that were missing: the two here and Copy.
 - **Running** (branch `entry-points`): a list of every way into the app, the Dock menu included, and a check that
   tries each one. Being written.
 
@@ -289,23 +308,25 @@ Looked at for the same mistake, by reading Arc's code:
 | Status menu | Arc has none |
 | Help Center, Contact the Team, Boost Gallery, Record Trace | Still refused, on purpose: they belong to Arc's services |
 
-## 2026-12-22: Edit > Copy may be off outside browser windows
+## 2026-12-22: Edit > Copy was off in Developer Tools and in questions
 
-**Severity:** not decided. Nobody has seen it happen: it follows from Arc's code, and the checks that would show it
-haven't run yet.
+**Severity:** SEV-3: it affects two less-used windows, and nobody reported it. It's real: without the fix, Copy is greyed out in Developer Tools in its own
+window and in a question with a text field. It was never off in browser windows or in Little Arc.
 
-**Detection:** reading Arc's code for the list of every way into the app, on 2026-12-22. If it's real, it's in every
-release: v0.1.0 (2026-11-28) already had the list without this name. **Why our checks missed it:** they press Copy in the
+**Detection:** reading Arc's code for the list of every way into the app, on 2026-12-22, then a check on a test build without the fix. Nobody had reported it. By the code
+it's in every release: v0.1.0 (2026-11-28) already had the list without this name. **Why our checks missed it:** they press Copy in the
 menus of pages, and Edit > Copy only in the browser window, which answers it by itself.
 
-**Impact (a guess):** everyone, in a window that isn't a browser window or Settings: Edit > Copy and ⌘C do nothing. That
-would be Developer Tools in its own window, a question with a text field, and maybe Little Arc. Based on the code only.
+**Impact (a guess):** everyone who copies in one of those two windows with Edit > Copy. ⌘C belongs to the same menu item, so
+it should have been off too; the checks send no keystrokes, so that wasn't tried. Based on the checks and the code.
 **Workaround:** Copy in the page's own menu, where there is one.
 
 **5 whys**
 
-1. **Why would Copy be off?** Arc has its own command for it, `copyAction:`. Three places answer it: the browser window,
-   Settings, and the app itself for every other window. The app refuses it without an account (`0x100235ad4`).
+1. **Why would Copy be off?** Arc has its own command for it, `copyAction:`. Three
+   places answer it: the browser window, Settings, and the app itself for other windows. Developer Tools gets the app's
+   answer, which is no without an account (`0x100235ad4`). For a question, the browser window behind it answers, and it
+   said no too.
 2. **Why didn't ArcMod allow it?** It was missing from the list of commands the app may do without an account
    (`ArcModLocalMenuAction`).
 3. **Why was it missing?** Copy was fixed for the browser window on 2026-10-13 (`9409e71`), in that window's own list.
@@ -316,15 +337,16 @@ would be Developer Tools in its own window, a question with a text field, and ma
 
 **Immediate fixes**
 
-- **Running** (`b762a7d`, not released): the app may do `copyAction:` without an account. All it does is send the ordinary
-  Copy to whatever has the keyboard (`0x100231b14`). Not run in the app yet.
+- **Done** (`b762a7d`, v0.2.4): the app may do `copyAction:` without an account. All it does is send the ordinary
+  Copy to whatever has the keyboard (`0x100231b14`). Works in the app
+  (2026-12-22, engine `4C4C4447-5555-3144-A158-86B20768851E`).
 
 **Structural fixes**
 
-- **Running** (`c4f4941`): "Edit > Copy" in the live tests selects text and uses the menu item in a browser window, in
-  Developer Tools in its own window, in a question with a text field and in Little Arc. Hasn't run yet, with or without
-  the fix.
-- **Running** (`b762a7d`): the check for refused commands no longer accepts this one.
+- **Done** (`c4f4941`): "Edit > Copy" in the live tests selects text and uses the menu item in a browser window, in
+  Developer Tools in its own window, in a question with a text field and in Little Arc. All four pass with
+  the fix. Without it, Developer Tools and the question fail, and the other two pass.
+- **Done** (`b762a7d`): the check for refused commands no longer accepts this one.
 - **Running** (branch `entry-points`): a list of every way into the app, and a check that tries each one. Being written.
 
 ## 2026-12-21: AppleScript's execute javascript never ran a script

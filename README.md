@@ -245,13 +245,15 @@ git lfs install
 git clone https://github.com/CryogenicPlanet/arc.git
 cd arc
 bun install
-bun tools/build-mod.ts --engine release
+bun tools/build-mod.ts --engine release --untested
 open -a ArcMod
 ```
 
 What just happened? The builder copied Arc 1.168.0, patched the copy, put Arc Engine in it, signed it on your Mac and
 installed it as `/Applications/ArcMod.app`. It takes about a minute the first time and a few seconds after that.
 
+- **`--untested` is for you, not the engine.** Each released engine has passed ArcMod's live tests, but the results stay on
+  the Mac that ran them, and the builder asks for them.
 - **Quit ArcMod before you rebuild.**
 - **The Keychain prompt comes back after each rebuild** unless this Mac has an Apple Development certificate, because
   macOS ties "Always Allow" to the build.
@@ -282,8 +284,8 @@ Arc shuts down.
 [**Arc Engine**](https://github.com/CryogenicPlanet/arc-engine) is our replacement ArcCore, built from Google's
 Chromium source, always Google's latest stable release for Mac. It's our own implementation of Arc's engine API plus a
 few small Chromium patches, checked against Arc's engine call by call. Every engine passes ArcMod's live tests before a
-release ships it. Each ArcMod release ships the Arc Engine of the same version, tagged with its Chromium: ArcMod v0.2.3
-runs on Arc Engine `v0.2.3@159.0.8154.113`. A release refuses to build on an older Chromium than Google's.
+release ships it. Each ArcMod release ships the Arc Engine of the same version, tagged with its Chromium: ArcMod v0.2.4
+runs on Arc Engine `v0.2.4@159.0.8154.113`. A release refuses to build on an older Chromium than Google's.
 
 `--engine release` downloads the engine that this commit pins (`resources/engine-release.json`), about 175 MB, and
 checks its SHA-256. To build the engine yourself, see [Arc Engine's README](https://github.com/CryogenicPlanet/arc-engine#build-it).
