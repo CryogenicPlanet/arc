@@ -1,0 +1,475 @@
+// Shows a DevTools client (Playwright) only the tabs it opened, on a connection to the browser a person is using.
+//
+// Without this, Playwright attaches to every open tab as soon as it connects. The browser's own connection stays on our
+// side of the proxy: commands go through only if they're on the lists below and about the client's own tabs, and events
+// about anything else are dropped. tools/playwright-arcmod.ts runs it.
+import { timingSafeEqual } from "node:crypto";
+import type { ServerWebSocket } from "bun";
+
+export type Json = Readonly<Record<string, unknown>>;
+export const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
+const text = (value: unknown): string => typeof value === "string" ? value : "";
+
+// What Playwright sends to a page, a frame or a worker, minus what reaches past it:
+//   Browser.*, Storage.*, Network.*Cookies, Network.clearBrowserCache   the whole browser or profile
+//   Debugger.*, Profiler.*, Tracing.*                                   also shows extensions' scripts, or every tab
+//   Security.setIgnoreCertificateErrors                                 these tabs have real logins
+const allowed: ReadonlySet<string> = new Set([
+  "CSS.disable", "CSS.enable", "CSS.getStyleSheetText",
+  "DOM.describeNode", "DOM.disable", "DOM.enable", "DOM.getBoxModel", "DOM.getContentQuads", "DOM.getFrameOwner", "DOM.resolveNode",
+  "DOM.scrollIntoViewIfNeeded", "DOM.setFileInputFiles",
+  "Emulation.setDefaultBackgroundColorOverride", "Emulation.setDeviceMetricsOverride", "Emulation.setEmulatedMedia",
+  "Emulation.setFocusEmulationEnabled", "Emulation.setGeolocationOverride", "Emulation.setLocaleOverride",
+  "Emulation.setScriptExecutionDisabled", "Emulation.setTimezoneOverride", "Emulation.setTouchEmulationEnabled", "Emulation.setUserAgentOverride",
+  "Fetch.continueRequest", "Fetch.continueWithAuth", "Fetch.disable", "Fetch.enable", "Fetch.failRequest", "Fetch.fulfillRequest",
+  "HeapProfiler.collectGarbage", "IO.close", "IO.read",
+  "Input.dispatchDragEvent", "Input.dispatchKeyEvent", "Input.dispatchMouseEvent", "Input.dispatchTouchEvent", "Input.insertText", "Input.setInterceptDrags",
+  "Inspector.enable", "Log.enable",
+  "Network.emulateNetworkConditions", "Network.emulateNetworkConditionsByRule", "Network.enable", "Network.getResponseBody",
+  "Network.loadNetworkResource", "Network.setBypassServiceWorker", "Network.setCacheDisabled", "Network.setExtraHTTPHeaders",
+  "Page.addScriptToEvaluateOnNewDocument", "Page.captureScreenshot", "Page.close", "Page.createIsolatedWorld", "Page.enable", "Page.getFrameTree",
+  "Page.getLayoutMetrics", "Page.getNavigationHistory", "Page.handleJavaScriptDialog", "Page.navigate", "Page.navigateToHistoryEntry",
+  "Page.printToPDF", "Page.reload", "Page.removeScriptToEvaluateOnNewDocument", "Page.screencastFrameAck", "Page.setBypassCSP",
+  "Page.setFontFamilies", "Page.setInterceptFileChooserDialog", "Page.setLifecycleEventsEnabled", "Page.startScreencast", "Page.stopLoading", "Page.stopScreencast",
+  "Runtime.addBinding", "Runtime.callFunctionOn", "Runtime.disable", "Runtime.enable", "Runtime.evaluate", "Runtime.getProperties",
+  "Runtime.releaseObject", "Runtime.runIfWaitingForDebugger",
+]);
+
+// Pages of extensions and of the browser itself can reach every tab, so an agent's tab may only show ordinary ones.
+// about:settings and the like are other names for the browser's pages, and the Web Store may turn extensions off.
+const ordinaryAddress = /^(?:$|:$|(?:https?|data|blob|chrome-error):|about:(?:blank|srcdoc)(?:[?#]|$))/i;
+const webStore = /^(?:blob:)?https?:\/\/(?:[^/?#]*@)?(?:chromewebstore\.google\.com|chrome\.google\.com(?::\d+)?\/webstore)(?:[/:?#]|$)/i;
+export const ordinaryPage = (address: string): boolean => ordinaryAddress.test(address) && !webStore.test(address);
+
+// ArcMod shows a page's dialogs as a sheet on the person's window, whatever tab they come from, and the sheet stays
+// there after Playwright answers. So these tabs answer their own dialogs, with Cancel, and say so in the console.
+const answerDialogs = `(() => {
+  const answer = (name, value, how) => { window[name] = (message = "") => { console.warn(name + "(" + JSON.stringify(String(message)) + ") was " + how + ": dialogs aren't shown, they would cover the window of the person using this browser. To answer differently, replace window." + name + " first."); return value; }; };
+  answer("alert", undefined, "closed");
+  answer("confirm", false, "answered Cancel");
+  answer("prompt", null, "answered Cancel");
+  answer("print", undefined, "ignored");
+  // The page's own handlers run, for example to save a draft, but can't make the browser ask "Leave site?".
+  window.addEventListener("beforeunload", (event) => {
+    event.preventDefault = () => undefined;
+    Object.defineProperty(event, "returnValue", { get: () => "", set: () => undefined });
+    const handler = window.onbeforeunload;
+    if (!handler) return;
+    window.onbeforeunload = null;
+    setTimeout(() => { window.onbeforeunload = handler; });
+    handler.call(window, event);
+  }, true);
+  // A pop-up that the proxy opens can't take a form's contents along, so the answer comes in this tab.
+  const keepHere = (form, button) => {
+    const setting = (name) => (button?.getAttribute("form" + name) ?? form.getAttribute(name) ?? "").toLowerCase();
+    const target = setting("target") || document.querySelector("base[target]")?.getAttribute("target")?.toLowerCase() || "_self";
+    if (setting("method") !== "post" || ["_self", "_parent", "_top"].includes(target)) return;
+    if ([...document.querySelectorAll("iframe, frame")].some((frame) => frame.name.toLowerCase() === target)) return;
+    button?.removeAttribute("formtarget");
+    form.setAttribute("target", "_self");
+  };
+  window.addEventListener("submit", (event) => { keepHere(event.target, event.submitter); }, true);
+  const { submit } = HTMLFormElement.prototype;
+  HTMLFormElement.prototype.submit = function () { keepHere(this); submit.call(this); };
+})()`;
+
+// Network events carry the site's cookies, also the ones that scripts in the page can't read.
+export const withoutCookies = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.filter((item) => !(isRecord(item) && cookieHeader.test(text(item.name)))).map(withoutCookies);
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !cookieHeader.test(key) && !/^(?:requestH|h)eadersText$/.test(key))
+    .map(([key, part]) => [key, /^(?:associated|blocked|exempted)Cookies$/.test(key) ? [] : withoutCookies(part)]));
+};
+const cookieHeader = /^(?:set-)?cookie$/i;
+const cookieless = (params: Json): Json => { const cleaned = withoutCookies(params); return isRecord(cleaned) ? cleaned : {}; };
+
+class Refusal extends Error { constructor(message: string, readonly code = -32000) { super(message); } }
+const refusal = (method: string): Refusal => new Refusal(/cookie/i.test(method)
+  ? `${method} was refused: cookies belong to the whole browser, and this connection only controls the tabs it opened`
+  : `${method} was refused: this connection only controls the tabs it opened, in a browser someone is using`);
+const noContext = (): Refusal => new Refusal("Cannot find context with specified id");
+// How long ArcMod gets to open a pop-up itself.
+const popupWait = 250;
+const noTarget = (): Refusal => new Refusal("No target with given id found");
+
+export interface Client { readonly send: (message: Json) => void }
+interface Session {
+  readonly client: Client;
+  readonly target: string;
+  readonly parent: string | undefined;
+  // Script contexts of the page itself, by id. Extensions' content scripts run in contexts of their own.
+  readonly contexts: Set<number>;
+}
+interface Work { readonly resolve: (result: Json) => void; readonly reject: (error: Refusal) => void }
+
+export interface TabProxy {
+  // Call first: the browser starts to report new tabs, which is how a pop-up of an agent's tab is noticed. Closes the
+  // tabs that a lost connection left behind.
+  readonly start: (leftovers?: readonly string[]) => Promise<void>;
+  readonly fromBrowser: (message: Json) => void;
+  readonly fromClient: (client: Client, message: Json) => Promise<void>;
+  // Closes the client's tabs.
+  readonly leave: (client: Client) => Promise<void>;
+  // The connection to the browser is gone. Returns the tabs that were open.
+  readonly browserGone: () => readonly string[];
+}
+
+export const createTabProxy = (toBrowser: (message: Json) => boolean): TabProxy => {
+  const ids = { next: 0 };
+  const waiting = new Map<number, Work>();
+  const tabs = new Map<string, Client>();
+  const sessions = new Map<string, Session>();
+  // Tabs being opened, so that a client that leaves meanwhile doesn't leave one behind.
+  const opening = new Map<Promise<unknown>, Client>();
+  const left = new WeakSet<Client>();
+  // Pop-ups that a page asked for, until it's clear whether ArcMod opens them.
+  const popups = new Set<{ readonly client: Client; readonly opener: string; readonly url: string; readonly created: Set<string>; opened: boolean }>();
+  // The page that asked for a pop-up the proxy opened.
+  const openers = new Map<string, string>();
+  // Where each session's page or frame is.
+  const addresses = new Map<string, string>();
+  // Clients that did something since the last pop-up. As in a browser, one click opens one pop-up.
+  const acted = new WeakSet<Client>();
+
+  const ask = (method: string, params: Json = {}, sessionId?: string): Promise<Json> => new Promise((resolve, reject) => {
+    const id = ids.next += 1;
+    waiting.set(id, { resolve, reject });
+    if (toBrowser({ id, method, params, ...(sessionId === undefined ? {} : { sessionId }) })) return;
+    waiting.delete(id);
+    reject(new Refusal("the browser is gone"));
+  });
+  const quietly = (method: string, params?: Json, sessionId?: string): void => { ask(method, params, sessionId).catch(() => undefined); };
+
+  // Forgets a session and the ones below it, such as a page's frames.
+  const forget = (sessionId: string): void => {
+    sessions.delete(sessionId);
+    addresses.delete(sessionId);
+    for (const [id, session] of sessions) if (session.parent === sessionId) forget(id);
+  };
+  const detachedEvent = (sessionId: string, session: Session): Json => ({
+    method: "Target.detachedFromTarget", params: { sessionId, targetId: session.target }, ...(session.parent === undefined ? {} : { sessionId: session.parent }),
+  });
+  // Takes a page or frame away from the client: it went to a page that isn't an ordinary one.
+  const takeAway = (target: string): void => {
+    for (const [id, session] of sessions) {
+      if (session.target !== target) continue;
+      forget(id);
+      if (session.parent !== undefined) quietly("Target.detachFromTarget", { sessionId: id }, session.parent);
+      session.client.send(detachedEvent(id, session));
+    }
+    if (tabs.delete(target)) quietly("Target.closeTarget", { targetId: target });
+  };
+  // Returns the session, unless the client has left.
+  const adopt = async (client: Client, target: string): Promise<string | undefined> => {
+    tabs.set(target, client);
+    if (left.has(client)) { quietly("Target.closeTarget", { targetId: target }); return undefined; }
+    return text((await ask("Target.attachToTarget", { targetId: target, flatten: true })).sessionId);
+  };
+
+  const openTab = async (client: Client, params: Json, popup?: { readonly opener: string; readonly url: string; readonly from: string }): Promise<Json> => {
+    if (params.browserContextId !== undefined) throw refusal("Target.createTarget in another profile");
+    const address = text(params.url) || "about:blank";
+    if (!ordinaryPage(address)) throw new Refusal(`${address} was refused: an agent's tab can only open web pages`);
+    // Without a window for it, ArcMod would come to the front with a bare Chrome window.
+    const [{ defaultBrowserContextId }, { targetInfos }] = await Promise.all([ask("Target.getBrowserContexts"), ask("Target.getTargets")]);
+    const hasWindow = (Array.isArray(targetInfos) ? targetInfos : []).some((info: unknown) => isRecord(info) && info.type === "page" && info.browserContextId === defaultBrowserContextId);
+    if (!hasWindow) throw new Refusal("No ArcMod window with a tab is open. Ask the user to open one (File > New Window), then try again");
+    const { targetId } = await ask("Target.createTarget", { url: address, background: true });
+    if (typeof targetId !== "string") throw new Refusal("the browser didn't open a tab");
+    if (popup !== undefined) openers.set(targetId, popup.opener);
+    const sessionId = await adopt(client, targetId);
+    if (popup === undefined || sessionId === undefined) return { targetId };
+    // To its own site a page may go as if the address was typed. To another one it goes as a page, so that the site can
+    // tell, and gets no cookies it reserves for its own pages.
+    if (URL.parse(popup.from)?.origin === URL.parse(popup.url)?.origin) await ask("Page.navigate", { url: popup.url }, sessionId);
+    else await ask("Runtime.evaluate", { expression: `location.href = ${JSON.stringify(popup.url)}` }, sessionId);
+    return { targetId };
+  };
+  const newTab = async (client: Client, params: Json, popup?: { readonly opener: string; readonly url: string; readonly from: string }): Promise<Json> => {
+    const work = openTab(client, params, popup);
+    opening.set(work, client);
+    try { return await work; } finally { opening.delete(work); }
+  };
+  // ArcMod drops the pop-ups of a tab that isn't on screen, so the proxy opens them, in the background. If the person is
+  // looking at the agent's tab, ArcMod opens the pop-up itself.
+  const openPopup = async (sessionId: string, { client }: Session, url: string): Promise<void> => {
+    const from = addresses.get(sessionId) ?? "";
+    const opener = pageOf(sessionId);
+    const popup = { client, opener, url, created: new Set<string>(), opened: false };
+    popups.add(popup);
+    await Bun.sleep(popupWait);
+    popups.delete(popup);
+    if (popup.opened || left.has(client)) return;
+    await newTab(client, { url: "about:blank" }, { opener, url, from });
+  };
+  // The page that a session belongs to: itself, or the one around a frame.
+  const pageOf = (sessionId: string): string => {
+    const session = sessions.get(sessionId);
+    return session?.parent === undefined ? session?.target ?? "" : pageOf(session.parent);
+  };
+  // Takes in a new tab that is the pop-up of an agent's page. A link can keep the browser from telling which page opened
+  // it (noopener). Then it's the tab that appeared right after a page asked for that address.
+  const adoptPopup = (info: Json, isNew: boolean): void => {
+    const target = text(info.targetId);
+    if (isNew) for (const popup of popups) popup.created.add(target);
+    if (info.type !== "page" || tabs.has(target)) return;
+    const found = [...popups].find((popup) => !popup.opened && popup.created.has(target) && (info.openerId === popup.opener || info.url === popup.url));
+    if (found !== undefined) {
+      found.opened = true;
+      openers.set(target, found.opener);
+    }
+    const client = tabs.get(text(info.openerId)) ?? found?.client;
+    if (client !== undefined) adopt(client, target).catch(() => { tabs.delete(target); });
+  };
+
+  const forBrowser = async (client: Client, method: string, params: Json): Promise<Json> => {
+    const target = text(params.targetId);
+    const own = tabs.get(target) === client;
+    switch (method) {
+      case "Browser.getVersion": return await ask(method);
+      // The real one would attach to every tab, and stop each new one until Playwright lets it run.
+      case "Target.setAutoAttach": return {};
+      case "Target.getTargetInfo":
+        if (target !== "" && !own) throw noTarget();
+        return await ask(method, target === "" ? {} : { targetId: target });
+      case "Target.getTargets": {
+        const { targetInfos } = await ask(method);
+        return { targetInfos: (Array.isArray(targetInfos) ? targetInfos : []).filter((info: unknown) => isRecord(info) && tabs.get(text(info.targetId)) === client) };
+      }
+      case "Target.createTarget": return await newTab(client, params);
+      case "Target.closeTarget":
+        if (!own) throw noTarget();
+        return await ask(method, { targetId: target });
+      case "Target.detachFromTarget": {
+        const session = sessions.get(text(params.sessionId));
+        if (session?.client !== client || session.parent !== undefined) throw noTarget();
+        return await ask(method, { sessionId: params.sessionId });
+      }
+      default: throw refusal(method);
+    }
+  };
+
+  const forPage = async (sessionId: string, session: Session, method: string, params: Json): Promise<Json> => {
+    // The person's tab stays the one on screen. Pages think they have focus anyway (setFocusEmulationEnabled).
+    if (method === "Page.bringToFront") return {};
+    if (method === "Target.setAutoAttach") {
+      return await ask(method, { autoAttach: params.autoAttach === true, waitForDebuggerOnStart: params.waitForDebuggerOnStart === true, flatten: true }, sessionId);
+    }
+    if (method === "Target.detachFromTarget") {
+      if (sessions.get(text(params.sessionId))?.parent !== sessionId) throw noTarget();
+      return await ask(method, { sessionId: params.sessionId }, sessionId);
+    }
+    if (!allowed.has(method)) throw refusal(method);
+    if (method === "Page.navigate" || method === "Network.loadNetworkResource") {
+      if (!ordinaryPage(text(params.url))) throw new Refusal(`${text(params.url)} was refused: an agent's tab can only open web pages`);
+    }
+    // The clipboard is the person's. Page scripts need a permission to read it; this wouldn't.
+    if (Array.isArray(params.commands) && params.commands.some((command) => /^(?:copy|cut|paste)/i.test(text(command)))) {
+      throw new Refusal("Copy, cut and paste were refused: the clipboard belongs to the person using this browser. Type the text instead");
+    }
+    // Without a context, or with one it wasn't told about, a script could run as one of the person's extensions. The ids
+    // of objects are easy to guess, and name their context too: <isolate>.<context>.<number>.
+    const context = params.contextId ?? params.executionContextId;
+    if (params.uniqueContextId !== undefined || (context === undefined ? method === "Runtime.evaluate" : typeof context !== "number" || !session.contexts.has(context))) throw noContext();
+    const objects = [params, ...(Array.isArray(params.arguments) ? params.arguments : [])].flatMap((part: unknown) => isRecord(part) && part.objectId !== undefined ? [text(part.objectId)] : []);
+    if (method !== "Runtime.releaseObject" && !objects.every((id) => session.contexts.has(Number(id.split(".")[1])))) throw noContext();
+    if (/^(?:Input\.dispatch|Runtime\.(?:evaluate|callFunctionOn)$)/.test(method)) acted.add(session.client);
+    if (method === "Fetch.fulfillRequest" && params.binaryResponseHeaders !== undefined) throw refusal("Fetch.fulfillRequest with binaryResponseHeaders");
+    if (method === "Fetch.fulfillRequest" || method === "Network.loadNetworkResource") return cookieless(await ask(method, cookieless(params), sessionId));
+    return await ask(method, params, sessionId);
+  };
+
+  const attached = (params: Json, parent: string | undefined): void => {
+    const info = isRecord(params.targetInfo) ? params.targetInfo : {};
+    const target = text(info.targetId);
+    const sessionId = text(params.sessionId);
+    const client = parent === undefined ? tabs.get(target) : sessions.get(parent)?.client;
+    // Service workers and shared workers belong to every tab of their site, also the person's.
+    const shown = client !== undefined && ordinaryPage(text(info.url)) && (parent === undefined || info.type === "iframe" || info.type === "worker");
+    if (!shown) {
+      quietly("Runtime.runIfWaitingForDebugger", {}, sessionId);
+      quietly("Target.detachFromTarget", { sessionId }, parent);
+      return;
+    }
+    sessions.set(sessionId, { client, target, parent, contexts: new Set() });
+    addresses.set(sessionId, text(info.url));
+    if (info.type !== "worker") {
+      quietly("Page.enable", {}, sessionId);
+      quietly("Page.addScriptToEvaluateOnNewDocument", { source: answerDialogs, runImmediately: true }, sessionId);
+    }
+    const openerId = openers.get(target);
+    client.send({
+      method: "Target.attachedToTarget", params: openerId === undefined ? params : { ...params, targetInfo: { ...info, openerId } },
+      ...(parent === undefined ? {} : { sessionId: parent }),
+    });
+  };
+
+  const browserEvent = (method: string, params: Json): void => {
+    const info = isRecord(params.targetInfo) ? params.targetInfo : {};
+    const target = text(info.targetId);
+    if (method === "Target.attachedToTarget") attached(params, undefined);
+    else if (method === "Target.targetCreated") {
+      adoptPopup(info, true);
+    } else if (method === "Target.targetInfoChanged") {
+      adoptPopup(info, false);
+      if (!ordinaryPage(text(info.url))) takeAway(target);
+    } else if (method === "Target.targetDestroyed") {
+      tabs.delete(text(params.targetId));
+      openers.delete(text(params.targetId));
+    }
+    else if (method === "Target.detachedFromTarget") {
+      const session = sessions.get(text(params.sessionId));
+      if (session === undefined) return;
+      forget(text(params.sessionId));
+      session.client.send(detachedEvent(text(params.sessionId), session));
+    }
+  };
+
+  const pageEvent = (sessionId: string, session: Session, message: Json): void => {
+    const method = text(message.method);
+    const params = isRecord(message.params) ? message.params : {};
+    if (method === "Target.attachedToTarget") { attached(params, sessionId); return; }
+    if (method === "Target.detachedFromTarget") {
+      if (!sessions.has(text(params.sessionId))) return;
+      forget(text(params.sessionId));
+    } else if (method === "Page.frameNavigated") {
+      const frame = isRecord(params.frame) ? params.frame : {};
+      if (frame.id === session.target) {
+        if (!ordinaryPage(text(frame.url))) { takeAway(session.target); return; }
+        addresses.set(sessionId, text(frame.url));
+      }
+    } else if (method === "Runtime.executionContextCreated") {
+      const context = isRecord(params.context) ? params.context : {};
+      if (typeof context.id !== "number" || /^(?:chrome|chrome-extension|devtools):/.test(text(context.origin))) return;
+      session.contexts.add(context.id);
+    } else if (method === "Runtime.executionContextsCleared") session.contexts.clear();
+    else if (method === "Runtime.executionContextDestroyed") {
+      if (typeof params.executionContextId === "number") session.contexts.delete(params.executionContextId);
+    } else if (method === "Runtime.consoleAPICalled" || method === "Runtime.bindingCalled" || method === "Runtime.exceptionThrown") {
+      // These can hand over objects of an extension's script.
+      const context = (isRecord(params.exceptionDetails) ? params.exceptionDetails : params).executionContextId;
+      if (typeof context === "number" && context !== 0 && !session.contexts.has(context)) return;
+    }
+    // Without a click or a key behind it, a browser blocks a pop-up. An empty one is for the page to fill, which it can't.
+    const popup = method === "Page.windowOpen" && params.userGesture === true ? text(params.url) : "";
+    if (popup !== "" && popup !== "about:blank" && ordinaryPage(popup) && acted.delete(session.client)) {
+      openPopup(sessionId, session, popup).catch(() => undefined);
+    }
+    session.client.send(/^(?:Network|Fetch)\./.test(method) ? { ...message, params: cookieless(params) } : message);
+  };
+
+  return {
+    start: async (leftovers = []) => {
+      await ask("Target.setDiscoverTargets", { discover: true });
+      for (const targetId of leftovers) quietly("Target.closeTarget", { targetId });
+    },
+    fromBrowser: (message) => {
+      if (typeof message.id === "number") {
+        const work = waiting.get(message.id);
+        waiting.delete(message.id);
+        if (isRecord(message.error)) work?.reject(new Refusal(text(message.error.message), typeof message.error.code === "number" ? message.error.code : -32000));
+        else work?.resolve(isRecord(message.result) ? message.result : {});
+        return;
+      }
+      const sessionId = message.sessionId;
+      if (typeof sessionId !== "string") { browserEvent(text(message.method), isRecord(message.params) ? message.params : {}); return; }
+      const session = sessions.get(sessionId);
+      if (session !== undefined) pageEvent(sessionId, session, message);
+    },
+    fromClient: async (client, message) => {
+      const method = text(message.method);
+      const params = isRecord(message.params) ? message.params : {};
+      const sessionId = message.sessionId;
+      const respond = (response: Json): void => { client.send({ id: message.id, ...response, ...(sessionId === undefined ? {} : { sessionId }) }); };
+      try {
+        if (left.has(client)) throw noTarget();
+        const session = typeof sessionId === "string" ? sessions.get(sessionId) : undefined;
+        if (sessionId !== undefined && (session?.client !== client || typeof sessionId !== "string")) throw new Refusal("Session with given id not found.", -32001);
+        respond({ result: session === undefined || typeof sessionId !== "string" ? await forBrowser(client, method, params) : await forPage(sessionId, session, method, params) });
+      } catch (error) {
+        respond({ error: { code: error instanceof Refusal ? error.code : -32000, message: error instanceof Error ? error.message : String(error) } });
+      }
+    },
+    leave: async (client) => {
+      left.add(client);
+      for (const [id, session] of sessions) if (session.client === client) forget(id);
+      // What's open now, then what was still being opened. Tabs leave the list when the browser says they're closed.
+      const close = (): Promise<unknown> => Promise.all([...tabs].filter(([, owner]) => owner === client).map(([targetId]) => ask("Target.closeTarget", { targetId }).catch(() => undefined)));
+      await close();
+      const late = [...opening].filter(([, owner]) => owner === client).map(([work]) => work);
+      if (late.length === 0) return;
+      await Promise.allSettled(late);
+      await close();
+    },
+    browserGone: () => {
+      const open = [...tabs.keys()];
+      for (const work of waiting.values()) work.reject(new Refusal("the browser is gone"));
+      waiting.clear();
+      tabs.clear();
+      sessions.clear();
+      openers.clear();
+      addresses.clear();
+      return open;
+    },
+  };
+};
+
+// Where Playwright connects: this Mac only, a random port, and a secret in the path. Web pages are turned away by
+// their Origin header, and by the Host header if they reach 127.0.0.1 through a name of their own.
+export interface ProxyServer {
+  readonly endpoint: string;
+  // Closes the tabs of a proxy's clients, or of all of them, then their connections.
+  readonly dropClients: (proxy?: TabProxy) => Promise<void>;
+  readonly stop: () => Promise<void>;
+}
+export const serveTabProxy = (current: () => TabProxy | undefined): ProxyServer => {
+  const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
+  const expected = Buffer.from(`/${secret}`);
+  interface Connection { proxy?: TabProxy; client?: Client }
+  const open = new Set<ServerWebSocket<Connection>>();
+  const server = Bun.serve<Connection>({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request, self) => {
+      const path = Buffer.from(new URL(request.url).pathname);
+      if (request.headers.has("origin") || request.headers.get("host") !== `127.0.0.1:${self.port}`) return new Response("Forbidden", { status: 403 });
+      if (path.length !== expected.length || !timingSafeEqual(path, expected)) return new Response("Not found", { status: 404 });
+      return self.upgrade(request, { data: {} }) ? undefined : new Response("This is a WebSocket", { status: 426 });
+    },
+    websocket: {
+      maxPayloadLength: 256 * 1024 * 1024,
+      backpressureLimit: 256 * 1024 * 1024,
+      idleTimeout: 0,
+      open: (socket) => {
+        const proxy = current();
+        if (proxy === undefined) { socket.close(1011, "not connected to the browser"); return; }
+        socket.data.proxy = proxy;
+        socket.data.client = { send: (message) => { socket.send(JSON.stringify(message)); } };
+        open.add(socket);
+      },
+      message: (socket, data) => {
+        const { proxy, client } = socket.data;
+        const message: unknown = JSON.parse(String(data));
+        if (proxy !== undefined && client !== undefined && isRecord(message)) void proxy.fromClient(client, message);
+      },
+      close: (socket) => {
+        const { proxy, client } = socket.data;
+        open.delete(socket);
+        if (proxy !== undefined && client !== undefined) void proxy.leave(client);
+      },
+    },
+  });
+  const dropClients = async (only?: TabProxy): Promise<void> => {
+    const going = [...open].filter((socket) => only === undefined || socket.data.proxy === only);
+    await Promise.all(going.map(async ({ data: { proxy, client } }) => { if (proxy !== undefined && client !== undefined) await proxy.leave(client); }));
+    for (const socket of going) socket.close(1001, "the browser is gone");
+  };
+  return {
+    endpoint: `ws://127.0.0.1:${server.port}/${secret}`,
+    dropClients,
+    stop: async () => {
+      await dropClients();
+      await server.stop(true);
+    },
+  };
+};

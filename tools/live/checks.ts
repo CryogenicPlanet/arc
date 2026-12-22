@@ -4,7 +4,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
+import { connect } from "../playwright-arcmod";
+import type { Json as Message } from "../tab-proxy";
 import { attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
+import { playwrightSession, reference, type PlaywrightSession } from "./playwright";
 import type { Result } from "./results";
 import type { Window } from "./harness";
 
@@ -1180,24 +1183,43 @@ const agentPages: Group = { name: "agent pages while you browse", run: async (si
   }));
 } };
 
+// Starts the app without a debugging port, as the everyday ArcMod runs, and with "Allow remote debugging" turned on in
+// chrome://inspect. Returns what Chrome wrote to DevToolsActivePort: the port and the path.
+const portFile = join(userData, "DevToolsActivePort");
+const remoteDebuggingTitle = "Allow remote debugging?";
+const startWithRemoteDebugging = async (): Promise<readonly string[] | undefined> => {
+  await start();
+  await quit();
+  const state = join(userData, "Local State");
+  const saved: unknown = JSON.parse(readFileSync(state, "utf8"));
+  writeFileSync(state, JSON.stringify({ ...(typeof saved === "object" && saved !== null ? saved : {}), devtools: { remote_debugging: { "user-enabled": true } } }));
+  rmSync(portFile, { force: true });
+  await start({ keepData: true, debuggingPort: false });
+  return await waitFor(() => existsSync(portFile) ? readFileSync(portFile, "utf8").split("\n") : undefined, 10);
+};
+// Answers "Allow remote debugging?" through accessibility. Returns what went wrong, if anything.
+const answerRemoteDebugging = async (button: "Allow" | "Cancel", seconds = 8): Promise<string | undefined> => {
+  if (await waitFor(async () => (await windows()).some((window) => window.title === remoteDebuggingTitle) ? true : undefined, seconds) === undefined) return "no question asked before the connection";
+  // Chrome's dialogs ignore a press that comes right after they open, so press until the button is gone.
+  const answered = await waitFor(async () => {
+    const pressed = await probe({ do: "button", window: remoteDebuggingTitle, title: button });
+    if (pressed?.pressed !== true) return true;
+    await Bun.sleep(700);
+    return undefined;
+  }, 8);
+  return answered === undefined ? `${button} didn't close the question` : undefined;
+};
+
 // Developer tools that attach to the browser you already have open, such as chrome-devtools-mcp --autoConnect. After
 // "Allow remote debugging" is on in chrome://inspect, Chrome writes the port to DevToolsActivePort and asks before
 // each connection. ArcMod has to show that question, and the agent has to see the tabs once it's allowed.
 const developerTools: Group = { name: "developer tools", run: async (site, report) => {
-  await start();
-  await quit();
-  const state = join(userData, "Local State");
-  const portFile = join(userData, "DevToolsActivePort");
-  const saved: unknown = JSON.parse(readFileSync(state, "utf8"));
-  writeFileSync(state, JSON.stringify({ ...(typeof saved === "object" && saved !== null ? saved : {}), devtools: { remote_debugging: { "user-enabled": true } } }));
-  rmSync(portFile, { force: true });
-  const started = await start({ keepData: true, debuggingPort: false }).then(() => undefined, (error: unknown) => `it didn't start: ${String(error)}`);
+  const begun = await startWithRemoteDebugging().then((written) => ({ written, wrong: undefined }), (error: unknown) => ({ written: undefined, wrong: `it didn't start: ${String(error)}` }));
   report(await watch("an agent can connect once remote debugging is allowed in chrome://inspect", async () => {
-    if (started !== undefined) return started;
+    if (begun.wrong !== undefined) return begun.wrong;
     await tell(`tell front window to make new tab with properties {URL:"${site.url}/color/20c040?agent"}`);
-    const written = await waitFor(() => existsSync(portFile) ? readFileSync(portFile, "utf8").split("\n") : undefined, 10);
-    if (written === undefined) return "no DevToolsActivePort was written";
-    const [portNumber, path] = written;
+    if (begun.written === undefined) return "no DevToolsActivePort was written";
+    const [portNumber, path] = begun.written;
     const socket = new WebSocket(`ws://127.0.0.1:${portNumber}${path}`);
     const reply = new Promise<string>((resolve) => {
       socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: "Target.getTargets" }));
@@ -1205,19 +1227,11 @@ const developerTools: Group = { name: "developer tools", run: async (site, repor
       socket.onclose = () => resolve("closed");
     });
     try {
-      const title = "Allow remote debugging?";
-      if (await waitFor(async () => (await windows()).some((window) => window.title === title) ? true : undefined, 8) === undefined) return "no question asked before the connection";
-      // Chrome's dialogs ignore a press that comes right after they open, so press until the button is gone.
-      const allowed = await waitFor(async () => {
-        const pressed = await probe({ do: "button", window: title, title: "Allow" });
-        if (pressed?.pressed !== true) return true;
-        await Bun.sleep(700);
-        return undefined;
-      }, 8);
-      if (allowed === undefined) return "Allow didn't close the question";
+      const wrong = await answerRemoteDebugging("Allow");
+      if (wrong !== undefined) return wrong;
       const answer = await Promise.race([reply, Bun.sleep(8000).then(() => "no answer")]);
       // A locked screen stops the closing animation, so the question is only checked when the screen shows windows.
-      const closed = await waitFor(async () => (await windows()).some((window) => window.title === title) ? undefined : true, 5);
+      const closed = await waitFor(async () => (await windows()).some((window) => window.title === remoteDebuggingTitle) ? undefined : true, 5);
       const seen = ((await probe({ do: "look" }))?.windows ?? []) as readonly { readonly colors: readonly string[] }[];
       const locked = seen.length > 0 && seen.every((window) => window.colors.every((color) => color === "000000"));
       if (closed === undefined && !locked) return "the question stayed on screen after Allow";
@@ -1287,6 +1301,212 @@ const copying: Group = { name: "Edit > Copy", run: async (site, report) => {
     page.close();
     return await copyFrom("Arc.LittleBrowserWindow", "page", "little words");
   }), async () => {});
+  await start();
+} };
+
+// Playwright's tools in the browser someone is using (tools/playwright-arcmod.ts): only its own tabs, in the background.
+// The app runs the way the everyday ArcMod does. A connection of the test's own, allowed like the others, says which
+// tabs there really are.
+const playwrightTools: Group = { name: "Playwright in your browser", run: async (site, report) => {
+  const yours = `${site.url}/color/20c040?yours`;
+  const folder = join(tmpdir(), "arcmod-live-playwright");
+  mkdirSync(folder, { recursive: true });
+  const [portNumber, path] = await startWithRemoteDebugging() ?? [];
+  await tell(`tell front window to make new tab with properties {URL:"${yours}"}`);
+  const connecting = attach(`ws://127.0.0.1:${portNumber}${path}`);
+  const refused = await answerRemoteDebugging("Allow");
+  if (refused !== undefined) throw new Error(refused);
+  const observer = await connecting;
+  const pages = async (): Promise<readonly { readonly id: string; readonly url: string }[]> => {
+    const { targetInfos } = await observer.send("Target.getTargets");
+    return (Array.isArray(targetInfos) ? targetInfos : []).filter(isRecord).filter((target) => target.type === "page").map((target) => ({ id: String(target.targetId), url: String(target.url) }));
+  };
+  const shown = async (part: string): Promise<boolean> => (await pages()).some((page) => page.url.includes(part));
+  const asking = async (): Promise<boolean> => (await windows()).some((window) => window.title === remoteDebuggingTitle);
+  await waitFor(async () => await onScreen("20c040", 0.5) ? true : undefined, 10);
+  const frontApp = (): string => output(["lsappinfo", "info", "-only", "name", output(["lsappinfo", "front"])]);
+  const front = frontApp();
+  // What a person would notice: a dialog on the window, another tab on screen, or another app in front.
+  const disturbed = async (): Promise<string | undefined> => {
+    const others = (await windows()).filter((window) => window.class !== "Arc.BrowserWindow").map((window) => window.class);
+    if (others.length > 0) return `your window got company: ${others.join(", ")}`;
+    if (!await onScreen("20c040", 0.5)) return "your tab is no longer the one on screen";
+    const selected = await tell("get URL of active tab of front window");
+    if (!selected.endsWith("?yours")) return `the selected tab is ${selected}`;
+    return frontApp() === front ? undefined : `${frontApp()} came to the front`;
+  };
+  // A session's first tool call, with the answer to the question it causes.
+  const firstCall = async (session: PlaywrightSession, url: string, button: "Allow" | "Cancel" = "Allow"): Promise<string> => {
+    const call = session.tool("browser_navigate", { url });
+    return await answerRemoteDebugging(button) ?? await call;
+  };
+
+  const [one, two] = [await playwrightSession(folder), await playwrightSession(folder)];
+  report(await watch("Playwright: opening a session connects to nothing", async () => {
+    await Bun.sleep(2000);
+    return await asking() ? "ArcMod asked before any tool was used" : undefined;
+  }));
+  report(await watch("Playwright: navigate, type, click, read and take a picture behind your tab", async () => {
+    const opened = await firstCall(one, `${site.url}/form?one`);
+    if (!opened.includes("/form?one")) return `navigate answered ${opened.slice(0, 300)}`;
+    await one.run("page => page.evaluate(() => { document.body.innerHTML = '<style>html{background:#c02040}</style><input aria-label=name id=i><button onclick=\"document.title=i.value+(event.isTrusted?1:0)\">go</button>' })");
+    const snapshot = await one.tool("browser_snapshot");
+    await one.tool("browser_type", { element: "name", target: reference(snapshot, 'textbox "name"'), text: "typed" });
+    await one.tool("browser_click", { element: "go", target: reference(snapshot, 'button "go"') });
+    const title = await one.run("page => page.title()");
+    if (!title.includes("typed1")) return `after typing and clicking the title is ${title.slice(0, 200)}; the page was ${snapshot.slice(0, 300)}`;
+    const picture = await one.tool("browser_take_screenshot");
+    if (!picture.includes("[image]")) return `the screenshot answered ${picture.slice(0, 200)}`;
+    return await disturbed();
+  }));
+  report(await watch("Playwright: picking a tab, resizing and dialogs leave your tab on screen", async () => {
+    await one.tool("browser_tabs", { action: "new", url: `${site.url}/next?second` });
+    await one.tool("browser_tabs", { action: "select", index: 0 });
+    await one.tool("browser_resize", { width: 700, height: 500 });
+    const answers = await one.run("page => page.evaluate(() => [alert('hello'), confirm('sure?'), prompt('name'), print()].map(String).join())");
+    if (!answers.includes("undefined,false,null,undefined")) return `the dialogs answered ${answers.slice(0, 200)}`;
+    // Leaving a page that asks "Leave site?", after a click in it.
+    await one.run("page => page.evaluate(() => { addEventListener('beforeunload', event => { event.preventDefault(); event.returnValue = 'x' }); onbeforeunload = () => 'x' })");
+    await one.run("page => page.mouse.click(300, 300)");
+    const moved = await one.tool("browser_navigate", { url: `${site.url}/form?one` });
+    if (!moved.includes("/form?one")) return `leaving the page answered ${moved.slice(0, 200)}`;
+    await Bun.sleep(1000);
+    return await disturbed();
+  }));
+  report(await watch("Playwright: a pop-up belongs to the agent and stays behind your tab", async () => {
+    await one.run(`page => page.evaluate(() => { document.body.innerHTML = '<a target=_blank href="${site.url}/next?popup" style="display:block;height:80px">pop</a>' })`);
+    await one.tool("browser_click", { element: "pop", target: reference(await one.tool("browser_snapshot"), 'link "pop"') });
+    const listed = await waitFor(async () => (await one.tool("browser_tabs", { action: "list" })).includes("?popup") ? true : undefined, 5);
+    if (listed === undefined) return "the agent didn't get the pop-up";
+    await Bun.sleep(1000);
+    const opened = (await pages()).filter((page) => page.url.includes("?popup")).length;
+    if (opened !== 1) return `${opened} tabs opened for one pop-up`;
+    // A form that opens its answer in a new tab keeps what was typed.
+    const posted = await one.run(`async page => {
+      const sent = page.waitForRequest(request => request.url().includes('?posted'), { timeout: 5000 });
+      await page.evaluate(() => { document.body.innerHTML = '<form method=post target=_blank action="${site.url}/next?posted"><input name=note value=kept><button>send</button></form>' });
+      await page.click('button');
+      return (await sent).method() + ' ' + (await sent).postData();
+    }`);
+    if (!posted.includes("POST note=kept")) return `a form to a new tab sent ${posted.slice(0, 200)}`;
+    const scripted = await one.run(`async page => {
+      const sent = page.waitForRequest(request => request.url().includes('?scripted'), { timeout: 5000 });
+      await page.evaluate(() => { document.body.innerHTML = '<form method=post target=results action="${site.url}/next?scripted"><input name=note value=kept></form>'; document.forms[0].submit() });
+      return (await sent).method() + ' ' + (await sent).postData();
+    }`);
+    if (!scripted.includes("POST note=kept")) return `a form that a script sent to a new tab sent ${scripted.slice(0, 200)}`;
+    return await disturbed();
+  }));
+  report(await watch("Playwright: a pop-up is the agent's also while you look at its tab", async () => {
+    await one.tool("browser_navigate", { url: `${site.url}/form?one` });
+    const [agents, own] = await Promise.all(["?one", "?yours"].map(async (part) => (await pages()).find((page) => page.url.endsWith(part))?.id));
+    if (agents === undefined || own === undefined) return "the tabs aren't there";
+    await observer.send("Target.activateTarget", { targetId: agents });
+    await Bun.sleep(1000);
+    await one.run(`page => page.evaluate(() => { document.body.innerHTML = '<a target=_blank href="${site.url}/next?looking" style="display:block;height:80px">pop</a>' })`);
+    const event = await one.run("async page => { const popup = page.waitForEvent('popup', { timeout: 5000 }); await page.click('a'); await (await popup).waitForURL('**/next?looking'); return 'got the pop-up' }");
+    await Bun.sleep(2000);
+    const opened = (await pages()).filter((page) => page.url.includes("?looking")).length;
+    const listed = await one.tool("browser_tabs", { action: "list" });
+    await observer.send("Target.activateTarget", { targetId: own });
+    if (opened !== 1) return `${opened} tabs opened for one pop-up`;
+    if (!listed.includes("?looking") || !event.includes("got the pop-up")) return `the agent didn't get the pop-up: ${event.slice(0, 200)}`;
+    await Bun.sleep(1000);
+    return await disturbed();
+  }));
+  report(await watch("Playwright: your tab and cookies can't be reached", async () => {
+    const seen = await one.run("page => page.context().pages().map(other => other.url()).join(' ')");
+    if (seen.includes("yours") || !seen.includes("?one")) return `it sees ${seen}`;
+    for (const code of ["page => page.context().cookies()", "page => page.context().clearCookies()", "page => page.context().newCDPSession(page)", "page => page.context().grantPermissions(['geolocation'])"]) {
+      const answer = await one.run(code);
+      if (!answer.includes("was refused")) return `${code} answered ${answer.slice(0, 200)}`;
+    }
+    // /drm sets two cookies, one of them hidden from scripts. The second visit sends them. Playwright gets to see neither.
+    const headers = await one.run(`async page => {
+      const seen = [];
+      for (const visit of [1, 2]) { const response = await page.goto('${site.url}/drm?mode=unused'); seen.push(await response.request().allHeaders(), await response.allHeaders()); }
+      return JSON.stringify([await page.evaluate(() => document.cookie), ...seen]);
+    }`);
+    if (!headers.includes("kept=yes") || !headers.includes("user-agent") || headers.includes("session=")) return `the request's headers are ${headers.slice(0, 600)}`;
+    const settings = await one.tool("browser_navigate", { url: "chrome://settings" });
+    if (!settings.includes("was refused")) return `chrome://settings answered ${settings.slice(0, 200)}`;
+    return await disturbed();
+  }));
+  report(await watch("Playwright: commands that name your tab are refused", async () => {
+    const other = (await pages()).find((page) => page.url.endsWith("?yours"))?.id;
+    if (other === undefined) return "the test's own tab isn't there";
+    const opening = connect(join(userData, ".."), "ArcMod", () => undefined);
+    const wrong = await answerRemoteDebugging("Allow");
+    if (wrong !== undefined) return wrong;
+    const { proxy, close } = await opening;
+    const answers = new Map<unknown, Message>();
+    const client = { send: (message: Message): void => { answers.set(message.id, message); } };
+    const ask = async (method: string, params: Message, sessionId?: string): Promise<Message> => {
+      await proxy.fromClient(client, { id: method, method, params, ...(sessionId === undefined ? {} : { sessionId }) });
+      return answers.get(method) ?? {};
+    };
+    try {
+      const listed = JSON.stringify((await ask("Target.getTargets", {})).result);
+      if (listed !== '{"targetInfos":[]}') return `it lists ${listed}`;
+      const attachedTo = await observer.send("Target.attachToTarget", { targetId: other, flatten: true });
+      for (const [method, params, sessionId] of [["Target.attachToTarget", { targetId: other, flatten: true }], ["Target.closeTarget", { targetId: other }], ["Target.getTargetInfo", { targetId: other }],
+        ["Page.navigate", { url: `${site.url}/next` }, String(attachedTo.sessionId)], ["Runtime.evaluate", { expression: "document.title='changed'" }, String(attachedTo.sessionId)],
+        ["Storage.getCookies", {}], ["Storage.clearCookies", {}], ["Browser.close", {}]] as const) {
+        const answer = await ask(method, params, sessionId);
+        if (answer.error === undefined) return `${method} answered ${JSON.stringify(answer).slice(0, 200)}`;
+      }
+      return await disturbed();
+    } finally { close(); }
+  }));
+  report(await watch("Playwright: two sessions stay apart, and a killed one takes only its own tabs", async () => {
+    const opened = await firstCall(two, `${site.url}/form?two`);
+    if (!opened.includes("/form?two")) return `navigate answered ${opened.slice(0, 300)}`;
+    const [first, second] = [await one.tool("browser_tabs", { action: "list" }), await two.tool("browser_tabs", { action: "list" })];
+    if (first.includes("?two") || second.includes("?one")) return `they see each other: ${first} / ${second}`;
+    one.kill();
+    const closed = await waitFor(async () => await shown("?one") || await shown("?second") || await shown("?popup") || await shown("?looking") ? undefined : true, 8);
+    if (closed === undefined) return `its tabs stayed: ${(await pages()).map((page) => page.url).join(" ")}`;
+    if (!await shown("?two") || !await shown("?yours")) return "it took other tabs along";
+    return await disturbed();
+  }));
+  report(await watch("Playwright: one question for the whole session, also after browser_close", async () => {
+    await two.tool("browser_close");
+    if (await waitFor(async () => await shown("?two") ? undefined : true, 5) === undefined) return "browser_close left its tab open";
+    const again = await two.tool("browser_navigate", { url: `${site.url}/form?again` });
+    if (await asking()) return "ArcMod asked again";
+    if (!again.includes("?again")) return `navigate answered ${again.slice(0, 300)}`;
+    await two.end();
+    return await waitFor(async () => await shown("?again") ? undefined : true, 5) === undefined ? "the tab stayed after the session ended" : await disturbed();
+  }));
+  const three = await playwrightSession(folder);
+  report(await watch("Playwright: says so after Cancel, and with the agent tools off", async () => {
+    const cancelled = await firstCall(three, `${site.url}/next?three`, "Cancel");
+    if (!cancelled.startsWith("The user didn't allow")) return `after Cancel it answered ${cancelled.slice(0, 200)}`;
+    output(["defaults", "write", bundleId, "ArcModAgentToolsEnabled", "-bool", "NO"]);
+    const off = await three.tool("browser_snapshot");
+    output(["defaults", "delete", bundleId, "ArcModAgentToolsEnabled"]);
+    if (await asking()) return "ArcMod asked with the tools off";
+    return off.startsWith("The user turned off agent browser tools") ? undefined : `with the tools off it answered ${off.slice(0, 200)}`;
+  }));
+  report(await watch("Playwright: opens nothing when ArcMod has no window", async () => {
+    const opened = await firstCall(three, `${site.url}/form?three`);
+    if (!opened.includes("/form?three")) return `after Cancel and then Allow, navigate answered ${opened.slice(0, 300)}`;
+    await waitFor(async () => { await tell("close front window"); return (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? undefined : true; }, 8);
+    const answer = await three.tool("browser_navigate", { url: `${site.url}/form?hidden` });
+    const seen = (await windows()).map((window) => window.class);
+    if (seen.length > 0) return `these windows are open: ${seen.join(", ")}`;
+    return answer.includes("No ArcMod window") ? undefined : `navigate answered ${answer.slice(0, 300)}`;
+  }));
+  observer.close();
+  await stop();
+  const closed = await three.tool("browser_snapshot");
+  await start({ debuggingPort: false });
+  report(await watch("Playwright: says what to do when ArcMod is closed or remote debugging is off", async () => {
+    if (!closed.includes("isn't open")) return `with ArcMod closed it answered ${closed.slice(0, 200)}`;
+    const off = await three.tool("browser_snapshot");
+    return off.includes("chrome://inspect/#remote-debugging") ? undefined : `with the setting off it answered ${off.slice(0, 200)}`;
+  }));
+  await three.end();
   await start();
 } };
 
@@ -1646,7 +1866,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions];
+export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, playwrightTools, withoutAccount, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

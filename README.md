@@ -119,7 +119,7 @@ ArcMod's own settings are in **Settings → ArcMod**:
 | **Shorten titles when you pin a tab** | Turns on Tidy Tab Titles. |
 | **Play Netflix and Spotify with Safari's engine** | See [Netflix and Spotify](#netflix-and-spotify). |
 | **Sites** | The sites that play in Safari's engine. |
-| **Agent browser tools** | Lets coding agents open their own background browsers. |
+| **Agent browser tools** | Lets coding agents use [ArcMod's agent tools](#agent-browser-tools). |
 
 ## Netflix and Spotify
 
@@ -162,19 +162,44 @@ no tools, so the worst a page title can do is earn an odd name.
 
 ArcMod is built to be driven by coding agents. There are three ways in.
 
-### Playwright, on ArcMod instead of Chrome
+### Playwright, in the ArcMod you already have open
 
-`tools/playwright-arcmod.ts` runs Playwright's MCP server ([`@playwright/mcp`](https://github.com/microsoft/playwright-mcp))
-on ArcMod. Swap it in for Claude Code's Playwright plugin:
+`tools/playwright-arcmod.ts` gives Claude Code [Playwright's browser tools](https://github.com/microsoft/playwright-mcp)
+in your own ArcMod, so it can work on pages that need your logins:
 
-```sh
-claude plugin disable playwright@claude-plugins-official
-claude mcp add -s user playwright -- /absolute/path/to/bun /absolute/path/to/arc/tools/playwright-arcmod.ts
-```
+1. Open `chrome://inspect/#remote-debugging` in ArcMod and turn on **Allow remote debugging for this browser instance**.
+   You do this once.
+2. Swap it in for Claude Code's Playwright plugin:
 
-The first time it runs, it builds a separate agent copy of ArcMod. After that, it starts that copy in the background
-and connects Playwright to it on port 9333 (`ARCMOD_PLAYWRIGHT_PORT` changes it). The agent copy has its own empty
-profile, never takes focus, and keeps running between sessions.
+   ```sh
+   claude plugin disable playwright@claude-plugins-official
+   claude mcp add -s user playwright -- /absolute/path/to/bun /absolute/path/to/arc/tools/playwright-arcmod.ts
+   ```
+
+3. When Claude first uses a browser tool, ArcMod asks **Allow remote debugging?**. Choose **Allow**. You're asked once
+   per Claude session, and never for a session that doesn't use the browser.
+
+Claude sees only the tabs it opened. They open in the background, so the tab you're looking at stays put, and they
+close when the session ends. Claude can't list, read, or close your tabs, and other Claude sessions can't touch its tabs.
+
+> [!WARNING]
+> Claude's tabs have *your* logins. In them it can open any site you're signed in to, read what's there, and act as you:
+> send a message, buy something, or sign you out. Only choose **Allow** for a session you trust with that.
+
+A small proxy on your Mac (`tools/tab-proxy.ts`) enforces this between Playwright and ArcMod. It also refuses commands
+that reach the whole browser, such as reading or clearing cookies, and pages that aren't websites, such as
+`chrome://settings`, extension pages, and local files.
+
+A few things work differently from a browser of Claude's own:
+
+- Dialogs from a page (`alert`, `confirm`, `prompt`, `print`) aren't shown, because they'd cover your window. They're
+  answered with Cancel, and Claude reads what they said in the console.
+- Pop-ups open as ordinary background tabs. The page that opened one can't talk to it, so sign-in pop-ups may not finish.
+  A form that would open its answer in a new tab opens it in the same tab instead.
+- A site that asks for a password with the browser's own prompt still shows that prompt on your window.
+- ArcMod needs at least one window with a tab open. Claude doesn't open a window for you.
+- If the connection breaks off, for example because you turn remote debugging off, the tabs Claude has open may stay until
+  you close them.
 
 ### A browser of their own, with ArcMod's MCP server
 
@@ -206,7 +231,7 @@ you're browsing in, with your tabs and logins:
 Note that an allowed tool can read and change *everything* in that browser, including your logins. Turn the setting
 off again when you're done.
 
-The first two turn off with **Settings → ArcMod → Agent browser tools**. The third is Chromium's own setting.
+**Settings → ArcMod → Agent browser tools** turns off the first two. The third depends only on Chromium's own setting.
 
 ## Passkeys
 

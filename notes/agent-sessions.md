@@ -144,3 +144,21 @@ The Computer Use plugin does not currently auto-discover it as a browser provide
 Native CUA binding and the local CDP bridge are separate interfaces. The MCP adapter
 is separately implemented and live-verified; Computer Use provider integration
 remains a separate capability.
+
+## Playwright in the everyday app
+
+`tools/playwright-arcmod.ts` and `tools/tab-proxy.ts` (2026-12-22). Measured on a validation build with Arc Engine
+v0.2.4, over Chromium's user-enabled remote debugging. The checks are the live group "Playwright in your browser".
+
+- `Target.createTarget` with `background: true` leaves the selected tab and the front app alone. With no ArcMod window
+  open it opens a bare Chrome window (`BrowserNativeWidgetWindow`) and comes to the front, so the proxy checks first.
+- Arc drops every pop-up of a tab that isn't on screen, the person's own included: no target is ever created, although
+  `window.open` returns a window. `Page.windowOpen` still fires, and the proxy opens the tab from it.
+- `alert`, `confirm` and `prompt` show an `_NSAlertPanel` sheet on the window, also for a background tab. The sheet
+  stays after `Page.handleJavaScriptDialog`, and after its tab closes. That also happens in the tab on screen, so it
+  isn't about agents. An HTTP password prompt shows a sheet too.
+- File pickers, permission questions and unknown link types from a background tab showed nothing.
+- `Network.setBlockedURLs` doesn't stop a page from going to a web-accessible extension page. The proxy closes the tab
+  when it gets there, so a script the agent registered earlier may run in that page for a moment.
+- Playwright MCP's own `--extension` mode wasn't used. From its source: it starts the browser by its path, shows a
+  connect page in every session, and needs an extension in the person's profile.
