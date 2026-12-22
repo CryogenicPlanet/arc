@@ -162,6 +162,10 @@ too, but hasn't been tested.
   window, as Arc's engine does it (recorded 2026-12-22): right after the page, not active, same tab group and size,
   opened by the active tab, and without telling the app about a new tab. Reviewed; the engine is being built and
   hasn't been run.
+  The first full build failed at 03:56 on 2026-12-22. The compiler found it: the build folder still had
+  `tab_strip_model.cc` from an earlier version of the patches, and the build script didn't reset files that the final
+  version no longer touches. The patches themselves had only been syntax-checked, on a clean copy, which can't show
+  that. The build now checks that its folder matches the patches.
 
 **Structural fixes**
 
