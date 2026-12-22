@@ -136,8 +136,10 @@ too, but hasn't been tested.
 - **Running** (`89d5605`): live checks on the tab an action started from, for each kind of tab, and after every group
   of checks, that each page on screen belongs to a window. They fail on the old engine, and haven't run on the new
   one.
-- **Running** (first part in `78e280b`, not merged): a problem recorder for the maintainer's own build, off by
-  default, which keeps the last few steps and says where a click or scroll got lost. Written, not yet run live.
+- **Running** (first part in `78e280b`, not merged): a problem recorder for the maintainer's own build, off by default,
+  which keeps the last few steps and says where a click or scroll got lost. The first part, for scrolling, has run
+  live: 9 of 12 checks passed in a run that was cut off, two of the rest had passed on the same build earlier, and the
+  Peek check failed because the test opened an ordinary tab. Its report on a tab has never run live.
 - **Planned:** the same checks for the other ways Arc asks for a copy: Duplicate, Back and Forward into a new tab,
   Reload into a new tab, and a page picked from the history menu.
 
@@ -248,6 +250,44 @@ Looked at for the same mistake, by reading Arc's code:
 | Little Arc and browser window commands | Fine: those validators look at the window, not at the account |
 | Status menu | Arc has none |
 | Help Center, Contact the Team, Boost Gallery, Record Trace | Still refused, on purpose: they belong to Arc's services |
+
+## 2026-12-22: Edit > Copy may be off outside browser windows
+
+**Severity:** not decided. Nobody has seen it happen: it follows from Arc's code, and the checks that would show it
+haven't run yet.
+
+**Detection:** reading Arc's code for the list of every way into the app, on 2026-12-22. If it's real, it's in every
+release: v0.1.0 (2026-11-28) already had the list without this name. **Why our checks missed it:** they press Copy in the
+menus of pages, and Edit > Copy only in the browser window, which answers it by itself.
+
+**Impact (a guess):** everyone, in a window that isn't a browser window or Settings: Edit > Copy and ⌘C do nothing. That
+would be Developer Tools in its own window, a question with a text field, and maybe Little Arc. Based on the code only.
+**Workaround:** Copy in the page's own menu, where there is one.
+
+**5 whys**
+
+1. **Why would Copy be off?** Arc has its own command for it, `copyAction:`. Three places answer it: the browser window,
+   Settings, and the app itself for every other window. The app refuses it without an account (`0x100235ad4`).
+2. **Why didn't ArcMod allow it?** It was missing from the list of commands the app may do without an account
+   (`ArcModLocalMenuAction`).
+3. **Why was it missing?** Copy was fixed for the browser window on 2026-10-13 (`9409e71`), in that window's own list.
+   Nobody asked which other windows answer the same command.
+4. **Why did no check find it?** Every Copy check worked in a browser window.
+5. **Why wasn't it caught when the Dock menu was fixed?** The new check for refused commands did list it, and we wrote it
+   down as fine because "the window's own Copy is used". Nobody checked that for the windows that don't have one.
+
+**Immediate fixes**
+
+- **Running** (`b762a7d`, not released): the app may do `copyAction:` without an account. All it does is send the ordinary
+  Copy to whatever has the keyboard (`0x100231b14`). Not run in the app yet.
+
+**Structural fixes**
+
+- **Running** (`c4f4941`): "Edit > Copy" in the live tests selects text and uses the menu item in a browser window, in
+  Developer Tools in its own window, in a question with a text field and in Little Arc. Hasn't run yet, with or without
+  the fix.
+- **Running** (`b762a7d`): the check for refused commands no longer accepts this one.
+- **Running** (branch `entry-points`): a list of every way into the app, and a check that tries each one. Being written.
 
 ## 2026-12-21: AppleScript's execute javascript never ran a script
 
