@@ -41,6 +41,24 @@ changes are listed first. It is not a known-good shortcut baseline.
 - 2026-12-16: pages now take keyboard focus on Arc Engine, so full-screen video works in every tab. Leaving
   full screen while the window is still entering isn't checked live.
 
+## Written 2026-12-22, not run yet
+
+Fixes after v0.2.4. They come from reading Arc's code and AppKit's; no build has run them. Each names the live check
+that fails without it.
+
+- **The first window of a launch with nothing to restore** came after a fixed 3 s (1 s with "restore windows" off).
+  It now opens once four things are true: the launch has ended, macOS calls it a default launch, AppKit is done
+  restoring, and the engine has called `didConnectToNetworkProcess`. AppKit reports a launch as not default in just the
+  cases where another window is coming: it sets one bit when it starts restoring saved windows
+  (`_reopenWindowsAsNecessaryIncludingRestorableState:`) and another when the first Apple event isn't a plain "open"
+  (a link or a file). Those launches keep the clock, so a restored window can't get a second one beside it. Arc keeps
+  the windows AppKit wants restored until that same engine call (0x100115078, the loop at 0x10011b804), so a window can
+  be opened from then on. The clock doesn't ask for a second window within 2 s of the first; it looks again after that. Quitting with only closed windows can leave saved state behind, and then it's the clock again.
+  Checks: "a new install opens its window as soon as Arc is ready", "a restart brings one window, not two" and
+  "opening a link starts the app with one window" (`restarts`). A fresh start of the test app first removes the windows
+  macOS saved for it (`tools/live/saved-state.ts`), or the launch isn't a plain one. On macOS 26 they're in a folder with
+  a random name, found in macOS's own list by the exact bundle ID. If macOS refuses, the run says so.
+
 ## Agent sessions
 
 `--agent <slug>` creates separate app/data/preferences ownership and routes

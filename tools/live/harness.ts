@@ -7,6 +7,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { finalApp, runningAt } from "../build-paths";
 import type { Result } from "./results";
+import { forgetWindows } from "./saved-state";
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 export type Window = { readonly class: string; readonly title: string; readonly width: number; readonly height: number; readonly sheet: boolean; readonly attached: boolean; readonly fullScreen: boolean; readonly number: number };
@@ -179,7 +180,7 @@ const freePort = async (): Promise<void> => {
   process.kill(Number(pid), "SIGKILL");
   if (await waitFor(() => portOwner() === "" ? true : undefined, 10) === undefined) throw new Error(`an earlier test app (${pid}) still holds port ${port}`);
 };
-export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean>> } = {}, tries = 3): Promise<void> => {
+export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean>>; readonly link?: string } = {}, tries = 3): Promise<void> => {
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
   await stop();
@@ -187,6 +188,9 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   if (options.keepData !== true) {
     rmSync(data, { recursive: true, force: true });
     output(["defaults", "delete", bundleId]);
+    // Or macOS opens an earlier run's windows on a start with `restore`.
+    const left = forgetWindows(bundleId);
+    if (left.length > 0) console.log(`  (couldn't remove an earlier run's saved windows: ${left.join(", ")})`);
   }
   // Menu names differ between kinds of English.
   output(["defaults", "write", bundleId, "AppleLanguages", "-array", "en-US"]);
@@ -195,7 +199,9 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   // is for a start after quit(), where the open tab has to come back as it does in the everyday app.
   output(["defaults", "write", bundleId, "ApplePersistenceIgnoreState", "-bool", options.restore === true ? "NO" : "YES"]);
   const rules = output(["/usr/libexec/PlistBuddy", "-c", "Print :ArcModHostResolverRules", join(app, "Contents/Info.plist")]);
-  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, app, "--args", "--use-mock-keychain",
+  rmSync(appLog, { force: true });
+  // `link`: started by opening a link, as when another app opens one while the browser isn't running.
+  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, ...(options.link === undefined ? [app] : ["-a", app, options.link]), "--args", "--use-mock-keychain",
     "--no-default-browser-check", "--disable-sync", "--disable-background-networking", "--disable-backgrounding-occluded-windows", `--host-resolver-rules=${rules}`,
     ...(options.debuggingPort === false ? [] : ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`]), "--enable-unsafe-extension-debugging", "--enable-logging=stderr", ...(options.args ?? [])]);
   // Without the port, as the everyday app runs: only a window to wait for, and the checks can't use the page protocol.
@@ -218,6 +224,9 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   await browser.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
   browser.close();
 };
+
+// What ArcMod logged since the last start.
+export const appSaid = (what: RegExp): RegExpExecArray | undefined => (existsSync(appLog) ? what.exec(readFileSync(appLog, "utf8")) : null) ?? undefined;
 
 // Arc's feature flags for the next start, as `name=value|name=value`. Only while the app isn't running.
 export const overrideFlags = (flags: string): void => { output(["defaults", "write", bundleId, "transientFeatureFlagOverrides", flags]); };

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
-import { attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
+import { appSaid, attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
 import type { Result } from "./results";
 import type { Window } from "./harness";
 
@@ -1031,6 +1031,13 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
     if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Not Now button";
     return await waitFor(async () => await offers() === undefined ? true : undefined, 5) === undefined ? "the offer stayed open after Not Now" : undefined;
   }));
+  // Up to v0.2.4 the first window came 3 s after launching, or 1 s with "restore windows" off, whatever Arc was doing.
+  report(await watch("a new install opens its window as soon as Arc is ready", async () => {
+    const ready = appSaid(/launch: nothing to restore, ready (\d+) ms after launching[\s\S]*?creating local browser window/);
+    if (ready === undefined) return `the first window waited for the clock (${appSaid(/launch: still waiting[^\n]*/)?.[0] ?? "no reason logged"}; "not a plain launch" means macOS still had windows saved by an earlier run)`;
+    const open = (await windows()).filter((window) => window.class === "Arc.BrowserWindow").length;
+    return Number(ready[1]) > 2500 ? `Arc was ready only after ${ready[1]} ms` : open === 1 ? undefined : `${open} windows are open`;
+  }));
   const offerRestart = await restart();
   await Bun.sleep(8000);
   report(await watch("the import offer doesn't come back on the next launch", async () =>
@@ -1049,6 +1056,23 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
       if (!await onScreen("20c040", 0.5)) return `blank after the ${turn} reload`;
     }
     return await unexpectedWindow();
+  }));
+  // An early window beside the restored ones would be worse than a late one.
+  report(await watch("a restart brings one window, not two", async () => {
+    const open = async (): Promise<number> => (await windows()).filter((window) => /^Arc\.(Little)?BrowserWindow$/.test(window.class)).length;
+    if (broken !== undefined) return broken;
+    if (await open() !== 1) return `${await open()} windows after the restart`;
+    return appSaid(/launch: nothing to restore/) === undefined ? undefined : "ArcMod took a restart for a launch with nothing to restore";
+  }));
+  const viaLink = await start({ link: `${site.url}/color/20c0c0`, settings: { openExternalLinksInLittleBrowserEnabled: false, ArcModLittleArcLinksDefaulted: true } })
+    .then(() => undefined, (error: unknown) => `it didn't start: ${String(error)}`);
+  await Bun.sleep(4000);
+  report(await watch("opening a link starts the app with one window", async () => {
+    if (viaLink !== undefined) return viaLink;
+    if (appSaid(/launch: nothing to restore/) !== undefined) return "ArcMod didn't notice that a link started it";
+    const open = (await windows()).filter((window) => /^Arc\.(Little)?BrowserWindow$/.test(window.class)).length;
+    if (open !== 1) return `${open} windows are open`;
+    return await onScreen("20c0c0", 0.4) ? undefined : "the link's page isn't on screen";
   }));
   // Remote values that Arc saved long ago had these on in the everyday app. Test builds have no saved values, so they
   // never saw the empty tab. ArcMod has to turn them off again when it starts.

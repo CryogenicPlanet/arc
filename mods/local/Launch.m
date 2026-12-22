@@ -49,3 +49,7 @@ void ArcModApplyFlagOverrides(NSUserDefaults *defaults) {
 	[defaults removeVolatileDomainForName:NSArgumentDomain]; // setting a domain that exists raises an exception
 	[defaults setVolatileDomain:changed forName:NSArgumentDomain];
 }
+
+BOOL ArcModLaunchNeedsWindowNow(ArcModLaunchState state) {
+	return state.launched && state.plain && state.restored && state.connected;
+}

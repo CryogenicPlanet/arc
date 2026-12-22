@@ -33,6 +33,11 @@ int main(void) {
 		if (given) expected[@"flag-a"] = @"1";
 		Require([Flags([defaults stringForKey:Key]) isEqual:expected], "Arc would read the wrong flags");
 		if (given) Require([[defaults stringForKey:@"other"] isEqualToString:@"kept"], "another launch argument was lost");
+		Require(ArcModLaunchNeedsWindowNow((ArcModLaunchState){ YES, YES, YES, YES }), "a plain launch waits although everything is ready");
+		Require(!ArcModLaunchNeedsWindowNow((ArcModLaunchState){ NO, YES, YES, YES }), "a window opens before the launch ends");
+		Require(!ArcModLaunchNeedsWindowNow((ArcModLaunchState){ YES, NO, YES, YES }), "a launch for a link or with saved windows gets an extra window");
+		Require(!ArcModLaunchNeedsWindowNow((ArcModLaunchState){ YES, YES, NO, YES }), "a window opens while AppKit still restores");
+		Require(!ArcModLaunchNeedsWindowNow((ArcModLaunchState){ YES, YES, YES, NO }), "a window opens before the engine is ready");
 		puts(given ? "Launch flags: an argument counts for one launch and isn't saved." : "Launch flags: only ArcMod's own are saved.");
 	}
 	return 0;
