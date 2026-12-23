@@ -158,6 +158,11 @@ const rules: readonly Rule[] = [
 ];
 
 // "context menus" presses only what is on, and says nothing about the rest. In the full run of 2026-12-23 these were off.
+// To do, in this order:
+// 1. Compare what is off with Arc's own engine, instead of skipping it. Until then, an item that goes grey by mistake only
+//    shows in a complete run, as a check that didn't run; for the ones below nothing would show it.
+// 2. Give the test page a picture that works (`png` in checks.ts doesn't decode), and record the image menu on Arc's
+//    engine again: "Load Image" is probably only there because of it.
 const offInPageMenu: Readonly<Record<string, readonly string[]>> = {
   link: ["Copy Link to Highlight"], image: ["Copy Image", "Save Image As…"], video: ["Copy Video Address", "Loop", "Open Video in New Tab", "Save Video As…"],
   input: ["Paste", "Paste and Match Style", "Redo", "Undo", "Writing Direction > Default"], page: ["Forward"],
@@ -171,8 +176,8 @@ export const coverOf = (item: EntryPoint, builtIn: ReadonlySet<string>): Cover |
     const [kind = "", ...rest] = item.id.replace("page menu: ", "").split(" > ");
     const name = rest.join(" > ");
     if (kind === "selection" && name === "Copy Link to Highlight") return covered("no", "Copy Link to Highlight gives Arc the link that it puts on the clipboard", "the clipboard has the link");
-    if (offInPageMenu[kind]?.includes(name) === true) return gap("no", kind === "image" ? "the test page's picture is damaged, so the item is off and only checked for being in the menu"
-      : "a page menu item that is off on the test page, so it's only checked for being in the menu");
+    if (offInPageMenu[kind]?.includes(name) === true) return gap("no", kind === "image" ? "a page menu item that is off because the test page's picture is damaged: repair it, then record the menu on Arc's engine again"
+      : "a page menu item that is off on the test page: nothing compares that with Arc's engine");
     return kind in arcMenus ? covered("no", `right click ${kind}: ${name}`, "the page, window, tab or clipboard has what the item promises") : undefined;
   }
   if (item.surface === "address") {
