@@ -5,7 +5,7 @@
 // opens like any app; `--debug` builds, test (validation) and agent builds stay in build/.
 import { accessSync, constants, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const root = join(import.meta.dir, "..");
 
@@ -49,6 +49,33 @@ export const runningAt = (app: string): readonly string[] => {
 
 export const runningApp = (appName: string): readonly string[] => runningAt(finalApp(appName));
 
+// Puts `staged` where `final` is. The old app is only moved aside until the new one is in its place, so there's always a
+// complete one, also after Ctrl-C or a closed Terminal window: deleting an app takes a while, a rename doesn't.
+export const replaceApp = (staged: string, final: string): void => {
+  const folder = dirname(final);
+  const [old, incoming] = [join(folder, `.${basename(final)}.old`), join(folder, `.${basename(final)}.new`)];
+  mkdirSync(folder, { recursive: true });
+  // Left by one that was stopped: between the two renames, or while it cleaned up.
+  if (existsSync(old) && !existsSync(final)) renameSync(old, final);
+  [old, incoming].forEach((path) => { rmSync(path, { recursive: true, force: true }); });
+  // A rename can't cross volumes; copy first then.
+  const sameVolume = statSync(dirname(staged)).dev === statSync(folder).dev;
+  if (!sameVolume && !Bun.spawnSync(["ditto", staged, incoming]).success) {
+    rmSync(incoming, { recursive: true, force: true });
+    throw new Error(`couldn't copy the build to ${folder}`);
+  }
+  const replaces = existsSync(final);
+  if (replaces) renameSync(final, old);
+  try {
+    renameSync(sameVolume ? staged : incoming, final);
+  } catch (error) {
+    if (replaces) renameSync(old, final);
+    throw error;
+  }
+  rmSync(old, { recursive: true, force: true });
+  if (!sameVolume) rmSync(staged, { recursive: true, force: true });
+};
+
 // Replaces `final` (build/<App>.app unless given, e.g. the installed ArcMod) with the verified staged build.
 export const swapInStagedApp = (appName: string, final: string = finalApp(appName)): void => {
   const staged = stagedApp(appName);
@@ -56,10 +83,5 @@ export const swapInStagedApp = (appName: string, final: string = finalApp(appNam
   // Only a complete build is swapped in: it must carry a valid signature.
   if (!Bun.spawnSync(["codesign", "--verify", "--deep", "--strict", staged]).success) throw new Error(`the staged build at ${staged} isn't complete`);
   if (runningAt(final).length > 0) throw new Error(`refusing to replace running ${appName}`);
-  mkdirSync(dirname(final), { recursive: true });
-  rmSync(final, { recursive: true, force: true });
-  // rename can't cross volumes; copy then.
-  if (statSync(dirname(staged)).dev === statSync(dirname(final)).dev) renameSync(staged, final);
-  else if (Bun.spawnSync(["ditto", staged, final]).success) rmSync(staged, { recursive: true, force: true });
-  else throw new Error(`couldn't copy the build to ${final}`);
+  replaceApp(staged, final);
 };
