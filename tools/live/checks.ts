@@ -1131,6 +1131,39 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (!await onScreen("20c040", 0.5)) return "the page is still waiting";
     return await sheet() === undefined ? undefined : "another dialog came";
   }));
+  // Whether the last page in Safari's engine that ran a script makes sound, and whether it still runs. Asked twice, since the page's
+  // answer comes later.
+  const itsPage = async (): Promise<{ readonly playing: boolean; readonly runs: boolean }> => {
+    await probe({ do: "webkitPage" });
+    await Bun.sleep(500);
+    const now = await probe({ do: "webkitPage" });
+    return { playing: now?.playing === true || now?.playing === 1, runs: now?.answered === true || now?.answered === 1 };
+  };
+  const playTone = async (): Promise<boolean> => {
+    await probe({ do: "webkit", script: "window.tone=new AudioContext();(()=>{const o=tone.createOscillator(),g=tone.createGain();g.gain.value=0.005;o.connect(g).connect(tone.destination);o.start()})()" });
+    return await waitFor(async () => { const page = await itsPage(); return page.playing && page.runs ? true : undefined; }, 10) === true;
+  };
+  // What a page still does 10 s after it should have ended, if anything.
+  const leftOver = async (): Promise<string | undefined> => {
+    if (await waitFor(async () => { const page = await itsPage(); return page.playing || page.runs ? undefined : true; }, 10) === true) return undefined;
+    return (await itsPage()).playing ? "playing sound" : "running";
+  };
+  // Up to v0.2.5 it went on playing with no window, if it was the only tab in its Space and had been left and come back.
+  // With another tab in the Space it ended.
+  await start({ settings: { ArcModStreamingTestSite: true } });
+  report(await watch("a page in Safari's engine ends with its tab, with its sound, also if no other tab is left", async () => {
+    if (!await safariPage("&only")) return "no Safari view over the tab";
+    if (!await playTone()) return "the page's tone didn't start, so this checked nothing";
+    const other = await openTab(`${site.url}/color/20c040`);
+    other.close();
+    if (!await onScreen("20c040", 0.5)) return "the other tab isn't on screen";
+    await closeTab(other.target);
+    if (!await onScreen("a020c0", 0.5)) return "the Safari view didn't come back";
+    await probe({ do: "press", item: "File > Archive Tab" });
+    if (await waitFor(async () => (await targets()).some((target) => target.type === "page") ? undefined : true, 8) === undefined) return "a tab is still open, so this checked nothing";
+    const left = await leftOver();
+    return left === undefined ? undefined : `the closed page goes on ${left} with no window`;
+  }));
   // Up to v0.2.4 the logins of a deleted profile stayed on disk. Arc's settings make the same engine call.
   await start({ settings: { ArcModStreamingTestSite: true } });
   type Logins = { readonly exists: boolean; readonly login: boolean; readonly profiles: readonly unknown[] };
@@ -1182,14 +1215,6 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (after?.profiles.includes(profile) !== true) return "the profile is gone although the person stayed on the page";
     return after.login ? undefined : "the profile is still there, but its logins are gone";
   }));
-  // Whether the profile's page in Safari's engine makes sound, and whether it still runs. Asked twice, since the page's
-  // answer comes later.
-  const itsPage = async (): Promise<{ readonly playing: boolean; readonly runs: boolean }> => {
-    await probe({ do: "webkitPage" });
-    await Bun.sleep(500);
-    const now = await probe({ do: "webkitPage" });
-    return { playing: now?.playing === true || now?.playing === 1, runs: now?.answered === true || now?.answered === 1 };
-  };
   // Its tab in Safari's engine is still open and plays a tone. The login and the page have to go at once. WebKit may keep the
   // emptied folder for as long as something holds the store: then the next launch removes it, and the result says so.
   const removal = { how: "" };
@@ -1197,15 +1222,14 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (made?.old !== undefined) return undefined;
     if (profile === undefined || known.store === "") return "the test has no profile with logins";
     if ((await logins())?.login !== true || !loginOnDisk()) return "the logins were gone before the profile was deleted";
-    await probe({ do: "webkit", script: "window.tone=new AudioContext();(()=>{const o=tone.createOscillator(),g=tone.createGain();g.gain.value=0.005;o.connect(g).connect(tone.destination);o.start()})()" });
-    if (await waitFor(async () => { const page = await itsPage(); return page.playing && page.runs ? true : undefined; }, 10) === undefined) return "the page's tone didn't start, so this checked nothing";
+    if (!await playTone()) return "the page's tone didn't start, so this checked nothing";
     if (!await deleteProfile()) return "the engine refused to delete the profile";
     if (await waitFor(async () => (await logins(true))?.profiles.includes(profile) === false ? true : undefined, 15) === undefined) return "the profile wasn't deleted";
     if (await waitFor(() => loginOnDisk() ? undefined : true, 10) === undefined) return "the login can still be read on disk";
     // Its tab was left and came back above. Something in the app then still holds the page, which once went on playing with
     // no window.
-    const left = await waitFor(async () => { const page = await itsPage(); return page.playing || page.runs ? undefined : true; }, 10) === true ? undefined : await itsPage();
-    if (left !== undefined) return `the deleted profile's page goes on ${left.playing ? "playing sound" : "running"} with no window`;
+    const left = await leftOver();
+    if (left !== undefined) return `the deleted profile's page goes on ${left} with no window`;
     // ArcMod tries for 25 s.
     if (await waitFor(() => existsSync(storeFolder()) ? undefined : true, 30) === true) {
       removal.how = "its folder was gone at once";

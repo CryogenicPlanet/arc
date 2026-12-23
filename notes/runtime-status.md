@@ -128,10 +128,12 @@ that fails without it.
   - Checks: "a profile whose deletion is called off at "Leave site?" keeps its logins in Safari's engine" and "deleting
     a profile deletes its logins in Safari's engine and ends its page there". The page plays a tone when its profile
     goes. If its tab had been left and come back before, something in the app still holds the page, and it went on
-    playing with no window. ArcMod now closes the page itself. Its store's empty folder still waits for the next launch
-    then. Both move the test app's space to a new profile by editing `StorableSidebar.json` and call the engine
-    directly, as Arc's settings do last. Arc first moves the profile's tabs elsewhere, and the checks don't. If Arc
-    itself trips over a space whose profile is gone, that's the check's doing.
+    playing with no window. ArcMod now closes the page itself. The same happened, also in v0.2.5, when such a tab was
+    closed and no other was left in its Space: "a page in Safari's engine ends with its tab, with its sound, also if no
+    other tab is left". A deleted profile's empty folder still waits for the next launch then. The two deletion checks move the test app's
+    space to a new profile by editing `StorableSidebar.json` and call the engine directly, as Arc's settings do last.
+    Arc first moves the profile's tabs elsewhere, and the checks don't. If Arc itself trips over a space whose profile
+    is gone, that's the check's doing.
 - **Clear Browsing Data left the logins in Safari's engine.** Arc opens Chromium's own page for it, so the app never
   learned what was cleared. Arc Engine now says so once Chromium is done (`ArcModBrowsingDataCleared`: the profile's
   folder, site data, cache, and since when; from the release after v0.2.4), and ArcMod clears the same from that profile's
