@@ -83,6 +83,16 @@ const inside = (inner: Box, outer: Box): boolean => inner.x >= outer.x - 1 && in
 const sideOf = (tools: Box, page: Box): Place | undefined =>
   tools.x >= page.x + page.width ? "right" : tools.x + tools.width <= page.x ? "left" : tools.y + tools.height <= page.y ? "bottom" : undefined;
 const print = (all: readonly Box[]): string => all.map((box) => `${box.width}x${box.height} at ${box.x},${box.y}`).join("; ");
+// The pages in a window once they have kept their size and place for a second. Little Arc opens as large as the screen, with its
+// page in the middle, and takes its own size about a quarter of a second later (2026-12-23).
+const settledBoxes = async (window: string): Promise<readonly Box[] | undefined> => {
+  const last = { seen: "", since: 0 };
+  return await waitFor(async () => {
+    const now = await boxes(window);
+    if (now.length === 0 || print(now) !== last.seen) Object.assign(last, { seen: print(now), since: Date.now() });
+    return now.length > 0 && Date.now() - last.since >= 1000 ? now : undefined;
+  }, 15);
+};
 
 type Layout = { readonly place: Place; readonly page: Box; readonly area: Box };
 // Where a tab's DevTools is, from what is in the windows. `area` is the page's part of the window, which device mode
@@ -467,8 +477,7 @@ export const devToolsGroups = ({ withPlaces, selectTab, shownPage, rightClick, a
       await selectTab(id);
       // Arc gives the second window a copy of the page.
       if (await waitFor(async () => (await boxes()).length === 1 ? true : undefined, 8) === undefined) return `the second window shows ${print(await boxes())}`;
-      await Bun.sleep(1000);
-      const everywhere = await boxes("Arc.BrowserWindow");
+      const everywhere = await settledBoxes("Arc.BrowserWindow") ?? [];
       return everywhere.length === 4 && everywhere.some((box) => near(box.width, 400)) && (await engineTargets(frontendPage)).length === 1 ? undefined : `the windows show ${print(everywhere)}`;
     }));
     await addEmptySpace("Second");
@@ -525,13 +534,15 @@ export const devToolsGroups = ({ withPlaces, selectTab, shownPage, rightClick, a
     report(await watch("Little Arc's DevTools gets a window of its own, whatever the saved position", async () => {
       openFromOutside(`${site.url}/color/20c060?little.`);
       if (await waitFor(async () => (await boxes("LittleBrowserWindow")).length === 1 ? true : undefined, 8) === undefined) return "Little Arc didn't open";
-      const before = await boxes("LittleBrowserWindow");
-      await Bun.sleep(1000);
       await probe({ do: "focus", window: "Arc.LittleBrowserWindow", type: "page" });
+      const before = await settledBoxes("LittleBrowserWindow");
+      if (before === undefined) return `Little Arc's page doesn't settle: ${print(await boxes("LittleBrowserWindow"))}`;
       await pressItem(open);
       await inTools(async () => undefined);
       if (await waitFor(async () => (await windows()).some((window) => window.title === "Developer Tools") ? true : undefined, 6) === undefined) return `DevTools has no window; Little Arc shows ${print(await boxes("LittleBrowserWindow"))}`;
-      if (print(await boxes("LittleBrowserWindow")) !== print(before)) return `the page changed size: ${print(await boxes("LittleBrowserWindow"))}`;
+      // At once, and when it has settled: DevTools must not move the page, not even later.
+      const after = [await boxes("LittleBrowserWindow"), await settledBoxes("LittleBrowserWindow") ?? []];
+      if (after.some((shown) => print(shown) !== print(before))) return `the page moved or changed size: ${print(before)} before DevTools, then ${after.map((shown) => print(shown) || "nothing").join(", then ")}`;
       await inTools(async (tools) => await tools.evaluate("InspectorFrontendHost.closeWindow()").catch(() => undefined));
       return await wrongAfterClosing();
     }));
