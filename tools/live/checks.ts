@@ -1,7 +1,7 @@
 // What the live tests do. Each group starts from a fresh test profile. Add a check here for every bug that reaches the
 // everyday ArcMod, and make it look at the visible result.
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { connect } from "../playwright-arcmod";
@@ -1139,6 +1139,13 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
   const moved = profile === undefined ? undefined : await useProfile(profile).then(() => undefined, (error: unknown) => `ArcMod didn't start with its space in the new profile: ${String(error)}`);
   const storeOf = (name: string): string | undefined => new RegExp(`"?${name}"? = "?([0-9A-F-]{36})`).exec(output(["defaults", "read", bundleId, "ArcModSafariStreamingStores"]))?.[1];
   const known = { store: "" };
+  // The login itself, looked for in the store's files, so that looking doesn't open the store.
+  const secret = `login-${crypto.randomUUID()}`;
+  const storeFolder = (): string => join(homedir(), "Library/WebKit", bundleId, "WebsiteDataStore", known.store.toLowerCase());
+  const loginOnDisk = (): boolean => existsSync(storeFolder()) && readdirSync(storeFolder(), { recursive: true, withFileTypes: true }).some((entry) => {
+    // WebKit may delete a file between the listing and the reading.
+    try { return entry.isFile() && readFileSync(join(entry.parentPath, entry.name)).includes(secret); } catch { return false; }
+  });
   // `leave`: doesn't open the store, which would keep ArcMod from deleting it.
   const logins = async (leave = false): Promise<Logins | undefined> => {
     await probe({ do: "safariData", step: "look", store: known.store, ...(leave ? { leave } : {}) });
@@ -1155,16 +1162,18 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (!await safariPage("&login")) return "no Safari view over the tab";
     known.store = await waitFor(() => storeOf(profile), 10) ?? "";
     if (known.store === "") return "the page didn't open in the new profile, so this checked nothing";
-    await probe({ do: "webkit", script: "document.cookie='login=1;max-age=3600'" });
-    if (await waitFor(async () => (await logins())?.login === true ? true : undefined, 10) === undefined) return "the test couldn't sign in";
+    await probe({ do: "webkit", script: `document.cookie='login=${secret};max-age=86400';localStorage.setItem('login','${secret}')` });
+    if (await waitFor(async () => (await logins())?.login === true && loginOnDisk() ? true : undefined, 15) === undefined) return "the test couldn't sign in";
     const asking = await openTab(`${site.url}/menu?asks`);
     await asking.send("Page.enable");
     await asking.evaluate("addEventListener('beforeunload',window.stay=e=>e.preventDefault());1");
     await pageClick(asking);
     if (!await deleteProfile()) return "the engine refused to delete the profile";
     await Bun.sleep(1500);
-    const answered = await asking.send("Page.handleJavaScriptDialog", { accept: false });
-    if ("error" in answered) return "the page wasn't asked whether to leave, so this checked nothing";
+    // With the button, as a person does. An answer over the page protocol leaves the sheet open, and ArcMod then can't quit
+    // or let go of the profile's page.
+    if (await sheet() === undefined || !await press("Cancel")) return "the page wasn't asked whether to leave, so this checked nothing";
+    if (!await sheetGone()) return "the question stayed open after Cancel";
     await Bun.sleep(5000);
     const after = await logins();
     await asking.evaluate("removeEventListener('beforeunload',window.stay);1");
@@ -1173,15 +1182,34 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (after?.profiles.includes(profile) !== true) return "the profile is gone although the person stayed on the page";
     return after.login ? undefined : "the profile is still there, but its logins are gone";
   }));
-  // Its tab in Safari's engine is still open, so the store is in use.
-  report(await watch("deleting a profile deletes its logins in Safari's engine, also with a page open there", async () => {
+  // Its tab in Safari's engine is still open, so the store is in use. The login has to go at once. WebKit may keep the
+  // emptied folder for as long as something holds the store: then the next launch removes it, and the result says so.
+  const removal = { how: "" };
+  const deletion = await watch("deleting a profile deletes its logins in Safari's engine, also with a page open there", async () => {
     if (made?.old !== undefined) return undefined;
     if (profile === undefined || known.store === "") return "the test has no profile with logins";
-    if ((await logins())?.login !== true) return "the logins were gone before the profile was deleted";
+    if ((await logins())?.login !== true || !loginOnDisk()) return "the logins were gone before the profile was deleted";
     if (!await deleteProfile()) return "the engine refused to delete the profile";
     if (await waitFor(async () => (await logins(true))?.profiles.includes(profile) === false ? true : undefined, 15) === undefined) return "the profile wasn't deleted";
-    return await waitFor(async () => (await logins(true))?.exists === false ? true : undefined, 45) === true ? undefined : "the profile's logins are still on disk";
-  }));
+    if (await waitFor(() => loginOnDisk() ? undefined : true, 10) === undefined) return "the login can still be read on disk";
+    // ArcMod tries for 25 s.
+    if (await waitFor(() => existsSync(storeFolder()) ? undefined : true, 30) === true) {
+      removal.how = "its folder was gone at once";
+      return undefined;
+    }
+    if (!await quit()) return "ArcMod didn't quit with the empty folder still there";
+    await start({ keepData: true });
+    // The test deleted a profile that a space uses, so Arc says "Missing Profile!", and nothing goes on until it's answered.
+    const gone = await waitFor(async () => {
+      if (!existsSync(storeFolder())) return true;
+      if ((await windows()).some((window) => /Alert/.test(window.class))) await press("OK");
+      return undefined;
+    }, 45);
+    if (loginOnDisk()) return "the login came back at the next launch";
+    removal.how = "THE EMPTY FOLDER STAYED until the next launch";
+    return gone === true ? undefined : "the profile's empty folder is still there after the next launch";
+  });
+  report(deletion.outcome === "pass" ? { ...deletion, detail: removal.how } : deletion);
   // The next launch removes what was still in use, as its first call to WebKit. The test itself mustn't call WebKit before.
   if (made?.old === undefined) {
     await start();
