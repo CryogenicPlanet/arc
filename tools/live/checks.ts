@@ -1344,6 +1344,21 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
     if (!saved.includes("use-session-restoration=false")) return `ArcMod's own flags aren't saved: ${saved}`;
     return saved.includes("tried-once") ? "the flag is still saved after a restart" : undefined;
   }));
+  // Arc has its engine open every profile where it left off, which also keeps cookies without an expiry date. Up to v0.2.5
+  // ours dropped them at every normal quit, and signed people out of the websites that use them (SEV-2, 2026-12-22).
+  await start();
+  const cookies = await openTab(`${site.url}/next`);
+  const set = String(await cookies.evaluate("document.cookie='session=1';document.cookie='dated=1;max-age=3600';document.cookie"));
+  cookies.close();
+  const brokenCookies = set.includes("session=1") && set.includes("dated=1") ? await restart() : `the page couldn't set its cookies: "${set}"`;
+  report(await watch("a cookie without an expiry date survives a normal quit", async () => {
+    if (brokenCookies !== undefined) return brokenCookies;
+    const page = await openTab(`${site.url}/next`);
+    const left = String(await page.evaluate("document.cookie"));
+    page.close();
+    if (!left.includes("dated=1")) return `the cookie with an expiry date is gone too, so this says nothing: "${left}"`;
+    return left.includes("session=1") ? undefined : `only the cookie with an expiry date is left: "${left}"`;
+  }));
   // Arc asks the engine to load every profile at launch, and stops if one isn't loaded. Up to v0.2.4 the engine loaded only
   // the profile used last and the ones with a window at the last quit, so ArcMod quit at every launch from then on (SEV-1,
   // 2026-12-22).
