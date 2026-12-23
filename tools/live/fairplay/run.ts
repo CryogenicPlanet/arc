@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // bun tools/live/fairplay/run.ts [part …]   Plays Axinom's public FairPlay test streams in build/ArcModValidation.app.
 // First: bun tools/live/fairplay/fetch.ts, and a build with an engine that has FairPlay (see tools/live/run.ts).
-// Parts: identity play music next break dock ordinary fallback restore off netflix spotify; and compare and levels, only when asked for, which run
+// Parts: identity play music elements next break dock ordinary fallback restore off netflix spotify; and compare and levels, only when asked for, which run
 // the same page in Safari's engine too. It asks Axinom's test license server for licenses, and `netflix` opens
 // netflix.com's public pages and `spotify` open.spotify.com and its sign-in page, signed out. Pictures go to build/fairplay-tests/.
 import { attach, cleanUp, closeTab, logged, openTab, output, pixels, probe, quit, start, stop, targets, tell, waitFor, watch, windows, isRecord, type Page, type Target } from "../harness";
@@ -41,6 +41,9 @@ const state = async (page: Page): Promise<State> => {
   return value as unknown as State;
 };
 const sound = (): string => output([soundTool]).split("\n").filter((line) => /WebKit|arcmod|browser/i.test(line)).join(" | ");
+// macOS's log names the Now Playing entries; ours is the app's own. Another one is from the hidden WebKit page.
+const hiddenEntry = (since: number): boolean => output(["/usr/bin/log", "show", "--last", `${Math.max(1, Math.floor((Date.now() - since) / 1000))}s`, "--style", "compact", "--predicate",
+  'process == "mediaremoted" AND eventMessage CONTAINS "com.apple.WebKit.GPU/company.thebrowser.Browser.mod.validation" AND eventMessage CONTAINS "isPlaying changed to true"']).includes("isPlaying");
 const webContent = (): number[] => output(["pgrep", "-f", "com.apple.WebKit.WebContent"]).split("\n").filter(Boolean).map(Number);
 // Both the clock and the frame count have to move.
 // The test never clicks, so Chromium's autoplay rule would stop a page that starts itself after a reload.
@@ -161,6 +164,12 @@ try {
   }
   if (wants("play")) {
     await start({ args: on });
+    await step("a film's only entry in Now Playing is the app's", async () => {
+      const began = Date.now(), tab = await openTab(`${safari}/fair.html`);
+      const wrong = await playing(tab); await Bun.sleep(6000); // macOS wants a few seconds of it
+      const state = (await probe({ do: "now playing" }))?.state; await closeTab(tab.target);
+      return wrong ?? (hiddenEntry(began) ? "the hidden WebKit page has its own entry" : state === 1 ? undefined : `the app's own entry says ${String(state)}`);
+    });
     for (const mode of ["sinf", "cenc", "cenc&ks=com.apple.fps.3_0"]) await step(`Axinom's protected H.264 stream plays (${mode})`, async () => {
       const before = webContent();
       const tab = await openTab(`${safari}/fair.html?mode=${mode}`);
@@ -244,8 +253,7 @@ try {
       return undefined;
     });
   }
-  if (wants("music")) {
-    await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
+  if (wants("music") || wants("elements")) {
     const music = async (page: Page): Promise<Record<string, unknown>> => { const value = await page.evaluate("state()"); return isRecord(value) ? value : {}; };
     const time = async (page: Page): Promise<number> => Number((await music(page)).t);
     // The clock moves as it should, in this track.
@@ -259,176 +267,234 @@ try {
     const audio = async (): Promise<Record<string, unknown>> => await probe({ do: "audio", page: "music.html" }) ?? {};
     const views = async (): Promise<number> => { const answer = await probe({ do: "views", match: "ArcModStreamView" }); return Array.isArray(answer?.views) ? answer.views.length : -1; };
     const question = async () => (await windows()).find((w) => /Alert|Sheet/.test(w.class) && w.title === "");
-    await step("music plays as Spotify's does: its own playlist, new keys for each track", async () => {
-      const tab = await openTab(`${safari}/music.html?stream`);
-      for (const track of [0, 1, 2, 3]) {
-        const wrong = await plays(tab, track); if (wrong !== undefined) return wrong;
-        if (!/WebKit/.test(sound())) return `no sound in track ${track}`;
-        // Near its end, so that the page goes on by itself.
-        const end = Number((await music(tab)).dur);
-        if (!(end > 600)) return `track ${track} says it lasts ${end} s`;
-        await tab.evaluate(`el.currentTime = ${end - 3}`);
-      }
-      const next = await plays(tab, 4); const s = await music(tab); await closeTab(tab.target);
-      return next ?? (Number(s.keys) < 5 || s.errors !== 0 ? `not every track got its own key: ${json(s)}` : undefined);
-    });
-    for (const fresh of ["", "&fresh"]) await step(`skipping quickly ends in the last track, without a question${fresh === "" ? "" : " (a new element for each)"}`, async () => {
-      const tab = await openTab(`${safari}/music.html?stream${fresh}`);
-      const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
-      for (const track of [1, 2, 3, 4, 5, 6]) { await tab.evaluate(`void play(${track})`); await Bun.sleep(250); }
-      const last = await plays(tab, 6); if (last !== undefined) return last;
-      // Longer than the engine waits for a license.
-      await Bun.sleep(12_000);
-      const asked = await question(), moved = await views(), still = await plays(tab, 6, 2);
-      await closeTab(tab.target);
-      return asked !== undefined ? "it asked" : moved !== 0 ? "it moved to the Safari view" : still;
-    });
-    await step("seek, pause, volume, mute, and the speaker on its tab", async () => {
-      const tab = await openTab(`${safari}/music.html?stream`);
-      const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
-      const loud = await waitFor(async () => (await audio()).audible === true ? true : undefined, 5);
-      if (loud !== true) return `the tab shows no speaker: ${json(await audio())}`;
-      await tab.evaluate("el.currentTime = 300"); await Bun.sleep(3000);
-      const sought = await time(tab); if (sought < 300 || sought > 306) return `the seek landed at ${sought}`;
-      await tab.evaluate("el.pause()"); await Bun.sleep(1500);
-      const a = await time(tab); await Bun.sleep(1500); const b = await time(tab);
-      if (a !== b) return "pause didn't hold";
-      const quiet = await waitFor(async () => (await audio()).audible === false ? true : undefined, 6);
-      if (quiet !== true) return "paused, the tab still shows a speaker";
-      await tab.evaluate("void el.play()"); const again = await plays(tab, 0); if (again !== undefined) return `after pause: ${again}`;
-      await tab.evaluate("el.volume = 0"); const silent = await waitFor(async () => (await audio()).audible === false ? true : undefined, 6);
-      await tab.evaluate("el.volume = 0.03"); const back = await waitFor(async () => (await audio()).audible === true ? true : undefined, 6);
-      if (silent !== true || back !== true) return `volume: ${json([silent, back])}`;
-      await probe({ do: "audio", page: "music.html", muted: true }); await Bun.sleep(1500);
-      const muted = await audio(), going = await plays(tab, 0); say("the tab muted", muted);
-      await probe({ do: "audio", page: "music.html", muted: false });
-      await closeTab(tab.target);
-      return muted.muted !== true ? "the tab wasn't muted" : going;
-    });
-    await step("a background tab goes on, into the next track too", async () => {
-      const tab = await openTab(`${safari}/music.html?stream`);
-      const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
-      const other = await openTab(`${chrome}/who.html`);
-      const hidden = await tab.evaluate("document.visibilityState");
-      const behind = await plays(tab, 0, 8);
-      await tab.evaluate("el.currentTime = el.duration - 3");
-      const next = await plays(tab, 1); const speaker = await audio();
-      await closeTab(other.target); await closeTab(tab.target);
-      return hidden !== "hidden" ? `the tab was ${String(hidden)}` : behind ?? next ?? (speaker.audible === true ? undefined : "no speaker on its tab");
-    });
-    // What the app tells macOS. A media key itself needs a person: nothing here may send one.
-    await step("the app tells macOS which track plays, also after the next one starts", async () => {
-      const tab = await openTab(`${safari}/music.html?stream`);
-      const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
-      const shown = async (title: string): Promise<true | undefined> => (await probe({ do: "now playing" }))?.title === title ? true : undefined;
-      const first = await waitFor(async () => await shown("Track 0"), 8); say("Now Playing", await probe({ do: "now playing" }));
-      const others = output(["/usr/bin/log", "show", "--last", "20s", "--style", "compact", "--predicate", 'process == "mediaremoted" AND (eventMessage CONTAINS[c] "WebKit" OR eventMessage CONTAINS[c] "arcmod" OR eventMessage CONTAINS[c] "thebrowser")']);
-      say("macOS's log", others.split("\n").slice(1).map((line) => line.slice(24, 420)).slice(-14));
-      await tab.evaluate("void play(1)");
-      const wrongNext = await plays(tab, 1), second = await waitFor(async () => await shown("Track 1"), 8);
-      await closeTab(tab.target);
-      return first !== true ? "it doesn't say Track 0" : wrongNext ?? (second === true ? undefined : "it doesn't say Track 1");
-    });
-    await step("the next track starts, ten times over, after some seconds of the one before", async () => {
-      const tab = await openTab(`${safari}/music.html?stream`);
-      for (let track = 0; track < 10; track += 1) {
-        const wrong = await plays(tab, track, 6); if (wrong !== undefined) return wrong;
-        await tab.evaluate(`void play(${track + 1})`);
-      }
-      await closeTab(tab.target);
-      return undefined;
-    });
-    await step("60 skips while each track is still loading", async () => {
-      const tab = await openTab(`${safari}/music.html?stream`);
-      const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
-      for (let track = 1; track <= 60; track += 1) { await tab.evaluate(`void play(${track})`); await Bun.sleep(track % 3 * 90); }
-      const last = await plays(tab, 60, 6), asked = await question(), moved = await views();
-      await closeTab(tab.target);
-      return last ?? (asked !== undefined ? "it asked" : moved !== 0 ? "it moved to the Safari view" : undefined);
-    });
-    await step("a second element that has the next track ready doesn't stop the first", async () => {
-      const tab = await openTab(`${safari}/music.html?stream`);
-      const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
-      await tab.evaluate("void second(1)");
-      const still = await plays(tab, 0, 8); if (still !== undefined) return `with a second element: ${still}`;
-      await tab.evaluate("el.currentTime = 200"); await Bun.sleep(3000);
-      const sought = await plays(tab, 0, 3); if (sought !== undefined || await time(tab) < 200) return `after a seek: ${sought ?? await time(tab)}`;
-      await tab.evaluate("el.pause()");
-      const other = async (): Promise<Record<string, unknown>> => { const value = await tab.evaluate("({t: el2.currentTime, ready: el2.readyState, err: el2.error && el2.error.code})"); return isRecord(value) ? value : {}; };
-      const next = await waitFor(async () => Number((await other()).t) > 2 ? true : undefined, 15); say("the second", await other());
-      if (next !== true) return "the second never played";
-      await tab.evaluate("void el.play().catch(() => 0)");
-      const told = await waitFor(async () => (await music(tab)).err !== null ? true : undefined, 6);
-      await closeTab(tab.target);
-      return told === true ? undefined : "the first can't go on, and its page isn't told";
-    });
-    await step("an unprotected playlist that the page wrote plays too", async () => {
-      const tab = await openTab(`${safari}/music.html?stream&clear`);
-      const wrong = await plays(tab, 0); await closeTab(tab.target); return wrong;
-    });
-    // Each could make the hidden WebKit page load something that the page itself may not.
-    const media = (line: string, more = ""): string => `#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:6\n${more}#EXTINF:6,\n${line}\n#EXT-X-ENDLIST`;
-    const hostile: readonly (readonly [string, string])[] = [
-      ["a file", media("file:///etc/hosts")],
-      ["localhost", media(`${chrome}/hit.mp4`)],
-      ["a private address", media("https://10.0.0.1/hit.mp4")],
-      ["another site", media("https://example.com/hit.mp4")],
-      ["a name without a dot", media("https://router/hit.mp4")],
-      ["an address with a password", media("https://a:b@media.axprod.net/hit.mp4")],
-      ["a key from the network", media(`${safari}/hit.mp4`, `#EXT-X-KEY:METHOD=AES-128,URI="${safari}/hit-key"\n`)],
-      ["another playlist by address", `#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n${safari}/hit.m3u8`],
-      ["a variable", media("https://media.axprod.net/{$x}", `#EXT-X-DEFINE:NAME="x",VALUE="y"\n`)],
-      ["5 MB", media(`${safari}/hit.mp4`, `${"#EXT-X-DISCONTINUITY\n".repeat(250_000)}`)],
-    ];
-    await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
-    await step("playlists that would load anything else are refused, and nothing is asked for", async () => {
-      // One that may load first, to know that a load shows up in the log.
-      const good = await openTab(`${safari}/music.html?stream&clear`);
-      const wrongGood = await plays(good, 0, 2); if (wrongGood !== undefined) return wrongGood;
-      await closeTab(good.target);
-      const loaded = (): number => logged("WebKit player relay: load").length, before = loaded();
-      if (before === 0) return "the log doesn't show loads";
-      const tab = await openTab(`${safari}/music.html?wait`);
-      const from = seen.length;
-      const wrong: string[] = [];
-      for (const [name, text] of hostile) {
-        const errors = Number((await music(tab)).refused ?? 0);
-        await tab.evaluate(`void raw(${json(text)})`);
-        const refused = await waitFor(async () => Number((await music(tab)).refused ?? 0) > errors ? true : undefined, 5);
-        if (refused !== true) wrong.push(name);
-      }
-      const asked = seen.slice(from).filter((r) => r.path.includes("hit"));
-      // What the engine said, and whether its hidden page was ever told to load one of them.
-      say("the server was asked for", seen.slice(from).map((r) => `${r.host}${r.path}`));
-      say("the engine", logged("WebKit playlist:").map((line) => line.slice(line.indexOf("WebKit playlist:"))));
-      const loads = loaded() - before; say("loads in the hidden page", { allowed: before, refused: loads });
-      await closeTab(tab.target);
-      if (loads > 0) return `the hidden page loaded ${loads}`;
-      return wrong.length > 0 ? `not refused: ${wrong.join(", ")}` : asked.length > 0 ? `it asked for ${asked.map((r) => r.path).join(", ")}` : undefined;
-    });
-    await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
-    // WebKit takes any license, and fails where the protected part starts. Spotify then skips on, track after track.
-    await step("tracks that stop after a few seconds, one after another, get the question", async () => {
-      const tab = await openTab(`${safari}/music.html?stream&answer=bad&lead&skip`);
-      const asked = await waitFor(question, 75); say("page", await music(tab).catch(() => "gone"));
-      if (asked === undefined) { await closeTab(tab.target); return "no question"; }
-      const pressed = await probe({ do: "button", window: "", title: "Use Safari's Engine" }); say("pressed", pressed);
-      const moved = await waitFor(async () => await views() > 0 ? true : undefined, 10);
-      await closeTab(tab.target);
-      return moved === true ? undefined : "the Safari view never came";
-    });
-    await step("a track whose start isn't protected plays on into the part that is", async () => {
-      const tab = await openTab(`${safari}/music.html?stream&lead`);
-      const wrong = await plays(tab, 0, 16); await closeTab(tab.target); return wrong;
-    });
-    await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } }); // it asks once for a site
-    await step("no license at all gets the question", async () => {
-      const tab = await openTab(`${safari}/music.html?stream&answer=never`);
-      const asked = await waitFor(question, 20), moved = await views();
-      if (asked !== undefined) await probe({ do: "button", window: "", title: "Not Now" });
-      await closeTab(tab.target);
-      return asked === undefined ? "no question" : moved !== 0 ? "it moved without asking" : undefined;
-    });
+    if (wants("music")) {
+      await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
+      await step("music plays as Spotify's does: its own playlist, new keys for each track", async () => {
+        const tab = await openTab(`${safari}/music.html?stream`);
+        for (const track of [0, 1, 2, 3]) {
+          const wrong = await plays(tab, track); if (wrong !== undefined) return wrong;
+          if (!/WebKit/.test(sound())) return `no sound in track ${track}`;
+          // Near its end, so that the page goes on by itself.
+          const end = Number((await music(tab)).dur);
+          if (!(end > 600)) return `track ${track} says it lasts ${end} s`;
+          await tab.evaluate(`el.currentTime = ${end - 3}`);
+        }
+        const next = await plays(tab, 4); const s = await music(tab); await closeTab(tab.target);
+        return next ?? (Number(s.keys) < 5 || s.errors !== 0 ? `not every track got its own key: ${json(s)}` : undefined);
+      });
+      for (const fresh of ["", "&fresh"]) await step(`skipping quickly ends in the last track, without a question${fresh === "" ? "" : " (a new element for each)"}`, async () => {
+        const tab = await openTab(`${safari}/music.html?stream${fresh}`);
+        const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
+        for (const track of [1, 2, 3, 4, 5, 6]) { await tab.evaluate(`void play(${track})`); await Bun.sleep(250); }
+        const last = await plays(tab, 6); if (last !== undefined) return last;
+        // Longer than the engine waits for a license.
+        await Bun.sleep(12_000);
+        const asked = await question(), moved = await views(), still = await plays(tab, 6, 2);
+        await closeTab(tab.target);
+        return asked !== undefined ? "it asked" : moved !== 0 ? "it moved to the Safari view" : still;
+      });
+      await step("seek, pause, volume, mute, and the speaker on its tab", async () => {
+        const tab = await openTab(`${safari}/music.html?stream`);
+        const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
+        const loud = await waitFor(async () => (await audio()).audible === true ? true : undefined, 5);
+        if (loud !== true) return `the tab shows no speaker: ${json(await audio())}`;
+        await tab.evaluate("el.currentTime = 300"); await Bun.sleep(3000);
+        const sought = await time(tab); if (sought < 300 || sought > 306) return `the seek landed at ${sought}`;
+        await tab.evaluate("el.pause()"); await Bun.sleep(1500);
+        const a = await time(tab); await Bun.sleep(1500); const b = await time(tab);
+        if (a !== b) return "pause didn't hold";
+        const quiet = await waitFor(async () => (await audio()).audible === false ? true : undefined, 6);
+        if (quiet !== true) return "paused, the tab still shows a speaker";
+        await tab.evaluate("void el.play()"); const again = await plays(tab, 0); if (again !== undefined) return `after pause: ${again}`;
+        await tab.evaluate("el.volume = 0"); const silent = await waitFor(async () => (await audio()).audible === false ? true : undefined, 6);
+        await tab.evaluate("el.volume = 0.03"); const back = await waitFor(async () => (await audio()).audible === true ? true : undefined, 6);
+        if (silent !== true || back !== true) return `volume: ${json([silent, back])}`;
+        await probe({ do: "audio", page: "music.html", muted: true }); await Bun.sleep(1500);
+        const muted = await audio(), going = await plays(tab, 0); say("the tab muted", muted);
+        await probe({ do: "audio", page: "music.html", muted: false });
+        await closeTab(tab.target);
+        return muted.muted !== true ? "the tab wasn't muted" : going;
+      });
+      await step("a background tab goes on, into the next track too", async () => {
+        const tab = await openTab(`${safari}/music.html?stream`);
+        const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
+        const other = await openTab(`${chrome}/who.html`);
+        const hidden = await tab.evaluate("document.visibilityState");
+        const behind = await plays(tab, 0, 8);
+        await tab.evaluate("el.currentTime = el.duration - 3");
+        const next = await plays(tab, 1); const speaker = await audio();
+        await closeTab(other.target); await closeTab(tab.target);
+        return hidden !== "hidden" ? `the tab was ${String(hidden)}` : behind ?? next ?? (speaker.audible === true ? undefined : "no speaker on its tab");
+      });
+      // What the app tells macOS. A media key itself needs a person: nothing here may send one.
+      await step("the app tells macOS which track plays, also after the next one starts", async () => {
+        const began = Date.now();
+        const tab = await openTab(`${safari}/music.html?stream`);
+        const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
+        const shown = async (title: string): Promise<true | undefined> => (await probe({ do: "now playing" }))?.title === title ? true : undefined;
+        const first = await waitFor(async () => await shown("Track 0"), 8); say("Now Playing", await probe({ do: "now playing" }));
+        const others = output(["/usr/bin/log", "show", "--last", "20s", "--style", "compact", "--predicate", 'process == "mediaremoted" AND (eventMessage CONTAINS[c] "WebKit" OR eventMessage CONTAINS[c] "arcmod" OR eventMessage CONTAINS[c] "thebrowser")']);
+        say("macOS's log", others.split("\n").slice(1).map((line) => line.slice(24, 420)).slice(-14));
+        await tab.evaluate("void play(1)");
+        const wrongNext = await plays(tab, 1), second = await waitFor(async () => await shown("Track 1"), 8);
+        await closeTab(tab.target);
+        if (hiddenEntry(began)) return "the hidden WebKit page has its own entry";
+        return first !== true ? "it doesn't say Track 0" : wrongNext ?? (second === true ? undefined : "it doesn't say Track 1");
+      });
+      await step("the next track starts, ten times over, after some seconds of the one before", async () => {
+        const tab = await openTab(`${safari}/music.html?stream`);
+        for (let track = 0; track < 10; track += 1) {
+          const wrong = await plays(tab, track, 6); if (wrong !== undefined) return wrong;
+          await tab.evaluate(`void play(${track + 1})`);
+        }
+        await closeTab(tab.target);
+        return undefined;
+      });
+      await step("60 skips while each track is still loading", async () => {
+        const tab = await openTab(`${safari}/music.html?stream`);
+        const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
+        for (let track = 1; track <= 60; track += 1) { await tab.evaluate(`void play(${track})`); await Bun.sleep(track % 3 * 90); }
+        const last = await plays(tab, 60, 6), asked = await question(), moved = await views();
+        await closeTab(tab.target);
+        return last ?? (asked !== undefined ? "it asked" : moved !== 0 ? "it moved to the Safari view" : undefined);
+      });
+      await step("an unprotected playlist that the page wrote plays too", async () => {
+        const tab = await openTab(`${safari}/music.html?stream&clear`);
+        const wrong = await plays(tab, 0); await closeTab(tab.target); return wrong;
+      });
+      // Each could make the hidden WebKit page load something that the page itself may not.
+      const media = (line: string, more = ""): string => `#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:6\n${more}#EXTINF:6,\n${line}\n#EXT-X-ENDLIST`;
+      const hostile: readonly (readonly [string, string])[] = [
+        ["a file", media("file:///etc/hosts")],
+        ["localhost", media(`${chrome}/hit.mp4`)],
+        ["a private address", media("https://10.0.0.1/hit.mp4")],
+        ["another site", media("https://example.com/hit.mp4")],
+        ["a name without a dot", media("https://router/hit.mp4")],
+        ["an address with a password", media("https://a:b@media.axprod.net/hit.mp4")],
+        ["a key from the network", media(`${safari}/hit.mp4`, `#EXT-X-KEY:METHOD=AES-128,URI="${safari}/hit-key"\n`)],
+        ["another playlist by address", `#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n${safari}/hit.m3u8`],
+        ["a variable", media("https://media.axprod.net/{$x}", `#EXT-X-DEFINE:NAME="x",VALUE="y"\n`)],
+        ["5 MB", media(`${safari}/hit.mp4`, `${"#EXT-X-DISCONTINUITY\n".repeat(250_000)}`)],
+      ];
+      await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
+      await step("playlists that would load anything else are refused, and nothing is asked for", async () => {
+        // One that may load first, to know that a load shows up in the log.
+        const good = await openTab(`${safari}/music.html?stream&clear`);
+        const wrongGood = await plays(good, 0, 2); if (wrongGood !== undefined) return wrongGood;
+        await closeTab(good.target);
+        const loaded = (): number => logged("WebKit player relay: load").length, before = loaded();
+        if (before === 0) return "the log doesn't show loads";
+        const tab = await openTab(`${safari}/music.html?wait`);
+        const from = seen.length;
+        const wrong: string[] = [];
+        for (const [name, text] of hostile) {
+          const errors = Number((await music(tab)).refused ?? 0);
+          await tab.evaluate(`void raw(${json(text)})`);
+          const refused = await waitFor(async () => Number((await music(tab)).refused ?? 0) > errors ? true : undefined, 5);
+          if (refused !== true) wrong.push(name);
+        }
+        const asked = seen.slice(from).filter((r) => r.path.includes("hit"));
+        // What the engine said, and whether its hidden page was ever told to load one of them.
+        say("the server was asked for", seen.slice(from).map((r) => `${r.host}${r.path}`));
+        say("the engine", logged("WebKit playlist:").map((line) => line.slice(line.indexOf("WebKit playlist:"))));
+        const loads = loaded() - before; say("loads in the hidden page", { allowed: before, refused: loads });
+        await closeTab(tab.target);
+        if (loads > 0) return `the hidden page loaded ${loads}`;
+        return wrong.length > 0 ? `not refused: ${wrong.join(", ")}` : asked.length > 0 ? `it asked for ${asked.map((r) => r.path).join(", ")}` : undefined;
+      });
+      await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
+      // WebKit takes any license, and fails where the protected part starts. Spotify then skips on, track after track.
+      await step("tracks that stop after a few seconds, one after another, get the question", async () => {
+        const tab = await openTab(`${safari}/music.html?stream&answer=bad&again&lead&skip`);
+        const asked = await waitFor(question, 75); say("page", await music(tab).catch(() => "gone"));
+        if (asked === undefined) { await closeTab(tab.target); return "no question"; }
+        const pressed = await probe({ do: "button", window: "", title: "Use Safari's Engine" }); say("pressed", pressed);
+        const moved = await waitFor(async () => await views() > 0 ? true : undefined, 10);
+        await closeTab(tab.target);
+        return moved === true ? undefined : "the Safari view never came";
+      });
+      await step("a track whose start isn't protected plays on into the part that is", async () => {
+        const tab = await openTab(`${safari}/music.html?stream&lead`);
+        const wrong = await plays(tab, 0, 16); await closeTab(tab.target); return wrong;
+      });
+      await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } }); // it asks once for a site
+      await step("no license at all gets the question", async () => {
+        const tab = await openTab(`${safari}/music.html?stream&answer=never`);
+        const asked = await waitFor(question, 20), moved = await views();
+        if (asked !== undefined) await probe({ do: "button", window: "", title: "Not Now" });
+        await closeTab(tab.target);
+        return asked === undefined ? "no question" : moved !== 0 ? "it moved without asking" : undefined;
+      });
+    }
+    if (wants("elements")) {
+      await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
+      await step("a second element that has the next track ready doesn't stop the first", async () => {
+        const tab = await openTab(`${safari}/music.html?stream`);
+        const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
+        await tab.evaluate("void second(1)");
+        const still = await plays(tab, 0, 8); if (still !== undefined) return `with a second element: ${still}`;
+        await tab.evaluate("el.currentTime = 200"); await Bun.sleep(3000);
+        const sought = await plays(tab, 0, 3); if (sought !== undefined || await time(tab) < 200) return `after a seek: ${sought ?? await time(tab)}`;
+        await tab.evaluate("el.pause()");
+        const other = async (): Promise<Record<string, unknown>> => { const value = await tab.evaluate("({t: el2.currentTime, ready: el2.readyState, err: el2.error && el2.error.code})"); return isRecord(value) ? value : {}; };
+        const next = await waitFor(async () => Number((await other()).t) > 2 ? true : undefined, 15); say("the second", await other());
+        if (next !== true) return "the second never played";
+        await closeTab(tab.target);
+        return undefined;
+      });
+      await step("a paused song goes on where it was after another element played", async () => {
+        const tab = await openTab(`${safari}/music.html?stream`);
+        const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
+        await tab.evaluate("el.currentTime = 100"); await Bun.sleep(3000);
+        const licenses = async (): Promise<number> => { const { log } = await music(tab); return Array.isArray(log) ? log.filter((line) => line === "license 200").length : 0; };
+        for (const round of [1, 2]) {
+          await tab.evaluate("el.pause()"); const at = await time(tab), had = await licenses();
+          await tab.evaluate(`void second(${round})`);
+          const other = await waitFor(async () => Number(await tab.evaluate("el2.currentTime")) > 2 ? true : undefined, 15);
+          if (other !== true) return `round ${round}: the other element never played`;
+          await Bun.sleep(3000);
+          const rested = await time(tab); if (Math.abs(rested - at) > 0.5 || (await music(tab)).err !== null) return `round ${round}: it didn't stay at ${at}: ${json(await music(tab))}`;
+          const pressed = Date.now(); await tab.evaluate("void el.play().catch(() => 0)");
+          const back = await waitFor(async () => await time(tab) > at + 0.2 ? true : undefined, 12), now = await time(tab);
+          say(`round ${round}`, { at, now, after: `${Date.now() - pressed} ms`, licenses: await licenses() - had });
+          if (back !== true || now > at + 2) return `round ${round}: it went on from ${now} instead of ${at}: ${json(await music(tab))}`;
+          const goes = await plays(tab, 0, 12); if (goes !== undefined) return `round ${round}: ${goes}`; // longer than what is loaded without a key
+          if (await licenses() - had < 2) return `round ${round}: no new license for the song`;
+        }
+        await closeTab(tab.target);
+        return undefined;
+      });
+      // In Spotify's page a preview is a second element next to the song's. The page is paused where a real one would be.
+      const second = async (page: Page): Promise<{ readonly t: number; readonly err: number | null }> => { const value = await page.evaluate("({t: el2.currentTime, err: el2.error && el2.error.code})"); return isRecord(value) ? { t: Number(value.t), err: typeof value.err === "number" ? value.err : null } : { t: 0, err: null }; };
+      await step("a song ends by itself while another element has the next one: no error, and it plays again from its start", async () => {
+        const tab = await openTab(`${safari}/music.html?stream&stay`);
+        const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
+        await tab.evaluate("el.currentTime = el.duration - 8"); await Bun.sleep(1500);
+        await tab.evaluate("void second(1)");
+        const next = await waitFor(async () => (await second(tab)).t > 1 ? true : undefined, 25), ended = await music(tab);
+        if (next !== true) return `the other never played: ${json(ended)}`;
+        if (ended.err !== null || !Array.isArray(ended.events) || !ended.events.includes("ended")) return `the first didn't just end: ${json(ended)}`;
+        await tab.evaluate("el2.pause()"); await Bun.sleep(1500);
+        await tab.evaluate("void el.play().catch(() => 0)");
+        const again = await plays(tab, 0, 12), s = await music(tab); await closeTab(tab.target);
+        return again ?? (s.err !== null || Number(s.t) > 40 ? `it didn't start over: ${json(s)}` : undefined);
+      });
+      await step("a paused song that can't load again gets an error after 30 seconds, and the other element can go on", async () => {
+        const tab = await openTab(`${safari}/music.html?stream`);
+        const wrong = await plays(tab, 0); if (wrong !== undefined) return wrong;
+        await tab.evaluate("el.pause()"); await tab.evaluate("void second(1)");
+        if (await waitFor(async () => (await second(tab)).t > 2 ? true : undefined, 15) !== true) return "the other never played";
+        await tab.evaluate("el2.pause()"); await Bun.sleep(1500);
+        // Its key session is gone and its page answers no other request, so nothing can bring its key.
+        await tab.evaluate("keySessions[0].close()"); const at = Date.now();
+        await tab.evaluate("void el.play().catch(() => 0)");
+        const told = await waitFor(async () => (await music(tab)).err !== null ? Date.now() - at : undefined, 45); say("told after", told ?? "never");
+        if (told === undefined) return "its element was never told";
+        const was = (await second(tab)).t; await tab.evaluate("void el2.play().catch(() => 0)");
+        const goes = await waitFor(async () => (await second(tab)).t > was + 2 ? true : undefined, 15), other = await second(tab); await closeTab(tab.target);
+        return told < 25_000 ? `too soon, after ${told} ms` : goes !== true ? `the other can't go on: ${json(other)}` : undefined;
+      });
+    }
   }
   // Whether a page's Web Audio (Spotify's levelling) reaches the sound: here, in Safari's engine, and for an ordinary file.
   if (parts.includes("levels")) for (const engine of ["Safari view", "tab"]) {
@@ -574,6 +640,14 @@ try {
       const moved = await covered(); await closeTab(tab.target);
       return moved ? undefined : "the Safari view never came";
     });
+    await step("after a yes, the site's next tab that fails gets the question too", async () => {
+      const tab = await openTab(`${safari}/fair.html?stream&refuse=close`);
+      const asked = await waitFor(async () => (await windows()).find((w) => /Alert|Sheet/.test(w.class) && w.title === ""), 14);
+      say("page", (await state(tab).catch(() => undefined))?.log ?? "gone");
+      if (asked !== undefined) say("pressed", await probe({ do: "button", window: "", title: "Use Safari's Engine" }));
+      const moved = asked !== undefined && await covered(); await closeTab(tab.target);
+      return asked === undefined ? "no question" : moved ? undefined : "the Safari view never came";
+    });
     await step("the next tab for that site tries in the tab again", async () => {
       const tab = await openTab(`${safari}/fair.html?stream`);
       const wrong = await playing(tab); const count = await views(); await closeTab(tab.target);
@@ -591,7 +665,7 @@ try {
     const again = async (name: string, args: string[], wanted: boolean): Promise<void> => {
       const quitInTime = await quit();
       const from = seen.length;
-      await start({ keepData: true, restore: true, args });
+      await start({ keepData: true, restore: true, args, settings: { ArcModFairPlay: wanted } }); // on unless someone chose otherwise
       await step(name, async () => {
         if (!quitInTime) return "it didn't quit";
         const target = await waitFor(async () => (await targets()).find((t) => t.url.startsWith(`${safari}/who.html`)), 10);
@@ -613,7 +687,7 @@ try {
     await again("switched on again, it's Safari again", on, true);
   }
   if (wants("off")) {
-    await start({});
+    await start({ settings: { ArcModFairPlay: false } });
     await step("off: the listed site is Chrome, and com.apple.fps isn't there", async () => {
       const tab = await openTab(`${safari}/who.html`);
       const found = await who(tab); say("page", found); await closeTab(tab.target);
