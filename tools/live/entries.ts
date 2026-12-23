@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserWindows, clickLink, linkOpens, markOf, rightClick, selectTab, selectWithMouse, shownPage, splitIsShown, tabId, tabPlaces, unexpectedWindow, withPlaces, type Group, type TabPlace } from "./checks";
 import { finalApp } from "../build-paths";
-import { bundleId, closeTab, isVisible, openFromOutside, openTab, probe, quit, start, targets, tell, waitFor, watch, windows } from "./harness";
+import { addEmptySpace, bundleId, closeTab, isVisible, openFromOutside, openTab, probe, quit, start, targets, tell, waitFor, watch, windows } from "./harness";
 import menuInventory from "../../resources/shortcut-menu-inventory.json";
 import { offReason, type MenuState } from "./off-items";
 
@@ -451,10 +451,21 @@ export const scripting: Group = { name: "AppleScript commands", run: async (site
     }],
     ["make a tab in a space", async () => { const { error } = await script(`tell front window to tell active space to make new tab with properties {URL:"${site.url}/next?space"}`); return error === "" ? await pageOpens("?space") : error; }],
     ["make a tab without naming a window", async () => { const { error } = await script(`make new tab with properties {URL:"${site.url}/next?nowhere"}`); return error === "" ? await pageOpens("?nowhere") : error; }],
-    ["read and focus a space", async () => { const { error } = await script("tell front window to tell active space to focus"); return error === "" ? await reads(["title of active space of front window", "id of active space of front window", "count of tabs of active space of front window", "count of spaces of front window"]) : error; }],
     ["close a window", async () => { const before = await browserWindows(); await script("make new window"); await waitFor(async () => await browserWindows() === before + 1 ? true : undefined, 6); await script("close front window"); return await waitFor(async () => await browserWindows() === before ? true : undefined, 6) === undefined ? "it's still open" : undefined; }],
   ];
   for (const [name, run] of checks) report(await watch(`AppleScript: ${name}`, async () => { await probe({ do: "focus" }); return await run(); }));
+  // Arc answers with nothing for the title of a space that nobody has named (AppleScriptSpaceWrapper.title, 0x1004546a0),
+  // whatever the sidebar calls it, so this needs one with a name.
+  await addEmptySpace("Reading");
+  report(await watch("AppleScript: read and focus a space", async () => {
+    const [space, title] = ["active space of front window", "get title of active space of front window"];
+    const { error } = await script("tell front window to tell (first space whose title is \"Reading\") to focus");
+    if (error !== "") return error;
+    const wrong = await answers(title, (value) => value === "Reading") ?? await reads([`id of ${space}`, `count of tabs of ${space}`, "count of spaces of front window"]);
+    if (wrong !== undefined) return wrong;
+    await script("tell front window to tell space 1 to focus");
+    return await answers(title, (value) => value !== "Reading");
+  }));
 } };
 
 // A link to a folder, a space, several tabs or a split view is made on Arc's servers for a signed-in user, so
