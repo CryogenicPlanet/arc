@@ -11,6 +11,7 @@ Every time ArcMod crashes, or something in it turns out to be broken, we write d
 | 12-23 | [Deleting cookies or a profile made ArcMod quit](2026-12-23-deleting-browsing-data-quits-arcmod.md) | SEV-2 | Next version |
 | 12-23 | [Stopping an update at the wrong moment broke ArcMod](2026-12-23-stopped-update-breaks-app.md) | SEV-2 | Next version |
 | 12-22 | [ArcMod quit at every launch with a second profile](2026-12-22-quits-at-launch-second-profile.md) | SEV-1 | v0.2.5 |
+| 12-22 | [Little Arc kept old pages running where you couldn't see them](2026-12-22-little-arc-hidden-pages.md) | SEV-2 | Not yet |
 | 12-22 | [Some websites signed you out when you quit](2026-12-22-signed-out-after-quitting.md) | SEV-2 | Next version |
 | 12-22 | [Zoom and Slack links worked only once](2026-12-22-app-links-work-once.md) | SEV-2 | Next version |
 | 12-22 | [Developer Tools only opened in their own window](2026-12-22-developer-tools-only-in-own-window.md) | SEV-2 | Next version |

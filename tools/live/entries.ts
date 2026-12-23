@@ -5,9 +5,9 @@
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { browserWindows, clickLink, linkOpens, markOf, rightClick, selectTab, selectWithMouse, shownPage, splitIsShown, tabId, tabPlaces, withPlaces, type Group, type TabPlace } from "./checks";
+import { browserWindows, clickLink, linkOpens, markOf, rightClick, selectTab, selectWithMouse, shownPage, splitIsShown, tabId, tabPlaces, unexpectedWindow, withPlaces, type Group, type TabPlace } from "./checks";
 import { finalApp } from "../build-paths";
-import { bundleId, closeTab, isVisible, openFromOutside, openTab, probe, quit, start, targets, tell, waitFor, watch, windows } from "./harness";
+import { addEmptySpace, bundleId, closeTab, isVisible, openFromOutside, openTab, probe, quit, start, targets, tell, waitFor, watch, windows } from "./harness";
 import menuInventory from "../../resources/shortcut-menu-inventory.json";
 import { offReason, type MenuState } from "./off-items";
 
@@ -25,6 +25,11 @@ const tabs = async (): Promise<readonly Tab[]> => {
   return value.split(/[\r\n]+/).filter((line) => line !== "").map((line) => { const [id = "", place = "", url = ""] = line.split("\t"); return { id, place, url }; });
 };
 const press = async (item: string, menu = "bar"): Promise<boolean> => { const answer = await probe({ do: "press", item, menu }, 8); return answer?.pressed === true || answer?.pressed === 1; };
+// Some items are never shown and only a key starts them, one of Arc's or one a person picks in Settings.
+const pressKeyOnly = async (command: string): Promise<string | undefined> => {
+  const answer = await probe({ do: "pressKeyOnly", command }, 8);
+  return answer === undefined ? "no answer" : answer.error === undefined ? undefined : `${command} ${String(answer.error)}`;
+};
 const littleWindows = async (): Promise<number> => (await windows()).filter((window) => window.class === "Arc.LittleBrowserWindow").length;
 
 // A person can select this tab, follow a link in it, find text in it and copy from it.
@@ -183,6 +188,7 @@ type Route = { readonly entry: string; readonly press: (context: Context) => Pro
 type Feature = { readonly name: string; readonly from: TabPlace; readonly change: Change; readonly routes: readonly Route[] };
 
 const byMenu = (entry: string, path: string, menu = "bar"): Route => ({ entry, press: async () => await press(path, menu) ? undefined : `${path} is greyed out or missing` });
+const byKeyOnly = (entry: string, command: string): Route => ({ entry, press: () => pressKeyOnly(command) });
 const byScript = (entry: string, source: string | ((context: Context) => string)): Route => ({ entry, press: async (context) => { const { error } = await script(typeof source === "string" ? source : source(context)); return error === "" ? undefined : `AppleScript: ${error}`; } });
 const bySidebar = (entry: string, item: string): Route => ({ entry, press: async (context) => {
   const reply = await probe({ do: "menuOf", window: "Arc.BrowserWindow", text: context.name, item }, 8);
@@ -244,9 +250,9 @@ export const features: readonly Feature[] = [
   { name: "Copy URL", from: normal, change: () => undefined, routes: [
     byMenu("menu bar: Copy URL", "Edit > Copy URL"), bySidebar("context menu: Tab.CopyType.url", "Copy Link")] },
   { name: "Duplicate tab", from: normal, change: (before, after) => more(before.tabs, after.tabs) === 1 ? undefined : `${before.tabs.length} tabs became ${after.tabs.length}`, routes: [
-    byMenu("menu bar: Duplicate", "Tabs > Duplicate"), bySidebar("context menu: Tab.duplicate", "Duplicate")] },
+    byKeyOnly("menu bar: Duplicate", "duplicate:"), bySidebar("context menu: Tab.duplicate", "Duplicate")] },
   { name: "Archive tab", from: normal, change: (before, after) => more(before.tabs, after.tabs) === -1 ? undefined : `${before.tabs.length} tabs became ${after.tabs.length}`, routes: [
-    byMenu("menu bar: Archive Tab", "Tabs > Archive Tab"), bySidebar("context menu: SidebarContextMenuItemAction.archive", "Archive"), byScript("AppleScript: close tab", "tell active tab of front window to close")] },
+    byMenu("menu bar: Archive Tab", "File > Archive Tab"), bySidebar("context menu: SidebarContextMenuItemAction.archive", "Archive Tab"), byScript("AppleScript: close tab", "tell active tab of front window to close")] },
   { name: "Pin tab", from: normal, change: (before, after) => after.tabs.filter((tab) => tab.place === "pinned").length === before.tabs.filter((tab) => tab.place === "pinned").length + 1 ? undefined : "it isn't pinned", routes: [
     byMenu("menu bar: Pin/Unpin Tab", "Tabs > Pin Tab")] },
   { name: "Settings", from: normal, change: (_before, after) => after.settings ? undefined : "no settings window opened", routes: [byMenu("menu bar: Preferences…", "Arc > Settings…")] },
@@ -445,10 +451,21 @@ export const scripting: Group = { name: "AppleScript commands", run: async (site
     }],
     ["make a tab in a space", async () => { const { error } = await script(`tell front window to tell active space to make new tab with properties {URL:"${site.url}/next?space"}`); return error === "" ? await pageOpens("?space") : error; }],
     ["make a tab without naming a window", async () => { const { error } = await script(`make new tab with properties {URL:"${site.url}/next?nowhere"}`); return error === "" ? await pageOpens("?nowhere") : error; }],
-    ["read and focus a space", async () => { const { error } = await script("tell front window to tell active space to focus"); return error === "" ? await reads(["title of active space of front window", "id of active space of front window", "count of tabs of active space of front window", "count of spaces of front window"]) : error; }],
     ["close a window", async () => { const before = await browserWindows(); await script("make new window"); await waitFor(async () => await browserWindows() === before + 1 ? true : undefined, 6); await script("close front window"); return await waitFor(async () => await browserWindows() === before ? true : undefined, 6) === undefined ? "it's still open" : undefined; }],
   ];
   for (const [name, run] of checks) report(await watch(`AppleScript: ${name}`, async () => { await probe({ do: "focus" }); return await run(); }));
+  // Arc answers with nothing for the title of a space that nobody has named (AppleScriptSpaceWrapper.title, 0x1004546a0),
+  // whatever the sidebar calls it, so this needs one with a name.
+  await addEmptySpace("Reading");
+  report(await watch("AppleScript: read and focus a space", async () => {
+    const [space, title] = ["active space of front window", "get title of active space of front window"];
+    const { error } = await script("tell front window to tell (first space whose title is \"Reading\") to focus");
+    if (error !== "") return error;
+    const wrong = await answers(title, (value) => value === "Reading") ?? await reads([`id of ${space}`, `count of tabs of ${space}`, "count of spaces of front window"]);
+    if (wrong !== undefined) return wrong;
+    await script("tell front window to tell space 1 to focus");
+    return await answers(title, (value) => value !== "Reading");
+  }));
 } };
 
 // A link to a folder, a space, several tabs or a split view is made on Arc's servers for a signed-in user, so
@@ -506,4 +523,59 @@ const sharing: Group = { name: "sharing without an account", run: async (site, r
   }));
 } };
 
-export const entryGroups: readonly Group[] = [everyMenu, ...sameResult, sharing, startedByLink, fromOutside, settingsPanes, scripting];
+// Items of Arc's menu file that the menu bar never shows. Duplicate has routes of its own above.
+export const keyOnly = [
+  ["Collapse All Folders", "collapseAllFolders:"], ["Expand All Folders", "expandAllFolders:"], ["Rename Current Item", "rename:"],
+  ["Tab Switcher (forward)", "cycleToNextRecentTab:"], ["Tab Switcher (backward)", "cycleToPreviousRecentTab:"],
+  ["Reveal Current Tab", "focusSidebar:"], ["Exit", "exit:"], ["New ChatGPT Message…", "gptMessage:"], ["Reset Tab to Original URL", "resetTab:"],
+] as const;
+// These wait for more keys, which a check doesn't press, so what they leave open goes with a new start.
+const waitsForKeys: ReadonlySet<string> = new Set(["Rename Current Item", "Tab Switcher (forward)", "Tab Switcher (backward)", "New ChatGPT Message…"]);
+const onlyByKey: Group = { name: "menu items only a key starts", run: async (site, report) => {
+  await withPlaces(site);
+  for (const [title, command] of keyOnly.filter(([, one]) => one !== "resetTab:")) report(await watch(`only by key: ${title}`, async () => {
+    // The check before opened links, each in a tab of its own.
+    for (const tab of (await tabs()).filter((one) => one.place === "unpinned")) await script(`tell front window to tell (first tab whose id is "${tab.id}") to close`);
+    (await openTab(`${site.url}/menu?${markOf(normal)}`)).close();
+    const id = await tell("get id of active tab of front window");
+    await probe({ do: "focus", window: "Arc.BrowserWindow" });
+    const front = await tell("get URL of active tab of front window");
+    const refused = await pressKeyOnly(command);
+    if (refused !== undefined) return refused;
+    await Bun.sleep(1200);
+    record({ onlyByKey: title, front, after: await tell("get URL of active tab of front window"), windows: await windows() });
+    const stray = await unexpectedWindow();
+    if (stray !== undefined) return stray;
+    if (!waitsForKeys.has(title)) return await allTabsWork(id);
+    await withPlaces(site);
+    return undefined;
+  }));
+  report(await watch("only by key: Reset Tab to Original URL", async () => {
+    await withPlaces(site);
+    await selectTab(await tabId(tabPlaces[1]));
+    const page = await shownPage(markOf(tabPlaces[1]));
+    if (page === undefined) return "the pinned tab doesn't come on screen";
+    await page.evaluate("setTimeout(()=>{location='/next?left'});1");
+    page.close();
+    const left = await shownPage("/next?left");
+    if (left === undefined) return "the pinned tab didn't leave its page";
+    left.close();
+    await probe({ do: "focus", window: "Arc.BrowserWindow" });
+    const refused = await pressKeyOnly("resetTab:");
+    if (refused !== undefined) return refused;
+    const back = await shownPage(markOf(tabPlaces[1]));
+    back?.close();
+    return back === undefined ? "the pinned tab didn't go back to its page" : await allTabsWork(await tell("get id of active tab of front window"));
+  }));
+  report(await watch("Expand Pinned Tabs brings them back", async () => {
+    await withPlaces(site);
+    await probe({ do: "focus", window: "Arc.BrowserWindow" });
+    const offered = async (item: string): Promise<boolean> => await waitFor(async () => itemsOf(await probe({ do: "menu" }, 20)).some((one) => one.path === item && one.enabled) ? true : undefined, 5) === true;
+    if (!await press("View > Collapse Pinned Tabs")) return "Collapse Pinned Tabs is greyed out or missing";
+    if (!await offered("View > Expand Pinned Tabs")) return "no Expand Pinned Tabs after collapsing them";
+    if (!await press("View > Expand Pinned Tabs")) return "Expand Pinned Tabs is greyed out";
+    return await offered("View > Collapse Pinned Tabs") ? await allTabsWork(await tell("get id of active tab of front window")) : "they stayed collapsed";
+  }));
+} };
+
+export const entryGroups: readonly Group[] = [everyMenu, ...sameResult, sharing, startedByLink, fromOutside, settingsPanes, scripting, onlyByKey];

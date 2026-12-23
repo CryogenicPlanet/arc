@@ -32,6 +32,7 @@ Arc's own engine quits in some of them: an extension's pop-up, private, or sign-
 |---|---|
 | An extension's pop-up and web sign-in windows are drawn by Chrome | They have a size and no sidebar, which Arc's windows don't offer. Arc's engine quits when an extension opens one |
 | Quitting with unsaved Developer Tools edits doesn't ask | Arc's engine doesn't ask either |
+| Three files opened at once: you only see the last one | Until the One Little Arc fix. The others keep running where you can't see them, in every version so far: [what happened](../incidents/2026-12-22-little-arc-hidden-pages.md). The check is "three files opened at once are all open" |
 
 ## At each Chromium update
 
