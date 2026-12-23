@@ -82,6 +82,63 @@ person first), hidden buttons on Chromium's own pages, and anything that needs a
 | An extension's pop-up and web sign-in windows are drawn by Chrome | They have a size and no sidebar, which Arc's windows don't offer. Arc's own engine quits when an extension opens one |
 | Quitting with unsaved DevTools edits doesn't ask | Arc's engine doesn't ask either |
 
+## 2026-12-22: Developer Tools only opened in its own window
+
+**Severity:** SEV-2: it's a feature of Arc's that people who build websites use all day, and it was gone. Nothing was
+lost, and pages could still be inspected.
+
+**Detection:** a live check for Inspect Elements, on 2026-12-22, compared with the same check on Arc's engine. Nobody
+had reported it. It's in every release on our engine, from v0.2.0 (2026-12-20) to v0.2.5. v0.1.0 ran on Arc's engine,
+which docks. **Why our checks missed it:** they opened Developer Tools for an extension's service worker, which always
+gets a window. None opened it for a tab.
+
+**Impact (a guess):** everyone who opens Developer Tools on a tab. It couldn't be put beside the page, the menu for it
+was missing, device mode did nothing, and the first press of Inspect Elements opened the tools without starting to
+pick. Based on the checks and the code, which don't depend on the person's setup. **Workaround:** the separate window.
+
+**5 whys**
+
+1. **Why only a window?** Chrome asks whether the inspected page is in a window it can dock to. The answer was no, so
+   DevTools started in the mode without docking, which also has no device mode.
+2. **Why was the answer no?** Chrome docks through the view that draws its own windows (`BrowserView`). Arc draws its
+   windows itself, so a tab has a `Browser` but not that view.
+3. **Why didn't our engine do it another way, as Arc's does?** Our hook handed DevTools' page to Arc's app and stopped
+   there. Arc's engine also puts a second page, DevTools' "toolbox", under the inspected page and places the page on it.
+   We had the app's two toolbox callbacks down as a gap, without asking what a person would notice.
+4. **Why did nobody ask?** The list of callbacks said which ones we never send, not what stops working. Here it even
+   pointed the wrong way: Arc's engine never sends those two either. Only watching Arc's engine at work showed that.
+5. **Why did it look finished?** "DevTools opens" was the test, by hand and in the checks. Nobody compared where it
+   opens with Arc.
+
+**Immediate fixes**
+
+- **Done** (engine `afdbb5f6` and `512a03ad`, for the next version): DevTools docks right, left and at the bottom, has
+  its own window, and remembers which. Device mode works in all four, and Inspect Elements picks at the first press.
+  Checked live on engine `4C4C44A2-5555-3144-A1FF-F77ABF02D780`, also with a profile that Arc's engine used first.
+- **Done** (engine `e1dc0a2f`): the fix itself could make ArcMod quit when a tab closed while DevTools was still placing
+  its page. A review found it, before any release. The version before quits in the first round of a check that does this
+  50 times; with the fix, all 50 pass. After an extension moves the tab, DevTools now shows in the new window too.
+- **Done** (engine `a4df19ee`), **not checked live yet:** in Little Arc, DevTools gets a window of its own, as in Arc.
+  Without this it docks there.
+
+**Structural fixes**
+
+- **Done** (`a3a5a80`): four groups of live checks for Developer Tools on a tab. They use DevTools' own menu to change its
+  place, and cover closing, quitting, incognito, Spaces, split view, Peek, Little Arc, other windows and agents. On
+  v0.2.4, 10 of the 11 checks for DevTools beside the page fail.
+- **Done** (`fc40b53`): the live checks listen to what the engine tells the app, so a callback that never comes shows up
+  as something that doesn't work.
+- **Planned**, a suggestion: for every callback on the list that we never send, watch what Arc's engine does and write
+  down what a person would notice.
+
+**Compared with Arc's engine:** the same checks ran on both. Two differences are left, and ours are the better ones.
+Arc's engine quits when an extension moves a tab with DevTools open to another window. While a window changes size, its
+page also trails DevTools more: in 59 quick steps with DevTools on the right, the page was off in 48 on Arc's engine and in
+10 on ours.
+
+**Not covered by a check:** moving a tab to another Space with DevTools open, because neither the menu bar nor
+AppleScript can do that, and a DevTools page that refuses to close.
+
 ## 2026-12-22: arc:// addresses didn't open Chrome's built-in pages
 
 **Severity:** SEV-3. Handled as a SEV-2 at first, and lowered because the same pages open with chrome:// addresses.
