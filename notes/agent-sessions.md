@@ -200,11 +200,16 @@ v0.2.4, over Chromium's user-enabled remote debugging. The checks are the live g
 - The proxy's own script world stops what the page's `navigation` object reports: `location`, links, a refresh, forms.
   Four ways remain: a redirect, a frame that starts at such an address, a new tab that does, and another site's frame that
   moves the page. I found no debugging command that refuses those. By the source, `Fetch` could stop the redirect (not
-  tried), but not the other three. The refusal belongs in the engine, for tabs made by `Target.createTarget` and pages
-  they open.
+  tried), but not the other three. So the refusal belongs in the engine, for tabs made by `Target.createTarget` and pages
+  they open. Arc Engine commit `cefe7147` adds it. With that engine (build `5e40b656`) all of these ways were refused
+  without a question, `mailto:` and a site with **Always open** included, and the tab kept working. That build still
+  misses one case, found by its author: a tab that an agent opens before ArcMod has made any page. Commit `d28c4735`
+  covers it (that case isn't measured here). Build `7dff7ff7` has both commits and refused all the ways above too. Arc
+  Engine v0.2.4 and v0.2.5 have neither. When a release has both,
+  change "can open some of your other apps" in the README.
 - A person's own background tab asks over the tab on screen too, on Arc Engine and on Arc's. On Arc's, so do a redirect
-  and a frame. So that isn't a fault of Arc Engine. But Arc Engine v0.2.4 only asks once per launch, and later links to
-  apps do nothing, the person's own included. Arc's asks each time.
+  and a frame. So that isn't a fault of Arc Engine. But Arc Engine v0.2.4 only asks once per launch (v0.2.5
+  has the same code), and later links to apps do nothing, the person's own included. Arc's asks each time.
 - The proxy's address has a secret in it, and `ps -Eww` shows other programs' environments. Playwright gets it through an open
   file without a name, one client can connect at a time, and the secret is taken out of everything Playwright writes.
 - Playwright writes to any `filename` in its working folder, so it doesn't get the project as one. Names are only
@@ -212,9 +217,11 @@ v0.2.4, over Chromium's user-enabled remote debugging. The checks are the live g
 - Bun's WebSocket client gives up after 124 s without an answer to its request, which looks like Cancel. ArcMod's
   question can stay open longer, so `tools/patient-websocket.ts` waits without a limit. It gives each message
   its own turn of the event loop. Without that, events overtook answers and Playwright lost pop-ups (4 of 10 runs).
-- On a busy Mac a click can fail. In 4 of 40 sessions the pop-up check failed while the browser took 3 to 17 s for commands
-  as simple as reading a title, and Playwright gives up after 5 s. The Mac's load was about 30 to 55 then. The likely
-  cause is that macOS gives background tabs little time on a busy Mac; that wasn't tested apart.
+- On a busy Mac a click can fail, and the agent gets the error. Playwright gives up after 5 s by default. With the click's
+  answer logged, 14 of 348 pop-ups never came, all from that limit, at loads of about 20 to 54: 12 of 116 on v0.2.4 and
+  2 of 232 on `5e40b656`. At loads of 8 to 25, all 720 came. So `timeouts.action` is 15 s now. With
+  that, all 184 came on engine `7dff7ff7` at loads of 26 to 62, the slowest after a click of 10.5 s. The likely cause is that
+  macOS gives background tabs little time on a busy Mac; that wasn't tested apart.
 - With no window to ask in, Chromium refuses the connection at once. The server takes a refusal within 500 ms for that.
 - `newWindow: false` makes `Target.createTarget` fail when the profile has no window. `browserContextId` works only for the
   profile used last, so in another profile a pinned session gets an error instead of a tab with other logins. This is from

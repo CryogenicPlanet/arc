@@ -138,7 +138,8 @@ const serve = async ({ identity, cli, withCode, projectPath }: {
   // The endpoint has the secret in it, and any program can read another's environment and arguments. So it goes through
   // a file that has no name any more.
   const configFile = join(folder.root, "config.json");
-  writeFileSync(configFile, JSON.stringify({ browser: { cdpEndpoint: server.endpoint } }), { mode: 0o600 });
+  // Playwright gives a click 5 s. On a busy Mac a tab in the background can need more.
+  writeFileSync(configFile, JSON.stringify({ browser: { cdpEndpoint: server.endpoint }, timeouts: { action: 15_000 } }), { mode: 0o600 });
   const config = openSync(configFile, "r");
   unlinkSync(configFile);
   const mcp = Bun.spawn([process.execPath, ...isolated, cli], {

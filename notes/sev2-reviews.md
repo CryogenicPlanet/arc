@@ -82,6 +82,127 @@ person first), hidden buttons on Chromium's own pages, and anything that needs a
 | An extension's pop-up and web sign-in windows are drawn by Chrome | They have a size and no sidebar, which Arc's windows don't offer. Arc's own engine quits when an extension opens one |
 | Quitting with unsaved DevTools edits doesn't ask | Arc's engine doesn't ask either |
 
+## 2026-12-22: ArcMod quit at every launch with a second profile
+
+**Severity:** SEV-1. ArcMod doesn't start at all, starting it again doesn't help, and a fix can't arrive through its own
+updater, which is in the app that doesn't start.
+
+**What happened:** with two or more profiles, ArcMod could quit right after launch, and again at every launch after
+that. Two ways there are known:
+
+1. A Space uses a second profile. Close the last window, then quit.
+2. A second profile that no Space uses. Quitting with the window open is enough.
+
+**Cause:** Arc expects the engine to load every profile at launch, and stops when one is missing: "Expected a loaded
+profile 'Profile 1' to be available". Arc asks for it with a field of its launch configuration,
+`shouldLoadAllProfilesAtStartup`. Our engine stored that field and never used it. Chromium then loads only the profile
+used last and the ones that had a window at the last quit.
+
+**Proven:** both ways, on v0.2.4 (engine `4C4C4447-5555-3144-A158-86B20768851E`) on the second Mac: it quit at every
+launch we tried, with that message. With the fix, the same saved data opens again, with its Spaces, tabs, profile names
+and cookies. Two Spaces with different profiles start fine on v0.2.4 if the window is open at the quit.
+**Not proven:** that Arc's own engine starts in both cases. Its code loads every profile when the field is set
+(`0x2d3d020` in Arc 1.168's engine), but our runs on it never got as far as a second profile. v0.2.0, v0.2.2 and v0.2.3
+weren't tested.
+
+**Detection:** a new live check for deleting a profile, on 2026-12-22 at 12:25, in a test build for the next version.
+The harness called it a stuck app; the crash report showed what it was. No user had reported it. It's in every version
+with Arc Engine: the first release is v0.2.0 (2026-12-20), and the line that stores the field is from 2026-10-23 (engine
+`62088606`). v0.1.0 ran on Arc's own engine. **Why our checks missed it:** none of them started ArcMod with a second
+profile. Every group begins with a new data folder, which has only Default, and the restart checks kept to that one
+profile. The check on profiles in the engine compared the calls that make, load and delete one with Arc's, in a running
+app. An earlier test with a second profile had its window open at the quit, the case that works.
+
+**Impact (a guess):** anyone on v0.2.0 to v0.2.4 with more than one profile, from the first quit in one of the two ways
+above. ArcMod then doesn't open. Nothing is lost: tabs, Spaces and logins are still on disk. People with only the
+Default profile aren't affected. Based on the reproduction and on reading the code; we have no reports. **Workaround:**
+with ArcMod closed, this tells Chromium that every profile had a window. It lasts until the next quit in one of those
+ways. It keeps a copy of the file it changes. The change was tested on a broken test profile with the names typed in;
+the full command ran only on a copy of the file. **Getting the fix:** ArcMod can't update itself while it can't start,
+so the release notes tell people to run the install command again.
+
+```sh
+cd ~/Library/Application\ Support/ArcMod/User\ Data && cp "Local State" "Local State before" && plutil -replace profile.last_active_profiles -json "[$(plutil -extract profile.info_cache raw "Local State" | sed 's/.*/"&"/' | paste -sd, -)]" "Local State"
+```
+
+**5 whys**
+
+1. **Why did ArcMod quit?** Arc asked for a profile that wasn't loaded, and Arc stops when that happens.
+2. **Why wasn't it loaded?** Chromium loads only the profiles it thinks are needed, and Arc's request to load them all
+   was ignored.
+3. **Why was it ignored?** The engine's configuration class was written to accept and return every field Arc passes.
+   Only the arguments and the data folder were then used. Nothing marked the other seven as unused.
+4. **Why didn't anyone notice?** Our own notes said it. The spec of 2026-10-22 (engine:
+   `specs/ArcBrowserApplicationConfiguration.md`) says that keeping these fields isn't enough for "profile loading", and
+   lists "trace every restoration-policy enum and startup field" as open. That never became a task. A comment in the
+   engine's `getBrowserContext:type:` even said that all profiles are loaded at launch, because of this field.
+5. **Why didn't a test find it?** Tests started from new profiles, and no list said which states ArcMod must be able to
+   start from. The same gap hid other problems: "Tests used fresh profiles and one quick run", above.
+
+**Immediate fixes**
+
+- **Done** (engine `71c78158`, on v0.2.4 with nothing else; `34526cb7` for the next version): the engine loads every
+  profile at launch, in the same place as Arc's engine. A profile that can't be loaded is skipped. Checked live on
+  engine `4C4C44C4-5555-3144-A10A-01FCD036877F`. The time to the first window didn't change: with one profile 1096 ms
+  before and after, with three 1100 ms before and 1078 ms after (medians).
+
+**Structural fixes**
+
+- **Done** (`06fd2b0`): two live checks start ArcMod again with a second profile, one for each way above. They fail on
+  v0.2.4 and pass with the fix.
+- **Done** (`bd7c023`): when the app quits while it starts, the live tests say so, with Arc's last error, and no longer
+  call it stuck.
+- **Done** (this review): every field Arc passes at launch, and whether our engine uses it, in the table below. It found
+  a second one that is ignored and matters, `sessionRestorationPolicy`.
+- **Running:** a live test of what that second field changes at a restart.
+- **Planned** for the next version: a check in the engine that fails when it stores something the app passes and never
+  reads it.
+- **Planned**, once the fix is released: run both cases on Arc's own engine, to prove that it starts.
+- **Planned** for the next version: a list of the states ArcMod must start from, such as several profiles, no window, a
+  missing profile folder and damaged settings, with a live check for each.
+
+### What Arc passes at launch
+
+Read from Arc 1.168 (`0x1004ad314`, called from `0x1000035a4`) and its engine, which keeps the values at `0xe181ca8`.
+ArcMod changes only the arguments.
+
+| Field | Arc passes | Arc's engine | Ours |
+|---|---|---|---|
+| `argc` | the number of arguments | reserves space for them | Not used. It counts `argv`, so nothing is missing |
+| `argv` | the command line, with Arc's own switches added | passes them to Chromium | **Used** |
+| `profilePath` | ArcMod's data folder | keeps the data there | **Used** |
+| `applicationID` | 0, which is Arc | reads it in about 40 places; 1 seems to be Dia | Not used. Our engine is only for Arc |
+| `isProduction` | yes | reads it in 7 places, such as the policy test page and the error reports of Arc's own extensions | Not used. What a "yes" changes hasn't been compared one by one |
+| `sessionRestorationPolicy` | 0 | 0 means "open where I left off" for every profile, whatever its own setting says | **Not used, and it matters.** Chromium's default is "new tab". By the code, cookies without an expiry date are then dropped at every normal restart. Being tested |
+| `shouldLoadAllProfilesAtStartup` | yes | loads every profile, and keeps them loaded | **Ignored up to v0.2.4**, used since `71c78158`. They stay loaded because unloading is turned off |
+| `quitRunLoopOnTermination` | no | for "yes", ends in another way and tells the app | Not used. "No" is how Chromium ends anyway |
+| `userDefaultsSuiteName` | nothing; only Dia sets it, with `--user-data-dir` | one place reads it; which feature that is isn't known | Not used. There is no value to use |
+
+### Checks
+
+| Check | v0.2.4 | With the fix |
+|---|---|---|
+| ArcMod starts again with a second profile that no Space uses | quits at launch | passes |
+| ArcMod starts again after quitting without a window, with a Space that uses a second profile. Each Space still has its own cookies | quits at launch | passes |
+
+**Checked once, by a script:** three profiles without a window, a missing profile folder (it's made again), and the
+update from v0.2.4 with its tabs, Spaces and cookies all start with the fix. With a damaged settings file, both versions
+show Chromium's alert and open after OK.
+
+### Timeline (2026-12-22, PST)
+
+| Time | What |
+|---|---|
+| 12:25 | The first crash report, from a live check. The harness says "stuck" |
+| about 12:36 | The crash report is found |
+| about 12:41 | The cause is read from the code |
+| 12:46 | The same crash on the released v0.2.4 |
+| about 12:52 | An engine with only this fix is built |
+| 13:15 to 13:18 | The fix opens the broken data |
+| 13:18 to 13:23 | The new live check fails on v0.2.4 and passes with the fix |
+| 13:53 | The second way, a profile no Space uses, on v0.2.4 |
+| 15:30 to 15:35 | Both live checks fail on v0.2.4 and pass with the fix |
+
 ## 2026-12-22: arc:// addresses didn't open Chrome's built-in pages
 
 **Severity:** SEV-3. Handled as a SEV-2 at first, and lowered because the same pages open with chrome:// addresses.
