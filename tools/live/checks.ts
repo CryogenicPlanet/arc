@@ -170,7 +170,7 @@ const contextMenus: Group = { name: "context menus", run: async (site, report) =
     const missing = arcMenus[kind].filter((path) => !offered.includes(path));
     const extra = offered.filter((path) => !arcMenus[kind].includes(path) && !extraItems.test(path));
     const differences = [...missing.map((path) => `missing: ${path}`), ...extra.map((path) => `extra: ${path}`)].join(", ");
-    report(differences === "" ? { name: `${kind} menu has the items Arc's engine has`, outcome: "pass", detail: "" } : { name: `${kind} menu has the items Arc's engine has`, outcome: "wrong", detail: differences });
+    report(await watch(`${kind} menu has the items Arc's engine has`, async () => differences === "" ? undefined : differences));
     for (const { path, enabled } of items.filter((item) => !menuSkips.test(item.path))) {
       if (!enabled) continue;
       const result = await watch(`right click ${kind}: ${path}`, async () => {
