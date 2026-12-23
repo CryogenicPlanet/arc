@@ -1526,11 +1526,11 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
   // A new install offers the import once (test builds only when asked; their Import button does nothing).
   const offers = async (): Promise<Window | undefined> => (await windows()).find((window) => /Alert/.test(window.class) && window.title === "");
   await start({ restore: true, settings: { ArcModOfferImportInTests: true } });
-  report(await watch("a new install offers the import from Arc", async () => {
+  report(await watch("a new install offers the import from Arc, and pages behind the offer get their titles", async () => {
     if (await waitFor(offers, 70) === undefined) return "no import offer on the first launch";
-    const pressed = await probe({ do: "button", window: "", title: "Not Now" });
-    if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Not Now button";
-    return await waitFor(async () => await offers() === undefined ? true : undefined, 5) === undefined ? "the offer stayed open after Not Now" : undefined;
+    (await openTab(`${site.url}/color/20c040`)).close();
+    if (await waitFor(async () => await tell("get title of active tab of front window") === "20c040" ? true : undefined, 8) === undefined) return `the page behind it is called "${await tell("get title of active tab of front window")}"`;
+    return await offers() === undefined ? "the offer went away by itself" : undefined;
   }));
   // Up to v0.2.4 the first window came 3 s after launching, or 1 s with "restore windows" off, whatever Arc was doing.
   report(await watch("a new install opens its window as soon as Arc is ready", async () => {
@@ -1539,10 +1539,30 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
     const open = (await windows()).filter((window) => window.class === "Arc.BrowserWindow").length;
     return Number(ready[1]) > 2500 ? `Arc was ready only after ${ready[1]} ms` : open === 1 ? undefined : `${open} windows are open`;
   }));
+  // Up to v0.3.0 Quit did nothing while it was open. Quit in the menu asks first, as always, and that question would wait
+  // out of sight behind the offer if the offer didn't make way for it.
+  report(await watch("Quit in the menu asks while the import offer is open, and the offer comes back if you stay", async () => {
+    const question = async (): Promise<Window | undefined> => (await windows()).find((window) => window.sheet && !/Alert/.test(window.class));
+    const item = ((await probe({ do: "menuBar" }, 20))?.items as readonly MenuItem[] | undefined ?? []).find((candidate) => /> Quit /.test(candidate.path));
+    if (item?.enabled !== true) return "Quit is greyed out or missing";
+    await probe({ do: "press", item: item.path });
+    if (await waitFor(question, 6) === undefined) return "Arc didn't ask";
+    await probe({ do: "button", window: "", title: "Cancel" });
+    if (await waitFor(async () => await question() === undefined ? true : undefined, 5) === undefined) return "Arc's question stayed open after Cancel";
+    return await waitFor(offers, 15) === undefined ? "the offer didn't come back" : undefined;
+  }));
+  const quitUnanswered = await restart();
+  report(await watch("Quit works while the import offer is open, and the next launch asks again", async () => {
+    if (quitUnanswered !== undefined) return quitUnanswered;
+    if (await waitFor(offers, 70) === undefined) return "no import offer on the next launch";
+    const pressed = await probe({ do: "button", window: "", title: "Not Now" });
+    if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Not Now button";
+    return await waitFor(async () => await offers() === undefined ? true : undefined, 5) === undefined ? "the offer stayed open after Not Now" : undefined;
+  }));
   const offerRestart = await restart();
   await Bun.sleep(8000);
-  report(await watch("the import offer doesn't come back on the next launch", async () =>
-    offerRestart ?? (await offers() === undefined ? undefined : "the offer came back on the second launch")));
+  report(await watch("the import offer doesn't come back after Not Now", async () =>
+    offerRestart ?? (await offers() === undefined ? undefined : "the offer came back on the next launch")));
   // With `restore` off, macOS doesn't save the window either.
   await start({ restore: true });
   (await openTab(`${site.url}/color/20c040`)).close();

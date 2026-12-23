@@ -886,11 +886,26 @@ static NSComparisonResult ArcModCompareVersions(NSArray<NSNumber *> *a, NSArray<
 	return NSOrderedSame;
 }
 
-static void ArcModAlert(NSString *message, NSString *information) {
+// Runs something that may show an alert, from the run loop. An alert that runs inside a block of the main queue holds up
+// that whole queue until it's answered, and Arc gets no page titles. In the default mode, so it waits for an open menu or
+// another alert of the whole app.
+static void ArcModAsk(dispatch_block_t ask) {
+	CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, ask);
+	CFRunLoopWakeUp(CFRunLoopGetMain());
+}
+
+// AppKit refuses to quit while an alert is open, unless its window says otherwise. This lets the Dock's Quit, logging out
+// and an update quit ArcMod. With an alert of the whole app, the Quit menu item stays greyed out, as in other apps.
+static NSAlert *ArcModNewAlert(NSString *message, NSString *information) {
 	NSAlert *alert = [NSAlert new];
 	alert.messageText = message;
-	alert.informativeText = information;
-	[alert runModal];
+	alert.informativeText = information ?: @"";
+	alert.window.preventsApplicationTerminationWhenModal = NO;
+	return alert;
+}
+
+static void ArcModAlert(NSString *message, NSString *information) {
+	[ArcModNewAlert(message, information) runModal];
 }
 
 static void ArcModCheckForUpdates(BOOL userInitiated) {
@@ -920,9 +935,11 @@ static void ArcModCheckForUpdates(BOOL userInitiated) {
 			ArcModLog(@"update check: %@", !ok ? error.localizedDescription ?: @"failed" : newer ? [NSString stringWithFormat:@"%@ available", best] : @"up to date");
 			ArcModRefreshSettingsPane();
 			if (!userInitiated) return;
-			if (!ok) ArcModAlert(@"Couldn't check for updates", error.localizedDescription ?: @"GitHub didn't return the release list.");
-			else if (newer) ArcModInstallUpdate();
-			else ArcModAlert(@"ArcMod is up to date", [NSString stringWithFormat:@"You have %@.", installed ?: @"an unreleased build"]);
+			ArcModAsk(^{
+				if (!ok) ArcModAlert(@"Couldn't check for updates", error.localizedDescription ?: @"GitHub didn't return the release list.");
+				else if (newer) ArcModInstallUpdate();
+				else ArcModAlert(@"ArcMod is up to date", [NSString stringWithFormat:@"You have %@.", installed ?: @"an unreleased build"]);
+			});
 		});
 	}] resume];
 }
@@ -1042,12 +1059,10 @@ static void ArcModInstallUpdate(void) {
 		// ArcMod to quit, swaps the app (the old one goes to the Trash) and opens the new one. Windows and tabs come back.
 		if (gUpdate) return;
 		NSString *installer = [NSBundle.mainBundle pathForResource:@"arcmod-install" ofType:@"sh"];
-		NSAlert *alert = [NSAlert new];
-		alert.messageText = [NSString stringWithFormat:@"Update ArcMod to %@?", version];
-		alert.informativeText = installer
+		NSAlert *alert = ArcModNewAlert([NSString stringWithFormat:@"Update ArcMod to %@?", version], installer
 			? @"ArcMod downloads the update, then closes and opens again with it. Your windows and tabs come back.\n\n"
 				@"macOS then asks again to let ArcMod use \"Arc Safe Storage\": choose Always Allow."
-			: @"Download the latest ArcMod DMG and replace ArcMod in Applications.";
+			: @"Download the latest ArcMod DMG and replace ArcMod in Applications.");
 		[alert addButtonWithTitle:installer ? @"Update" : @"Download"];
 		[alert addButtonWithTitle:@"Release Notes"];
 		[alert addButtonWithTitle:@"Later"];
@@ -1086,10 +1101,9 @@ static void ArcModInstallUpdate(void) {
 		[gUpdate show];
 		return;
 	}
-	NSAlert *alert = [NSAlert new];
-	alert.messageText = [NSString stringWithFormat:@"Update ArcMod to %@?", version];
-	alert.informativeText = [NSString stringWithFormat:@"Terminal updates the source in %@ and builds the new ArcMod while you keep browsing. "
-		@"Then it asks ArcMod to quit and reopens it. It takes about a minute.", repository];
+	NSAlert *alert = ArcModNewAlert([NSString stringWithFormat:@"Update ArcMod to %@?", version],
+		[NSString stringWithFormat:@"Terminal updates the source in %@ and builds the new ArcMod while you keep browsing. "
+			@"Then it asks ArcMod to quit and reopens it. It takes about a minute.", repository]);
 	[alert addButtonWithTitle:@"Update"];
 	[alert addButtonWithTitle:@"Release Notes"];
 	[alert addButtonWithTitle:@"Later"];
@@ -1109,22 +1123,29 @@ static void ArcModImportFromArc(void) {
 	NSURL *window = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/ArcMod Import.app"];
 	[NSWorkspace.sharedWorkspace openApplicationAtURL:window configuration:[NSWorkspaceOpenConfiguration configuration]
 		completionHandler:^(__unused NSRunningApplication *app, NSError *error) {
-			if (error) dispatch_async(dispatch_get_main_queue(), ^{ ArcModAlert(@"Couldn't open the import window", error.localizedDescription); });
+			if (error) ArcModAsk(^{ ArcModAlert(@"Couldn't open the import window", error.localizedDescription); });
 		}];
 }
 
 // On the first launch of a new install, offer the import once: a fresh ArcMod is empty, and the menu item is easy to
 // miss. "New" is decided before anything creates ArcMod's data folder (ArcModInit) and kept as ArcModImportPending
-// until the offer shows, so quitting early only moves it to the next launch. Test builds can't import (they use
+// until the offer is answered, so quitting before that only moves it to the next launch. Test builds can't import (they use
 // Chromium's test key), so they show the offer only when a live test asks with ArcModOfferImportInTests, and its
 // Import button does nothing there.
 static NSString *const ArcModImportOfferedKey = @"ArcModImportOffered";
 static NSString *const ArcModImportPendingKey = @"ArcModImportPending";
 static BOOL gOfferImport;
 static BOOL gQuitting;
+static NSAlert *gImportOffer; // while it's open
+
+static void ArcModWithdrawImportOffer(void) {
+	NSWindow *offer = gImportOffer.window;
+	[offer.sheetParent endSheet:offer returnCode:NSModalResponseAbort];
+}
 
 static void ArcModImportOfferDone(void) {
 	gOfferImport = NO;
+	ArcModWithdrawImportOffer(); // Import from Arc… was chosen in the menu
 	[NSUserDefaults.standardUserDefaults setBool:YES forKey:ArcModImportOfferedKey];
 	[NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModImportPendingKey];
 }
@@ -1146,29 +1167,48 @@ static void ArcModNoteNewInstall(void) {
 	gOfferImport = fresh && arc;
 }
 
+// A window shows its sheets one after another, so Arc's question about quitting would wait out of sight behind the offer,
+// and Quit would seem to do nothing. The offer makes way for any other sheet, and comes back after it.
+typedef void (*BeginSheetIMP)(id, SEL, NSWindow *, id);
+static BeginSheetIMP gOriginalBeginSheet;
+
+static void ArcModBeginSheet(NSWindow *self, SEL command, NSWindow *sheet, id handler) {
+	if (gImportOffer && gImportOffer.window != sheet && self.attachedSheet == gImportOffer.window) ArcModWithdrawImportOffer();
+	gOriginalBeginSheet(self, command, sheet, handler);
+}
+
 // The importer needs the data ArcMod writes on its first launch (its sidebar), so wait for that, up to a minute, and
 // for a browser window. Otherwise the offer waits for the next launch. Never while ArcMod is quitting.
 static void ArcModOfferImport(int triesLeft) {
 	if (!gOfferImport || gQuitting) return;
 	NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
 	NSString *sidebar = [[support stringByAppendingPathComponent:NSBundle.mainBundle.infoDictionary[@"CFBundleName"]] stringByAppendingPathComponent:@"StorableSidebar.json"];
-	BOOL window = NO;
+	NSWindow *window;
 	for (NSWindow *candidate in NSApp.windows)
-		window |= candidate.visible && [NSStringFromClass(candidate.class) isEqualToString:@"Arc.BrowserWindow"];
-	if (![NSFileManager.defaultManager fileExistsAtPath:sidebar] || !window || NSApp.modalWindow) {
+		if (candidate.visible && [NSStringFromClass(candidate.class) isEqualToString:@"Arc.BrowserWindow"]) window = candidate;
+	if (![NSFileManager.defaultManager fileExistsAtPath:sidebar] || !window || window.attachedSheet || NSApp.modalWindow) {
 		if (triesLeft > 0)
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModOfferImport(triesLeft - 1); });
 		return;
 	}
-	ArcModImportOfferDone();
-	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Bring your Arc over?";
-	alert.informativeText = @"ArcMod can import your spaces, tabs, logins, history and extensions from Arc. "
+	NSAlert *alert = ArcModNewAlert(@"Bring your Arc over?", @"ArcMod can import your spaces, tabs, logins, history and extensions from Arc. "
 		@"It closes while it copies and opens again when it's done. Arc isn't changed.\n\n"
-		@"You can also do this later with ArcMod → Import from Arc….";
+		@"You can also do this later with ArcMod → Import from Arc….");
 	[alert addButtonWithTitle:@"Import…"];
 	[alert addButtonWithTitle:@"Not Now"];
-	if ([alert runModal] == NSAlertFirstButtonReturn && !gQuitting) ArcModImportFromArc();
+	if (!gOriginalBeginSheet) gOriginalBeginSheet = (BeginSheetIMP)ArcModReplaceMethod(window.class, @selector(beginSheet:completionHandler:), (IMP)ArcModBeginSheet);
+	gImportOffer = alert;
+	// A sheet, so the rest of ArcMod goes on, Quit included. If its window closes, nothing is called, and the next launch asks.
+	[alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse answer) {
+		gImportOffer = nil;
+		// Anything else is no answer: another sheet came, or ArcMod is quitting.
+		if (answer != NSAlertFirstButtonReturn && answer != NSAlertSecondButtonReturn) {
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModOfferImport(60); });
+			return;
+		}
+		ArcModImportOfferDone();
+		if (answer == NSAlertFirstButtonReturn) ArcModImportFromArc();
+	}];
 }
 
 #pragma mark - Settings → ArcMod
