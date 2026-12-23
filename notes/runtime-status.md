@@ -79,7 +79,10 @@ that fails without it.
   `--dist`, a partial run, and app changes that aren't the released ones, so also a checkout of `master` with unreleased
   commits. A failed run of the released pair stops it too.
   - Making a release: once the live tests have passed, put the pair in `tested`. `tools/build-dmg.ts` refuses to build a
-    versioned release while it's wrong, and prints the right one.
+    versioned release while it's wrong, and prints the right one. It also refuses when an updater changed since both were
+    last run for real: `bun tools/update-rehearsal/run.ts` does that in about 20 minutes, with a stand-in for GitHub, and
+    records it in `resources/update-rehearsal.json`. An engine that isn't on GitHub yet goes in with `--engine`. The
+    downloaded app asks the real GitHub for the newest version, so those parts need a connection.
   - The value for v0.2.4 is computed from its tag with today's list of files. No checkout can match it, because the
     builder itself counts and has changed since. v0.2.4 has the old builder, so its own checkout still needs
     `--untested`; all of this holds from the next release on.

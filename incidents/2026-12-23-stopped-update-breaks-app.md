@@ -50,7 +50,7 @@ One gap is left. A forced kill or a power cut in exactly the moment between movi
 ### Notice it sooner
 
 - **Done, for this release:** we ran both updaters for real, with a stand-in for GitHub: finished, cancelled, and with a failed download.
-- **Planned:** make that run part of the project, and require it for every release that changes an updater.
+- **Done, after v0.3.0:** that run is part of the project (`tools/update-rehearsal`). A release can't be built if an updater changed since the last full run.
 
 ### Find the cause faster
 
