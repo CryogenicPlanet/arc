@@ -43,8 +43,12 @@ Search again for `BrowserView::GetBrowserViewForBrowser`, `BrowserElementsViews:
 
 - **A link starts ArcMod, and the tabs from before seem gone** (2026-12-23): they aren't. If macOS doesn't bring the windows
   back, only Little Arc opens. Arc's own engine does the same, and the sidebar is back in the next ordinary window. The
-  check used to look for the tabs without opening one. macOS passes the link on in about one start in four on the test
-  Mac, so these checks are often "not tested".
+  check used to look for the tabs without opening one. macOS loses most links that start an app on the test Mac,
+  so these checks are often "not tested". It isn't ArcMod: a bare app loses them too, signed with a certificate or not
+  (14 of 18 and 16 of 18). macOS keeps a list of apps by process ID, and after a week without a restart that list still
+  has old apps under IDs that are in use again. It then ignores the note that a link is coming. The system log says
+  "Attempted to hint an app for which we already have an app" for each of the 9 lost links in a run of 10, and not for
+  the one that arrived. Restarting that Mac should help; not tried.
 - **A page in Safari's engine that outlived its profile** (2026-12-23): found by our own tests, never reported. Leave a
   Netflix or Spotify tab for another tab, come back, and delete its profile: the page went on running and playing sound
   with no window, until ArcMod quit. Closing the tab the ordinary way was never affected. Fixed in `c68d58f`. Not tested:
