@@ -306,6 +306,8 @@ try {
       const quiet = await waitFor(async () => (await audio()).audible === false ? true : undefined, 6);
       if (quiet !== true) return "paused, the tab still shows a speaker";
       await tab.evaluate("void el.play()"); const again = await plays(tab, 0); if (again !== undefined) return `after pause: ${again}`;
+      const { log, sessions } = await music(tab);
+      if (sessions !== 1 || !Array.isArray(log) || log.includes("asked again")) return `more than one key request for the track: ${json(log)}`;
       await tab.evaluate("el.volume = 0"); const silent = await waitFor(async () => (await audio()).audible === false ? true : undefined, 6);
       await tab.evaluate("el.volume = 0.03"); const back = await waitFor(async () => (await audio()).audible === true ? true : undefined, 6);
       if (silent !== true || back !== true) return `volume: ${json([silent, back])}`;
@@ -404,8 +406,9 @@ try {
     });
     await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
     // WebKit takes any license, and fails where the protected part starts. Spotify then skips on, track after track.
-    await step("tracks that stop after a few seconds, one after another, get the question", async () => {
-        const tab = await openTab(`${safari}/music.html?stream&answer=bad&again&lead&skip`);
+    // Then it asks for the key again. Spotify's player doesn't listen any more, so the engine has to notice by itself.
+    for (const [player, query] of [["one that answers each key request", "&again"], ["one that answers only the first, as Spotify's", ""]] as const) await step(`tracks that stop after a few seconds, one after another, get the question (${player})`, async () => {
+      const tab = await openTab(`${safari}/music.html?stream&answer=bad${query}&lead&skip`);
       const asked = await waitFor(question, 75); say("page", await music(tab).catch(() => "gone"));
       if (asked === undefined) { await closeTab(tab.target); return "no question"; }
       const pressed = await probe({ do: "button", window: "", title: "Use Safari's Engine" }); say("pressed", pressed);
