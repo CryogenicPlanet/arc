@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { finalApp, runningAt } from "../build-paths";
 import type { Result } from "./results";
 import { forgetWindows } from "./saved-state";
+import { hasTurn, marked, takeTurn } from "./turn";
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 export type Window = { readonly class: string; readonly title: string; readonly width: number; readonly height: number; readonly sheet: boolean; readonly attached: boolean; readonly fullScreen: boolean; readonly number: number };
@@ -160,7 +161,7 @@ export const endColorPickers = (): void => {
 };
 export const stop = async (): Promise<void> => {
   const pid = processId();
-  if (pid === undefined) return;
+  if (pid === undefined || !hasTurn()) return;
   process.kill(pid, "SIGKILL");
   await waitFor(() => processId() === undefined ? true : undefined, 8);
   await Bun.sleep(400);
@@ -183,6 +184,7 @@ const freePort = async (): Promise<void> => {
 export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean>>; readonly link?: string; readonly googleUpdates?: boolean } = {}, tries = 3): Promise<void> => {
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
+  await takeTurn();
   await stop();
   await freePort();
   if (options.keepData !== true) {
@@ -202,7 +204,7 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   rmSync(appLog, { force: true });
   // `googleUpdates`: leaves Chromium's own background downloads on, as in the everyday app; only for checking those.
   // `link`: started by opening a link, as when another app opens one while the browser isn't running.
-  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, ...(options.link === undefined ? [app] : ["-a", app, options.link]), "--args", "--use-mock-keychain",
+  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, ...(options.link === undefined ? [app] : ["-a", app, options.link]), "--args", marked, "--use-mock-keychain",
     "--no-default-browser-check", "--disable-sync", ...(options.googleUpdates === true ? [] : ["--disable-background-networking"]), "--disable-backgrounding-occluded-windows", `--host-resolver-rules=${rules}`,
     ...(options.debuggingPort === false ? [] : ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`]), "--enable-unsafe-extension-debugging", "--enable-logging=stderr", ...(options.args ?? [])]);
   // Without the port, as the everyday app runs: only a window to wait for, and the checks can't use the page protocol.
