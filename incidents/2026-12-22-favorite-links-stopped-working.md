@@ -10,7 +10,14 @@ We treated it as a SEV-1 at first, because links had stopped working and nobody 
 
 **The maintainer reported it,** on 2026-12-22 at 00:39, with a recording.
 
-Our split view test missed it because it started from a normal tab and only looked at the new page.
+**Why not sooner:** it had been out for two days, since v0.2.0. Our split view test started from a normal tab and only looked at the new page.
+
+**Finding the cause took 1 hour 37 minutes,** for four reasons:
+
+1. **We chased suspects before sorting symptoms.** The list of what worked and what didn't came an hour in, from the person using it. It gave the answer in 15 minutes.
+2. **Our own test triggered the bug, and passed.** It looked at the page that opened, not the tab it came from.
+3. **ArcMod couldn't say what was wrong.** Its errors went nowhere.
+4. **The test Mac was busy** with an engine build.
 
 ## Who is affected
 
@@ -38,22 +45,27 @@ Only that tab breaks. Normal tabs are fine.
 
 ## Structural fixes
 
-- **Done, v0.2.4:** a page on screen that loses its window gets one back within a third of a second.
+### Stop it from happening
+
 - **Done, v0.2.4:** an incognito page is never added to an ordinary window. We found that gap on the way.
-- **Done:** after every group of tests, we check that each page on screen belongs to a window. We also test the tab a link was opened *from*.
-- **Running:** a problem recorder for the maintainer's own build, which can say where a click got lost.
 - **Planned:** tests for the other ways Arc asks for a copy.
 
-## Why it took so long
+### Notice it sooner
 
-It took 1 hour 37 minutes from the report to the cause.
+- **Done:** after every group of tests, we check that each page on screen belongs to a window.
+- **Done:** we also test the tab a link was opened *from*, starting in favorites and pinned tabs.
 
-1. **We chased suspects before sorting symptoms.** The list of what worked and what didn't came an hour in, from the person using it. It gave the answer in 15 minutes.
-2. **Our own test triggered the bug, and passed.** It looked at the page that opened, not the tab it came from.
-3. **The app couldn't say what was wrong.** Its errors went nowhere.
-4. **The test Mac was busy** with an engine build.
+### Find the cause faster
 
-**Next time:** start with what works and what doesn't, and test the tab you started from.
+- **Done, v0.2.4:** ArcMod writes a line to its log when a page has lost its window.
+- **Done:** our guide for incidents now starts with two lists: what works, and what doesn't.
+- **Running:** a problem recorder for the maintainer's own build, which can say where a click got lost.
+
+Nothing is planned for the busy test Mac.
+
+### Do less harm
+
+- **Done, v0.2.4:** a page on screen that loses its window gets one back within a third of a second.
 
 ## Details
 
