@@ -5,6 +5,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreServices/CoreServices.h>
 #import <mach-o/dyld.h>
+#import <mach-o/loader.h>
 #import <sys/xattr.h>
 #import <libproc.h>
 #import <objc/runtime.h>
@@ -1529,10 +1530,20 @@ static void ArcModSettingsShowWindow(id self, SEL command, id sender) {
 	gOriginalSettingsShowWindow(self, command, sender);
 }
 
+// How far macOS moved the app itself in memory. It isn't always the first image: the live tests load their probe before it,
+// and with the probe's own place this found no method where it should be, so the pane was never there to test.
+static intptr_t ArcModAppSlide(void) {
+	for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+		const struct mach_header *header = _dyld_get_image_header(i);
+		if (header && header->filetype == MH_EXECUTE) return _dyld_get_image_vmaddr_slide(i);
+	}
+	return 0;
+}
+
 // Arc 1.168.0's implementations of the methods wrapped here (Ghidra addresses); anything else skips the pane.
 static BOOL ArcModMethodAt(Class owner, SEL selector, uint64_t address) {
 	Method method = owner ? class_getInstanceMethod(owner, selector) : NULL;
-	return method && (uint64_t)method_getImplementation(method) - (uint64_t)_dyld_get_image_vmaddr_slide(0) == address;
+	return method && (uint64_t)method_getImplementation(method) - (uint64_t)ArcModAppSlide() == address;
 }
 
 static void ArcModInstallSettingsPane(void) {
@@ -1900,7 +1911,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		[defaults setBool:YES forKey:@"ArcModLittleArcLinksDefaulted"];
 	}
 	[defaults setDouble:0 forKey:@"datadogTracesSamplingRate"];
-	ArcModLog(@"loaded into %s (main image slide 0x%lx)", _dyld_get_image_name(0), (unsigned long)_dyld_get_image_vmaddr_slide(0));
+	ArcModLog(@"loaded into %@ (main image slide 0x%lx)", NSBundle.mainBundle.executablePath, (unsigned long)ArcModAppSlide());
 	[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidFinishLaunchingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
 		ArcModLog(@"didFinishLaunching, NSApp class = %@", NSStringFromClass([NSApp class]));
 		ArcModInstallHooks();

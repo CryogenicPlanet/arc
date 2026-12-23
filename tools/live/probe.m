@@ -7,6 +7,7 @@
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import "entry-probe.h"
 
 // The probe's execute javascript command, and the answer Arc gave it.
 static NSScriptCommand *javascriptCommand;
@@ -83,6 +84,7 @@ static void popUpContextMenu(NSMenu *menu, SEL command, id event, id view, id fo
   menuItems = [NSMutableArray new];
   NSString *wanted = armedItem;
   armedItem = nil;
+  noteMenu(menu);
   walk(menu, @"", nil, menuItems);
   menuResult = wanted ? @"pressing" : @"listed";
   // Chromium turns "Copy Link to Highlight" on while the menu is open, once the page has made the link.
@@ -427,6 +429,8 @@ static NSDictionary *answer(NSDictionary *request) {
   NSString *action = request[@"do"];
   NSDictionary *fromEngineProbe = engineAnswer(request);
   if (fromEngineProbe) return fromEngineProbe;
+  NSDictionary *entry = entryAnswer(request);
+  if (entry) return entry;
   if ([action isEqual:@"windows"]) {
     NSMutableArray *windows = [NSMutableArray new];
     for (NSWindow *window in NSApp.windows) {

@@ -58,6 +58,18 @@ accepts the ArcMod or validation executable under `build/`.
 | `0x102a75744` | Destroy the temporary optional session, then enter local window creation |
 | `0x102a7cb60` | Keep the Little Arc type check; accept any existing Little Arc |
 | `0x1001af800` | After optional-session cleanup, enter local external URL routing |
+| `0x100078fac` | Address bar: always take the branch for a tab outside a split view, so there is no Share Split View button |
+| `0x1000f59e4` | Menu of a split view's pane: don't add the separator and Share Split View |
+| `0x102e84674`, `0x102e8474c` | Folder menu: don't add Share Folder and the separator below it |
+| `0x102e9a2d8` | Menu of several tabs: build no Share Items, as Arc does for one tab |
+| `0x102e9d674` | Split view in the sidebar: take Arc's own branch past Share Split View and its separator |
+| `0x102ea9b9c`, `0x102ea9d4c` | Space menu: don't add the separator above Share Space, or the item |
+
+The last six rows leave out sharing that needs an account: Arc makes the link on its servers for a signed-in user, and
+without one these items did nothing. Share on one tab opens the Mac's own menu and stays.
+
+**Never turn on the flag `override-super-copy-on-split-views-for-sharable-links`.** It opens another way to the same
+sharing, at `0x10297e744` (in `0x10297de14`), which these patches don't cover.
 
 Actual account/session predicates are unchanged. ArcCore code is unpatched;
 the copied app and its nested code are re-signed as before.
