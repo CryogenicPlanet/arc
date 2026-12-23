@@ -1264,9 +1264,14 @@ static void ArcModOfferImport(int triesLeft) {
 		if (window.sheets.count > 1) ArcModWithdrawImportOffer();
 	}];
 	[NSRunLoop.mainRunLoop addTimer:others forMode:NSRunLoopCommonModes];
-	// A sheet, so the rest of ArcMod goes on, Quit included. If its window closes, nothing is called, and the next launch asks.
+	// If the window closes, AppKit doesn't call the handler below, and the next launch asks. The timer has to end here then,
+	// or it would go on and keep the closed window.
+	id closing = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:window queue:nil
+		usingBlock:^(__unused NSNotification *note) { [others invalidate]; }];
+	// A sheet, so the rest of ArcMod goes on, Quit included.
 	[alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse answer) {
 		[others invalidate];
+		[NSNotificationCenter.defaultCenter removeObserver:closing];
 		gImportOffer = nil;
 		// Anything else is no answer: another sheet came, or ArcMod is quitting.
 		if (answer != NSAlertFirstButtonReturn && answer != NSAlertSecondButtonReturn) {
