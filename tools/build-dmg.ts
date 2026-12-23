@@ -6,6 +6,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, wri
 import { basename, dirname, join, resolve } from "node:path";
 import { stagedApp } from "./build-paths";
 import { chromiumBehind } from "./chromium-current";
+import { appChanges, testedTogether } from "./engine-gate";
+import { engineRelease as pinned } from "./fetch-engine";
 
 const root = join(import.meta.dir, "..");
 
@@ -65,6 +67,9 @@ if (options.engine === "release" && version !== "dev") {
   if (typeof engineRelease.chromium !== "string") throw new Error("resources/engine-release.json has no chromium version");
   const engineTag = `${version}@${engineRelease.chromium}`;
   if (engineRelease.tag !== engineTag) throw new Error(`ArcMod ${version} would ship Arc Engine ${String(engineRelease.tag)}; release Arc Engine ${engineTag} with it`);
+  // Building this release from source without test results only works if the recorded pair is the one in it.
+  const changes = appChanges(root);
+  if (!testedTogether(pinned, changes)) throw new Error(`resources/engine-release.json doesn't record this engine and these changes to Arc as tested together. Once the live tests have passed with them, set "tested" to ${JSON.stringify({ sha256: pinned.sha256, appChanges: changes })}, commit and tag again`);
   const latest = await chromiumBehind(engineRelease.chromium);
   if (latest) throw new Error(`Arc Engine ${String(engineRelease.tag)} is on Chromium ${engineRelease.chromium}, behind Google's stable ${latest}; bump it first (arc-engine ./sync-chromium.sh ${latest})`);
 }

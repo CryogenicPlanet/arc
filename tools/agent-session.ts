@@ -83,6 +83,8 @@ export interface BuildOptions {
   readonly dist?: true;
   // Override the stamped ArcModVersion (e.g. v0.1.0 for release DMGs).
   readonly version?: string;
+  // The checkout that updates this ArcMod, when it's built from a temporary one (tools/release-build.ts).
+  readonly repository?: string;
 }
 
 export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
@@ -96,10 +98,11 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
   let dist = false;
   let untested = false;
   let version: string | undefined;
+  let repository: string | undefined;
   const seen = new Set<string>();
   for (let index = 0; index < args.length; index++) {
     const flag = args[index]!;
-    if (!["--source", "--validation", "--preview", "--agent", "--engine", "--stage-only", "--debug", "--dist", "--untested", "--version"].includes(flag)) {
+    if (!["--source", "--validation", "--preview", "--agent", "--engine", "--stage-only", "--debug", "--dist", "--untested", "--version", "--repository"].includes(flag)) {
       throw new Error(`unrecognized build argument: ${flag}`);
     }
     if (seen.has(flag)) throw new Error(`duplicate build argument: ${flag}`);
@@ -117,6 +120,7 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
     if (!value || value.startsWith("--")) throw new Error(`missing value for ${flag}`);
     if (flag === "--source") source = value;
     else if (flag === "--engine") engine = value;
+    else if (flag === "--repository") repository = value;
     else if (flag === "--version") {
       const trimmed = value.trim();
       if (!trimmed) throw new Error("missing value for --version");
@@ -139,5 +143,6 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
     ...(dist ? { dist: true as const } : {}),
     ...(untested ? { untested: true as const } : {}),
     ...(version === undefined ? {} : { version }),
+    ...(repository === undefined ? {} : { repository }),
   };
 };

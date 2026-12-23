@@ -193,5 +193,7 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
 
 test("Chromium keeps shared Firebase/web backends available to ordinary websites", () => {
   expect(hostResolverRules).toContain("MAP *.arc.net ~NOTFOUND");
-  expect(hostResolverRules).not.toMatch(/firebase|firestore|identitytoolkit|securetoken|launchdarkly|segment|sentry/);
+  expect(hostResolverRules).toContain("MAP *.browserinternal.com ~NOTFOUND");
+  // Websites use Filestack for their own uploads, and people may want to open Dia's site.
+  expect(hostResolverRules).not.toMatch(/firebase|firestore|identitytoolkit|securetoken|launchdarkly|segment|sentry|filestack|diabrowser\.com/);
 });

@@ -41,6 +41,143 @@ changes are listed first. It is not a known-good shortcut baseline.
 - 2026-12-16: pages now take keyboard focus on Arc Engine, so full-screen video works in every tab. Leaving
   full screen while the window is still entering isn't checked live.
 
+## Written 2026-12-22, not run yet
+
+Fixes after v0.2.4. They come from reading Arc's code and AppKit's; no build has run them. Each names the live check
+that fails without it.
+
+- **The first window of a launch with nothing to restore** came after a fixed 3 s (1 s with "restore windows" off).
+  It now opens once four things are true: the launch has ended, macOS calls it a default launch, AppKit is done
+  restoring, and the engine has called `didConnectToNetworkProcess`. AppKit reports a launch as not default in just the
+  cases where another window is coming: it sets one bit when it starts restoring saved windows
+  (`_reopenWindowsAsNecessaryIncludingRestorableState:`) and another when the first Apple event isn't a plain "open"
+  (a link or a file). Those launches keep the clock, so a restored window can't get a second one beside it. Arc keeps
+  the windows AppKit wants restored until that same engine call (0x100115078, the loop at 0x10011b804), so a window can
+  be opened from then on. The clock doesn't ask for a second window within 2 s of the first; it looks again after that. Quitting with only closed windows can leave saved state behind, and then it's the clock again.
+  Checks: "a new install opens its window as soon as Arc is ready", "a restart brings one window, not two" and
+  "opening a link starts the app with one window" (`restarts`). A fresh start of the test app first removes the windows
+  macOS saved for it (`tools/live/saved-state.ts`), or the launch isn't a plain one. On macOS 26 they're in a folder with
+  a random name, found in macOS's own list by the exact bundle ID. If macOS refuses, the run says so.
+- **An update could hang for good.** curl had no limits, and a killed installer left a lock that blocked every later
+  update. The installer (`site/install.sh`) now gives up when it can't connect in 20 s or gets under 1 KB/s for 30 s,
+  its lock names its owner, and the "Downloading…" window has Cancel, which ends the installer and waits until it's
+  gone. The installed app isn't touched before ArcMod has quit, and from then on signals are ignored, so it's never left
+  halfway. Only a power cut or `kill -9` between the two renames could do that: the old app is then next to where it
+  was, as `.ArcMod-old.<number>.app`. If the old app can't be moved back after a failed swap, the alert says where it is and
+  how to get it back. An ArcMod that was closed and opened again during the download, or opened during an install from
+  Terminal, isn't replaced under its user: the update stops and says so. `tools/install.test.ts` runs the real script with stand-ins for curl, hdiutil and
+  the rest. An update uses the installer inside the *old* app, so this helps from the release after the one it ships in.
+  No live check covers the window: with a `--dist` build whose `ArcModVersion` is older than the newest release, choose
+  ArcMod → Update to vX, press Update, then Cancel while it downloads. The window has to close within a few seconds, no
+  `arcmod-install.sh` or `curl` may still run, nothing named `.ArcMod-*` may be left, and Update has to work again.
+
+- **Building from source needed `--untested`.** The builder asked for live test results, which stay on the Mac that ran
+  them. A checkout of a release now builds without them: `tested` in `resources/engine-release.json` records which engine
+  (its SHA-256) and which app (a hash of everything of ArcMod's own that ends up in it, `appFiles` in
+  `tools/engine-gate.ts`) went through the live tests together, and both have to match. Everything else needs a passing
+  full run on that Mac or `--untested`, and the message says what's missing: another engine, one that was just pinned,
+  `--dist`, a partial run, and app changes that aren't the released ones, so also a checkout of `master` with unreleased
+  commits. A failed run of the released pair stops it too.
+  - Making a release: once the live tests have passed, put the pair in `tested`. `tools/build-dmg.ts` refuses to build a
+    versioned release while it's wrong, and prints the right one.
+  - The value for v0.2.4 is computed from its tag with today's list of files. No checkout can match it, because the
+    builder itself counts and has changed since. v0.2.4 has the old builder, so its own checkout still needs
+    `--untested`; all of this holds from the next release on.
+  - `tools/update.ts` moves a checkout that can to the release, and builds there. If the checkout has more than the
+    release (later commits, changed or new files), it builds the release in a temporary worktree
+    (`build/release-source`, `tools/release-build.ts`) that's removed afterwards, also after a failure, Ctrl-C or a closed
+    Terminal window. The checkout, its branch and its files stay as they are, and ArcMod keeps updating from it. Changes
+    that were only in that checkout aren't in the updated ArcMod.
+  - Check, in a fresh clone of a release with no `build/live-tests`: `bun tools/build-mod.ts --engine release --stage-only
+    --debug` has to build. With one line changed in `mods/`, it has to refuse, and `bun tools/update.ts` with an older
+    ArcMod still has to update to the release.
+
+- **alert() and confirm() on a page in Safari's engine stopped every window**, because they ran as app-modal alerts. They
+  are sheets on the window the page is in now, a sign-in pop-up's own window included.
+  - The sheet says who asks, in Chromium's words, as in Arc's other tabs: "netflix.com says", or "An embedded page at … says" for a
+    frame from another site. (Safari's words are "From “netflix.com”:".) A very long text is cut, so the buttons stay on
+    the screen.
+  - One from a tab that isn't shown waits until it is, as in Safari, and an open one goes and comes back with its tab. A
+    tab counts as shown when its view is in a visible window and not hidden, as Chromium decides it.
+  - From the third dialog of one page load on, it offers "Prevent this page from creating additional dialogs", also
+    Chromium's words. A stopped page hears Cancel, half a second late, so an endless loop doesn't keep the app busy.
+  - If the tab, the window or the page's process goes first, or the page is replaced, it hears Cancel: WebKit raises an
+    exception when a dialog is never answered. Quit isn't blocked by one. Closing a sign-in pop-up now ends its page, which
+    used to keep running unseen.
+  - Checks: "a page's dialog in Safari's engine is a sheet that names its site, and closing the tab answers it", "a dialog
+    from a background tab …" and "a page in Safari's engine that keeps asking can be stopped". Not covered by a check: two
+    pages in a split asking at once, a pop-up's dialog, and closing the window. prompt() was never handled and still
+    answers null.
+
+- **Deleting a profile left its Netflix, Spotify and other logins from Safari's engine on disk.** Arc deletes a profile
+  with `-[ArcBrowserApplication deleteBrowserContext:error:]`, but that only starts it: Chromium closes the profile's tabs
+  first and keeps the profile when someone stays on a page with unsaved changes. So ArcMod waits until the profile is off
+  the engine's list (`availableBrowserContextAttributes`, for 2 minutes, and whenever Arc asks for that list). Then it
+  closes that profile's pages in Safari's engine, empties their WebKit data store and removes it. The first list after a
+  launch settles what an earlier session left: a profile that's gone loses its logins, and one that's still there keeps
+  them and isn't waited for any more.
+  - WebKit refuses to remove a store that's in use, so ArcMod tries for 30 s and again 10 s after each launch
+    (`ArcModSafariStreamingRemovedStores` lists what's left). Before macOS 14 all profiles share one store, which stays.
+  - Checks: "a profile whose deletion is called off at "Leave site?" keeps its logins in Safari's engine" and "deleting a
+    profile deletes its logins in Safari's engine, also with a page open there". They move the test app's space to a new
+    profile by editing `StorableSidebar.json` and call the engine directly, as Arc's settings do last. Arc first moves the
+    profile's tabs elsewhere, and the checks don't. If Arc itself trips over a space whose profile is gone, that's the
+    check's doing.
+- **Clear Browsing Data left the logins in Safari's engine.** Arc opens Chromium's own page for it, so the app never
+  learned what was cleared. Arc Engine now says so once Chromium is done (`ArcModBrowsingDataCleared`: the profile's
+  folder, site data, cache, and since when; from the release after v0.2.4), and ArcMod clears the same from that profile's
+  store, also if nothing has opened the store in this session. With an older engine nothing changes.
+  - "Cached images and files" is WebKit's disk, memory and offline application cache. "Cookies and other site data" is
+    everything else it keeps, so also the files a site stores by itself, as in Chromium.
+  - What's to be deleted is saved first (`ArcModSafariStreamingClearing`) and taken off the list when it's done, so a quit
+    halfway finishes at the next launch.
+  - Pages whose site lost something start over, and their sign-in pop-ups close. Others go on, also after the cache alone,
+    because a film would stop. Which sites lose something shows only once it's deleted. So ArcMod deletes, ends those
+    pages, and deletes again with whatever they wrote in between. Then it opens their address anew, without the part after
+    "#": a reload could send a sign-in form again, and that part can hold a sign-in. Their back list starts empty.
+  - A range like "Last hour" leaves older cookies in Chromium, and ArcMod brings a site's cookies over when Safari's engine
+    has none. That could undo the deletion, so ArcMod keeps the time of it for that profile
+    (`ArcModSafariStreamingNoCopyBefore`, no site names) and brings over only newer cookies, until someone deletes "All
+    time". That needs `arcmodCreationDate` on the engine's cookies. Without it, none are brought over. WebKit counts from
+    when a cookie arrived in Safari's engine, so one brought over in the last hour goes too, even if Chromium's own is
+    older. In both cases people sign in once more.
+  - Before macOS 14 all profiles share one store, so clearing in one signs the others out of those sites too. The sign-in
+    is the same one, and leaving it where someone just deleted it would be worse. It's ArcMod's own store, not Safari's or
+    another app's.
+  - Checks: "Delete browsing data also deletes a profile's logins in Safari's engine, and only what was chosen", "a sign-in
+    deleted from Safari's engine doesn't come back from Chromium", "Delete browsing data starts a page in Safari's engine
+    over if its site lost something, and only then" and "logins that were being deleted when ArcMod quit are gone at the
+    next launch". The first and third ask Chromium's page to delete, as its button does, and fail with an engine that
+    doesn't report it. The second posts the report itself, since a test can't make an old cookie in Chromium. The old
+    cookies in WebKit are made with the date they carry (`Created`); if macOS ignores it, the first check says it checked
+    nothing.
+
+- **Arc's bug reports and performance traces could leave the Mac**, because three of the company's services weren't on
+  the blocked list. They are now; `notes/local-mode.md` says what Arc uses each for. Unit tests cover the list and the
+  refusal. No live check: Arc only sends either when someone uses its bug reporter or records a trace.
+
+- **Nothing checked that Safe Browsing works.** Chromium gets its lists from Google with the key Arc's executable sets
+  (`GOOGLE_API_KEY`, 0x100003138). If Google ever refuses it, warnings stop without a sign. The live tests couldn't notice:
+  the harness starts the app with `--disable-background-networking`, which turns list updates off. The new group
+  `Safe Browsing` starts it without that switch (`start({ googleUpdates: true })`), and with Chromium's
+  `--safebrowsing-fast-initial-lists-update`, which asks for the first list after 10 to 20 s instead of 1 to 5 minutes and
+  changes nothing else. It then opens Google's harmless test page until the red warning is on screen, for up to 3 minutes,
+  and checks that an ordinary page still opens. It's part of the normal run, so that run needs the internet now; without
+  it, the check fails and says so. To see it fail, start it without `googleUpdates`.
+
+Two reports turned out wrong when checked against the code. Each has a live check now, not run yet, that would show it:
+
+- **"Copy URL as Quote copies an arc.net link": it doesn't.** The command writes `"quote"`, an empty line and the page's
+  own address with a text fragment to the clipboard first (0x1003e1a70, 0x1003e1c78). Then it asks Arc's server for a
+  short link (0x1003e1cec), and only an answer would replace the clipboard (0x1003e230c). That server is blocked, so the
+  error path (0x1003e24c4) leaves it alone. The arc.net address at 0x1003e2554 is only the preview picture in the command
+  bar's tooltip. With nothing selected the command does nothing. Check: "Copy URL as Quote copies the selected text and
+  the page's own address" (`Edit > Copy`).
+- **"Clicking the Dock icon does nothing when the only window is minimized": AppKit brings it back.** Arc's handler
+  always returns YES (0x1002300ec), and then `-[NSApplication _handleAEReopen:]` restores a minimized window if no other
+  window is open. That fails only when some other ordinary window is visible. Check: "clicking the Dock icon brings back a
+  minimized window" (`Arc without an account`).
+
 ## Agent sessions
 
 `--agent <slug>` creates separate app/data/preferences ownership and routes

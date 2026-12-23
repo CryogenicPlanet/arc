@@ -9,6 +9,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { everydayApp, flagValue, runningAt, stagedApp, swapInStagedApp } from "./build-paths";
+import { buildFromRelease } from "./release-build";
 
 const root = join(import.meta.dir, "..");
 const RELEASES = "https://api.github.com/repos/CryogenicPlanet/arc/releases?per_page=50";
@@ -100,12 +101,13 @@ const update = async (args: ReadonlySet<string>): Promise<void> => {
   }
   console.log(needsSource
     ? `ArcMod ${latest.tag} is available. Release notes: ${latest.url}`
-    : `The source is at ${latest.tag}, but the built ArcMod is older; rebuilding.`);
+    : `The source has ${latest.tag}, but the built ArcMod is older; rebuilding.`);
   if (args.has("--check")) return;
 
   if (needsSource) {
     const branch = git("rev-parse", "--abbrev-ref", "HEAD").out;
-    if (branch !== "master") throw new Error(`check out master first (this checkout is on ${branch})`);
+    // "HEAD": the README's checkout of a release, which can move on to the next one.
+    if (branch !== "master" && branch !== "HEAD") throw new Error(`check out master first (this checkout is on ${branch})`);
     if (git("status", "--porcelain", "--untracked-files=no").out) throw new Error("this checkout has local changes; commit or stash them first");
     if (!git("merge-base", "--is-ancestor", "HEAD", latest.tag).ok) {
       throw new Error(`${branch} has commits that aren't in ${latest.tag}; update it yourself (git merge ${latest.tag})`);
@@ -117,8 +119,15 @@ const update = async (args: ReadonlySet<string>): Promise<void> => {
   }
 
   const engine = builtEngine();
-  run(["bun", "tools/build-mod.ts", "--stage-only", ...(target.debug ? ["--debug"] : []), ...(engine === "arc" ? [] : ["--engine", engine])],
-    `build ArcMod (${engine === "arc" ? "Arc's engine" : `engine: ${engine}`})`);
+  const build = ["bun", "tools/build-mod.ts", "--stage-only", ...(target.debug ? ["--debug"] : []), ...(engine === "arc" ? [] : ["--engine", engine])];
+  const what = `build ArcMod (${engine === "arc" ? "Arc's engine" : `engine: ${engine}`})`;
+  // More commits or changed files here haven't been tested with the release, and the builder would refuse them.
+  const isRelease = git("rev-parse", "HEAD").out === git("rev-parse", `${latest.tag}^{commit}`).out && git("status", "--porcelain").out === "";
+  if (isRelease) run(build, what);
+  else {
+    console.log(`• ${what}, from ${latest.tag} in a temporary folder, because this checkout has more than that release`);
+    await buildFromRelease(root, latest.tag, [...build, "--version", latest.tag, "--repository", root], stagedApp(APP));
+  }
   if (arcModRunning()) {
     if (args.has("--quit-arcmod")) {
       console.log("• asking ArcMod to quit (confirm in ArcMod if it asks)");

@@ -3,6 +3,7 @@
 // Commands arrive as JSON in $ARCMOD_PROBE/in and answers go to $ARCMOD_PROBE/out, one at a time.
 // The test build gets a clipboard of its own, and page context menus are answered without opening.
 #import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -84,7 +85,13 @@ static void popUpContextMenu(NSMenu *menu, SEL command, id event, id view, id fo
   armedItem = nil;
   walk(menu, @"", nil, menuItems);
   menuResult = wanted ? @"pressing" : @"listed";
-  if (wanted) menuResult = walk(menu, @"", wanted, nil) ? @"pressed" : @"missing";
+  // Chromium turns "Copy Link to Highlight" on while the menu is open, once the page has made the link.
+  BOOL pressed = wanted && walk(menu, @"", wanted, nil);
+  for (int tries = 0; wanted && !pressed && tries < 20; tries++) {
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    pressed = walk(menu, @"", wanted, nil);
+  }
+  if (wanted) menuResult = pressed ? @"pressed" : @"missing";
 }
 
 static BOOL isFocused(NSWindow *self, SEL command) { return self == focusedWindow; }
@@ -157,6 +164,7 @@ static void dismissDialogs(void) {
   }
 }
 
+#include "callback-probe.m"
 // The colors a person would see in a window, as a grid of "rrggbb". An app may always look at its own windows. The
 // function is gone from newer SDKs but not from macOS.
 static NSArray *look(NSWindow *window) {
@@ -295,6 +303,66 @@ static NSDictionary *copyDuringChange(NSString *address) {
 static NSDictionary *browserState(id page) {
   SEL state = NSSelectorFromString(@"arcmodBrowserState");
   return ([page respondsToSelector:state] ? ((id (*)(id, SEL))objc_msgSend)(page, state) : nil) ?: @{};
+}
+
+// A new Chromium profile, its deletion with the engine call that Arc's settings use, and its logins in Safari's engine.
+// The engine doesn't look at the object these are sent to.
+static NSString *newProfile;
+static NSNumber *safariStoreExists, *safariLogins; // nil: not looked yet
+static NSArray *safariCookies;                    // each cookie's name, and its age in seconds
+static NSInteger clearings = -1;                  // what the engine said it cleared since "listen"
+static NSDictionary *safariData(NSDictionary *request) API_AVAILABLE(macos(14.0)) {
+  id application = [NSClassFromString(@"ArcBrowserApplication") alloc];
+  NSString *step = request[@"step"], *profile = request[@"profile"];
+  if ([step isEqual:@"make"]) {
+    SEL create = NSSelectorFromString(@"createBrowserContext:isHidden:type:completion:error:");
+    if (![application respondsToSelector:create]) return @{};
+    ((BOOL (*)(id, SEL, NSString *, BOOL, NSUInteger, void (^)(id), NSError **))objc_msgSend)(application, create, @"Live test", NO, 0, ^(id context) {
+      newProfile = [[context valueForKey:@"id"] valueForKey:@"directoryBasename"];
+    }, NULL);
+  }
+  if ([step isEqual:@"delete"])
+    return @{@"deleted": @(((BOOL (*)(id, SEL, NSString *, NSError **))objc_msgSend)(application, NSSelectorFromString(@"deleteBrowserContext:error:"), profile, NULL))};
+  if ([step isEqual:@"listen"] && clearings < 0) {
+    clearings = 0;
+    [NSNotificationCenter.defaultCenter addObserverForName:@"ArcModBrowsingDataCleared" object:nil queue:nil usingBlock:^(NSNotification *note) { (void)note; clearings++; }];
+  }
+  // As if Chromium had deleted the last hour's site data, but kept its own cookies because they're older.
+  if ([step isEqual:@"cleared"])
+    [NSNotificationCenter.defaultCenter postNotificationName:@"ArcModBrowsingDataCleared" object:nil
+      userInfo:@{@"profile": request[@"profile"], @"siteData": @YES, @"cache": @NO, @"since": [NSDate dateWithTimeIntervalSinceNow:-3600]}];
+  // A cookie for the test site, as if it had been set `age` seconds ago.
+  if ([step isEqual:@"put"]) {
+    NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:@{NSHTTPCookieDomain: @"127.0.0.1", NSHTTPCookiePath: @"/", NSHTTPCookieName: request[@"name"], NSHTTPCookieValue: @"1",
+      NSHTTPCookieExpires: [NSDate dateWithTimeIntervalSinceNow:86400], @"Created": @(CFAbsoluteTimeGetCurrent() - [request[@"age"] doubleValue])}];
+    WKWebsiteDataStore *data = [WKWebsiteDataStore dataStoreForIdentifier:[[NSUUID alloc] initWithUUIDString:request[@"store"]]];
+    [data.httpCookieStore setCookie:cookie completionHandler:^{ (void)data; }];
+  }
+  if ([step isEqual:@"look"]) {
+    safariStoreExists = safariLogins = nil;
+    safariCookies = nil;
+    NSUUID *store = [[NSUUID alloc] initWithUUIDString:request[@"store"]];
+    [WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *identifiers) {
+      safariStoreExists = @(store && [identifiers containsObject:store]);
+      // Asking for a store makes it, so only for one that's there.
+      if (!safariStoreExists.boolValue && !request[@"make"]) { safariCookies = @[]; safariLogins = @0; return; }
+      WKWebsiteDataStore *data = [WKWebsiteDataStore dataStoreForIdentifier:store];
+      [data.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+        (void)data;
+        NSMutableArray *found = [NSMutableArray new];
+        for (NSHTTPCookie *cookie in cookies) [found addObject:@{@"name": cookie.name, @"age": @(CFAbsoluteTimeGetCurrent() - [cookie.properties[@"Created"] doubleValue])}];
+        safariCookies = found;
+        safariLogins = @([[cookies valueForKey:@"name"] containsObject:@"login"]);
+      }];
+    }];
+  }
+  NSArray *profiles = ((NSArray *(*)(id, SEL))objc_msgSend)(application, NSSelectorFromString(@"availableBrowserContextAttributes"));
+  return @{@"profile": newProfile ?: @"", @"profiles": [profiles valueForKey:@"directoryBasename"] ?: @[], @"exists": safariStoreExists ?: NSNull.null, @"login": safariLogins ?: NSNull.null, @"cookies": safariCookies ?: @[], @"clearings": @(clearings)};
+}
+
+static void addTexts(NSView *view, NSMutableArray *texts) {
+  if ([view isKindOfClass:NSTextField.class] && ((NSTextField *)view).stringValue.length) [texts addObject:((NSTextField *)view).stringValue];
+  for (NSView *child in view.subviews) addTexts(child, texts);
 }
 
 static NSDictionary *answer(NSDictionary *request) {
@@ -528,8 +596,24 @@ static NSDictionary *answer(NSDictionary *request) {
     id answers = [NSApp targetForAction:NSSelectorFromString(@"copyAction:") to:nil from:nil];
     return @{@"focused": @(took), @"window": NSStringFromClass(focusedWindow.class), @"keyboard": NSStringFromClass(focusedWindow.firstResponder.class) ?: @"", @"copy": answers ? NSStringFromClass([answers class]) : @"nothing"};
   }
+  if ([action isEqual:@"safariData"]) {
+    if (@available(macOS 14.0, *)) return safariData(request);
+    return @{@"old": @YES};
+  }
+  // What the sheet on a window says.
+  if ([action isEqual:@"sheet"]) {
+    NSMutableArray *texts = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) if (window.visible && window.attachedSheet) addTexts(window.attachedSheet.contentView, texts);
+    return @{@"texts": texts};
+  }
+  if ([action isEqual:@"minimize"]) {
+    for (NSWindow *window in NSApp.windows) if (window.visible && [NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) {
+      [window miniaturize:nil];
+      return @{@"number": @(window.windowNumber)};
+    }
+  }
   if ([action isEqual:@"dismiss"]) dismissDialogs();
-  return @{};
+  return callbackAnswer(request);
 }
 
 __attribute__((constructor)) static void start(void) {

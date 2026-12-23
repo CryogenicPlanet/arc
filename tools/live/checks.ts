@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { connect } from "../playwright-arcmod";
 import type { Json as Message } from "../tab-proxy";
-import { addSpace, attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
+import { addSpace, appSaid, attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
+import { callbackGroups } from "./callback-checks";
+import { devToolsGroups } from "./devtools-checks";
 import { playwrightSession, reference, type PlaywrightSession } from "./playwright";
 import type { Result } from "./results";
 import type { Window } from "./harness";
@@ -662,6 +664,10 @@ const ask = async (background: Page, code: string): Promise<{ readonly answer: s
   const answer = isRecord(reply.result) && reply.result.value !== undefined ? String(reply.result.value) : `no answer (${JSON.stringify(reply.error ?? reply.exceptionDetails ?? reply.result ?? "nothing came back")})`;
   return { answer, extra };
 };
+export const askTestExtension = async (code: string): Promise<string> => {
+  const background = await worker();
+  try { return (await ask(background, code)).answer; } finally { background.close(); }
+};
 // What Chromium changes by itself while a tab is open has to reach the app, and mustn't take away what it already has.
 const tabState: Group = { name: "what a tab shows", run: async (site, report) => {
   const red = 100; // an icon in the sidebar has about 900 pixels
@@ -831,6 +837,15 @@ const extensions: Group = { name: "extensions", run: async (site, report) => {
   }
 } };
 
+// Chromium's page for deleting browsing data, with its dialog open.
+const clearDataPage = async (): Promise<Page & { readonly target: Target } | undefined> => {
+  const page = await openTab("chrome://settings/clearBrowserData").catch(() => undefined);
+  const target = page?.target ?? (await targets()).find((candidate) => candidate.url.includes("clearBrowserData"));
+  if (target === undefined) return undefined;
+  const settings = page ?? { ...await attach(target.webSocketDebuggerUrl), target };
+  await Bun.sleep(1500);
+  return settings;
+};
 const pageClick = async (page: Page): Promise<void> => {
   for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: 60, y: 60, button: "left", clickCount: 1 });
 };
@@ -942,6 +957,232 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     await tell(`set URL of active tab of front window to "${site.url}/color/20c040"`);
     if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after the tab went to another site";
     return await onScreen("20c040", 0.5) ? undefined : "the other site doesn't show after the Safari view left";
+  }));
+  const stream = `${site.url}/color/20c0a0?stream&safari=a020c0`;
+  const sheet = async (): Promise<Window | undefined> => (await windows()).find((window) => window.sheet && /Alert/.test(window.class));
+  const sheetGone = async (): Promise<boolean> => await waitFor(async () => await sheet() === undefined ? true : undefined, 5) === true;
+  const press = async (title: string): Promise<boolean> => { const pressed = (await probe({ do: "button", window: "", title }))?.pressed; return pressed === true || pressed === 1; };
+  const safariPage = async (more = ""): Promise<boolean> => {
+    await tell(`tell front window to make new tab with properties {URL:"${stream}${more}"}`);
+    return await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 15) === true;
+  };
+  const paint = (color: string): string => `document.documentElement.style.background=document.body.style.background=${color}`;
+  // They were alerts that stopped the whole app. WebKit ends the app if a page's dialog is never answered, as when its tab
+  // closes first.
+  report(await watch("a page's dialog in Safari's engine is a sheet that names its site, and closing the tab answers it", async () => {
+    const ask = async (script: string): Promise<string | undefined> => {
+      await probe({ do: "webkit", script: `setTimeout(()=>{${script}},0)` });
+      if (await waitFor(sheet, 5) !== undefined) return undefined;
+      const alert = (await windows()).some((window) => /Alert/.test(window.class));
+      await probe({ do: "dismiss" });
+      return alert ? "the dialog isn't a sheet, so it stops every window" : "no dialog";
+    };
+    if (!await safariPage()) return "no Safari view over the tab";
+    for (const [button, color] of [["OK", "20c040"], ["Cancel", "c08020"]] as const) {
+      const problem = await ask(paint("confirm('Sure?')?'#20c040':'#c08020'"));
+      if (problem !== undefined) return problem;
+      const texts = JSON.stringify((await probe({ do: "sheet" }))?.texts ?? []);
+      if (!texts.includes(`${new URL(site.url).host} says`) || !texts.includes("Sure?")) return `the dialog says ${texts}`;
+      if (!await press(button)) return `the dialog has no ${button} button`;
+      if (!await onScreen(color, 0.5)) return `the page didn't hear ${button}`;
+    }
+    const problem = await ask("alert('Still here')");
+    if (problem !== undefined) return problem;
+    await tell("close active tab of front window");
+    return await sheetGone() ? undefined : "the dialog stayed after its tab closed";
+  }));
+  // Over another tab it would look like that page's, and block the window.
+  report(await watch("a dialog from a background tab in Safari's engine waits for its tab, and goes and comes back with it", async () => {
+    const choose = async (part: string): Promise<void> => { await tell(`tell front window to tell (first tab whose URL contains "${part}") to select`); };
+    if (!await safariPage("&behind")) return "no Safari view over the tab";
+    // Green only if the page was in the background when it asked.
+    await probe({ do: "webkit", script: `setTimeout(()=>{const then=document.visibilityState;alert('From behind');${paint("then==='hidden'?'#20c040':'#c08020'")}},4000)` });
+    (await openTab(`${site.url}/color/c02060?front`)).close();
+    if (!await onScreen("c02060", 0.5)) return "the other tab isn't on screen";
+    await Bun.sleep(7000);
+    if (await sheet() !== undefined) return "the dialog is over another tab";
+    await choose("&behind");
+    if (await waitFor(sheet, 5) === undefined) return "the dialog didn't come when its tab did";
+    await choose("?front");
+    if (!await sheetGone()) return "the open dialog stayed over another tab";
+    if (!await onScreen("c02060", 0.5)) return "the other tab isn't on screen after the dialog left";
+    await choose("&behind");
+    if (await waitFor(sheet, 5) === undefined) return "the dialog didn't come back with its tab";
+    if (!await press("OK")) return "the dialog has no OK button";
+    if (await onScreen("20c040", 0.5)) return undefined;
+    return await onScreen("c08020", 0.5) ? "the page wasn't in the background when it asked, so this checked nothing" : "the page didn't hear OK";
+  }));
+  report(await watch("a page in Safari's engine that keeps asking can be stopped", async () => {
+    if (!await safariPage("&asks")) return "no Safari view over the tab";
+    await probe({ do: "webkit", script: `setTimeout(()=>{for(let i=1;i<=9;i++)alert('Number '+i);${paint("'#20c040'")}},0)` });
+    const number = async (wanted: number): Promise<boolean> => await waitFor(async () => JSON.stringify((await probe({ do: "sheet" }))?.texts ?? []).includes(`Number ${wanted}`) ? true : undefined, 5) === true;
+    for (const turn of [1, 2]) if (!await number(turn) || !await press("OK")) return `dialog ${turn} didn't come`;
+    if (!await number(3)) return "dialog 3 didn't come";
+    if (!await press("Prevent this page from creating additional dialogs")) return "the third dialog doesn't offer to stop them";
+    if (!await press("OK")) return "the dialog has no OK button";
+    if (!await onScreen("20c040", 0.5)) return "the page is still waiting";
+    return await sheet() === undefined ? undefined : "another dialog came";
+  }));
+  // Up to v0.2.4 the logins of a deleted profile stayed on disk. Arc's settings make the same engine call.
+  await start({ settings: { ArcModStreamingTestSite: true } });
+  type Logins = { readonly exists: boolean; readonly login: boolean; readonly profiles: readonly unknown[] };
+  const made = await probe({ do: "safariData", step: "make" });
+  const profile = made?.old !== undefined ? undefined : await waitFor(async () => { const name = (await probe({ do: "safariData", step: "state" }))?.profile; return typeof name === "string" && name !== "" ? name : undefined; }, 15);
+  const moved = profile === undefined ? undefined : await useProfile(profile).then(() => undefined, (error: unknown) => `ArcMod didn't start with its space in the new profile: ${String(error)}`);
+  const storeOf = (name: string): string | undefined => new RegExp(`"?${name}"? = "?([0-9A-F-]{36})`).exec(output(["defaults", "read", bundleId, "ArcModSafariStreamingStores"]))?.[1];
+  const known = { store: "" };
+  const logins = async (): Promise<Logins | undefined> => {
+    await probe({ do: "safariData", step: "look", store: known.store });
+    return await waitFor(async () => {
+      const now = await probe({ do: "safariData", step: "state" });
+      return now !== undefined && typeof now.exists === "boolean" && now.login !== null && Array.isArray(now.profiles) ? { exists: now.exists, login: now.login === true || now.login === 1, profiles: now.profiles } : undefined;
+    }, 5);
+  };
+  const deleteProfile = async (): Promise<boolean> => { const started = (await probe({ do: "safariData", step: "delete", profile: profile ?? "" }))?.deleted; return started === true || started === 1; };
+  report(await watch("a profile whose deletion is called off at \"Leave site?\" keeps its logins in Safari's engine", async () => {
+    if (made?.old !== undefined) return undefined; // before macOS 14 all profiles share one store
+    if (profile === undefined) return "the test couldn't make a profile";
+    if (moved !== undefined) return moved;
+    if (!await safariPage("&login")) return "no Safari view over the tab";
+    known.store = await waitFor(() => storeOf(profile), 10) ?? "";
+    if (known.store === "") return "the page didn't open in the new profile, so this checked nothing";
+    await probe({ do: "webkit", script: "document.cookie='login=1;max-age=3600'" });
+    if (await waitFor(async () => (await logins())?.login === true ? true : undefined, 10) === undefined) return "the test couldn't sign in";
+    const asking = await openTab(`${site.url}/menu?asks`);
+    await asking.send("Page.enable");
+    await asking.evaluate("addEventListener('beforeunload',window.stay=e=>e.preventDefault());1");
+    await pageClick(asking);
+    if (!await deleteProfile()) return "the engine refused to delete the profile";
+    await Bun.sleep(1500);
+    const answered = await asking.send("Page.handleJavaScriptDialog", { accept: false });
+    if ("error" in answered) return "the page wasn't asked whether to leave, so this checked nothing";
+    await Bun.sleep(5000);
+    const after = await logins();
+    await asking.evaluate("removeEventListener('beforeunload',window.stay);1");
+    asking.close();
+    await closeTab(asking.target);
+    if (after?.profiles.includes(profile) !== true) return "the profile is gone although the person stayed on the page";
+    return after.login ? undefined : "the profile is still there, but its logins are gone";
+  }));
+  // Its tab in Safari's engine is still open, so the store is in use.
+  report(await watch("deleting a profile deletes its logins in Safari's engine, also with a page open there", async () => {
+    if (made?.old !== undefined) return undefined;
+    if (profile === undefined || known.store === "") return "the test has no profile with logins";
+    if ((await logins())?.login !== true) return "the logins were gone before the profile was deleted";
+    if (!await deleteProfile()) return "the engine refused to delete the profile";
+    if (await waitFor(async () => (await logins())?.profiles.includes(profile) === false ? true : undefined, 15) === undefined) return "the profile wasn't deleted";
+    return await waitFor(async () => (await logins())?.exists === false ? true : undefined, 45) === true ? undefined : "the profile's logins are still on disk";
+  }));
+  // Chromium's own page for it knew nothing of Safari's engine. Needs an Arc Engine that reports it, so after v0.2.4.
+  const stores = { first: crypto.randomUUID().toUpperCase(), second: crypto.randomUUID().toUpperCase() };
+  if (made?.old === undefined) {
+    // Two profiles that used Safari's engine in an earlier session. The app hasn't opened their data yet.
+    await start({ settings: { ArcModStreamingTestSite: true } });
+    await quit();
+    output(["defaults", "write", bundleId, "ArcModSafariStreamingStores", "-dict", "Profile 1", stores.second]);
+    output(["defaults", "write", bundleId, "ArcModSafariStreamingStore", stores.first]);
+    await start({ keepData: true });
+    await probe({ do: "safariData", step: "listen" });
+  }
+  const put = async (store: string, name: string, age = 0): Promise<void> => { await probe({ do: "safariData", step: "put", store, name, age }); };
+  type Kept = { readonly name: string; readonly age: number };
+  const cookiesIn = async (store: string): Promise<readonly Kept[]> => {
+    await probe({ do: "safariData", step: "look", store, make: true });
+    return await waitFor(async () => {
+      const now = await probe({ do: "safariData", step: "state" });
+      return now !== undefined && now.login !== null && Array.isArray(now.cookies) ? now.cookies.flatMap((cookie: unknown) => isRecord(cookie) ? [{ name: String(cookie.name), age: Number(cookie.age) }] : []) : undefined;
+    }, 5) ?? [];
+  };
+  const names = async (store: string): Promise<string> => (await cookiesIn(store)).map((cookie) => cookie.name).toSorted().join(" ");
+  const becomes = async (store: string, wanted: string): Promise<boolean> => await waitFor(async () => await names(store) === wanted ? true : undefined, 10) === true;
+  const reports = async (): Promise<number> => Number((await probe({ do: "safariData", step: "state" }))?.clearings);
+  // What the page's Delete button does, with the kinds of data and the time range from its menu.
+  const lastHour = 0, allTime = 4;
+  const deleteData = async (kind: "browsing_history" | "cache" | "cookies", period: number): Promise<string | undefined> => {
+    const before = await reports();
+    const page = await clearDataPage();
+    if (page === undefined) return "Chromium's page for it didn't open";
+    await page.evaluate(`import('chrome://resources/js/cr.js').then(cr=>cr.sendWithPromise('clearBrowsingData',['browser.clear_data.${kind}'],${period})).then(()=>{window.outcome='done'},e=>{window.outcome=String(e)});1`);
+    const outcome = await waitFor(async () => { const now = await page.evaluate("window.outcome"); return typeof now === "string" ? now : undefined; }, 20);
+    page.close();
+    await closeTab(page.target);
+    if (outcome !== "done") return `Chromium didn't delete the ${kind}: ${outcome ?? "no answer"}`;
+    await Bun.sleep(1500);
+    const reported = await reports() - before;
+    if (kind === "browsing_history") return reported === 0 ? undefined : "deleting only the history was reported to the app";
+    return reported === 1 ? undefined : `the engine reported it ${reported} times (an engine up to v0.2.4 never does)`;
+  };
+  report(await watch("Delete browsing data also deletes a profile's logins in Safari's engine, and only what was chosen", async () => {
+    if (made?.old !== undefined) return undefined;
+    await put(stores.first, "recent");
+    await put(stores.first, "older", 7200);
+    await put(stores.second, "other");
+    if (!await becomes(stores.first, "older recent") || !await becomes(stores.second, "other")) return "the test couldn't put logins there";
+    const age = (await cookiesIn(stores.first)).find((cookie) => cookie.name === "older")?.age ?? 0;
+    if (age < 7000) return `the test couldn't make a cookie from two hours ago (it's ${Math.round(age)} s old), so this checked nothing`;
+    for (const kind of ["browsing_history", "cache"] as const) {
+      const problem = await deleteData(kind, allTime);
+      if (problem !== undefined) return problem;
+      await Bun.sleep(2000);
+      if (await names(stores.first) !== "older recent") return `deleting the ${kind} signed out`;
+    }
+    const hour = await deleteData("cookies", lastHour);
+    if (hour !== undefined) return hour;
+    if (!await becomes(stores.first, "older")) return `after "Last hour" it has these cookies: "${await names(stores.first)}", not only the one from two hours ago`;
+    const all = await deleteData("cookies", allTime);
+    if (all !== undefined) return all;
+    if (!await becomes(stores.first, "")) return `after "All time" it still has these cookies: "${await names(stores.first)}"`;
+    return await names(stores.second) === "other" ? undefined : "the other profile lost its login";
+  }));
+  report(await watch("a sign-in deleted from Safari's engine doesn't come back from Chromium", async () => {
+    if (made?.old !== undefined) return undefined;
+    await put(stores.first, "login");
+    if (!await becomes(stores.first, "login")) return "the test couldn't put a login there";
+    const page = await openTab(`${site.url}/menu?stays`);
+    await page.evaluate("document.cookie='stale=1;max-age=3600';1");
+    page.close();
+    await Bun.sleep(1000);
+    await probe({ do: "safariData", step: "cleared", profile: "Default" });
+    if (!await becomes(stores.first, "")) return "the login is still there";
+    if (!await safariPage("&again")) return "no Safari view over the tab";
+    await Bun.sleep(3000);
+    const now = await names(stores.first);
+    return now === "" ? undefined : `these cookies came back: "${now}"`;
+  }));
+  report(await watch("Delete browsing data starts a page in Safari's engine over if its site lost something, and only then", async () => {
+    if (made?.old !== undefined) return undefined;
+    const select = async (): Promise<void> => { await tell('tell front window to tell (first tab whose URL contains "&cleared") to select'); };
+    await put(stores.first, "older", 7200);
+    if (!await becomes(stores.first, "older")) return "the test couldn't put a login there";
+    if (!await safariPage("&cleared")) return "no Safari view over the tab";
+    await probe({ do: "webkit", script: paint("'#20c040'") });
+    if (!await onScreen("20c040", 0.5)) return "the test couldn't mark the page";
+    const nothing = await deleteData("cookies", lastHour);
+    if (nothing !== undefined) return nothing;
+    await Bun.sleep(3000);
+    await select();
+    if (!await onScreen("20c040", 0.5)) return "the page started over, although its site lost nothing";
+    // The page signs in again whenever it can, as one that remembers its login does.
+    await probe({ do: "webkit", script: "setInterval(()=>{document.cookie='login=1;max-age=3600'},20)" });
+    if (!await becomes(stores.first, "login older")) return "the test couldn't sign in";
+    const problem = await deleteData("cookies", lastHour);
+    if (problem !== undefined) return problem;
+    await select();
+    if (!await onScreen("a020c0", 0.5)) return "the page didn't start over";
+    await Bun.sleep(2000);
+    const now = await names(stores.first);
+    return now === "older" ? undefined : `it has these cookies now: "${now}"`;
+  }));
+  report(await watch("logins that were being deleted when ArcMod quit are gone at the next launch", async () => {
+    if (made?.old !== undefined) return undefined;
+    await put(stores.second, "unfinished");
+    if (!await waitFor(async () => (await names(stores.second)).includes("unfinished") ? true : undefined, 10)) return "the test couldn't put a login there";
+    await quit();
+    const [since, asked] = [3_600_000, 0].map((ago) => `${new Date(Date.now() - ago).toISOString().slice(0, 19)}Z`);
+    output(["defaults", "write", bundleId, "ArcModSafariStreamingClearing", `<array><dict><key>profile</key><string>Profile 1</string><key>siteData</key><true/><key>cache</key><false/><key>since</key><date>${since}</date><key>asked</key><date>${asked}</date></dict></array>`]);
+    await start({ keepData: true });
+    if (!await waitFor(async () => (await names(stores.second)).includes("unfinished") ? undefined : true, 15)) return "the login is still there";
+    return output(["defaults", "read", bundleId, "ArcModSafariStreamingClearing"]).includes("Profile 1") ? "it will be deleted again at every launch" : undefined;
   }));
   await start();
   const offer = async (seconds: number): Promise<Window | undefined> =>
@@ -1091,6 +1332,13 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
     if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Not Now button";
     return await waitFor(async () => await offers() === undefined ? true : undefined, 5) === undefined ? "the offer stayed open after Not Now" : undefined;
   }));
+  // Up to v0.2.4 the first window came 3 s after launching, or 1 s with "restore windows" off, whatever Arc was doing.
+  report(await watch("a new install opens its window as soon as Arc is ready", async () => {
+    const ready = appSaid(/launch: nothing to restore, ready (\d+) ms after launching[\s\S]*?creating local browser window/);
+    if (ready === undefined) return `the first window waited for the clock (${appSaid(/launch: still waiting[^\n]*/)?.[0] ?? "no reason logged"}; "not a plain launch" means macOS still had windows saved by an earlier run)`;
+    const open = (await windows()).filter((window) => window.class === "Arc.BrowserWindow").length;
+    return Number(ready[1]) > 2500 ? `Arc was ready only after ${ready[1]} ms` : open === 1 ? undefined : `${open} windows are open`;
+  }));
   const offerRestart = await restart();
   await Bun.sleep(8000);
   report(await watch("the import offer doesn't come back on the next launch", async () =>
@@ -1110,17 +1358,41 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
     }
     return await unexpectedWindow();
   }));
+  // An early window beside the restored ones would be worse than a late one.
+  report(await watch("a restart brings one window, not two", async () => {
+    const open = async (): Promise<number> => (await windows()).filter((window) => /^Arc\.(Little)?BrowserWindow$/.test(window.class)).length;
+    if (broken !== undefined) return broken;
+    if (await open() !== 1) return `${await open()} windows after the restart`;
+    return appSaid(/launch: nothing to restore/) === undefined ? undefined : "ArcMod took a restart for a launch with nothing to restore";
+  }));
+  const viaLink = await start({ link: `${site.url}/color/20c0c0`, settings: { openExternalLinksInLittleBrowserEnabled: false, ArcModLittleArcLinksDefaulted: true } })
+    .then(() => undefined, (error: unknown) => `it didn't start: ${String(error)}`);
+  await Bun.sleep(4000);
+  report(await watch("opening a link starts the app with one window", async () => {
+    if (viaLink !== undefined) return viaLink;
+    if (appSaid(/launch: nothing to restore/) !== undefined) return "ArcMod didn't notice that a link started it";
+    const open = (await windows()).filter((window) => /^Arc\.(Little)?BrowserWindow$/.test(window.class)).length;
+    if (open !== 1) return `${open} windows are open`;
+    return await onScreen("20c0c0", 0.4) ? undefined : "the link's page isn't on screen";
+  }));
   // Remote values that Arc saved long ago had these on in the everyday app. Test builds have no saved values, so they
   // never saw the empty tab. ArcMod has to turn them off again when it starts.
   await start({ restore: true });
   (await openTab(`${site.url}/color/20c040`)).close();
   const quitWithFlags = await quit();
-  overrideFlags("use-session-restoration=true|use-session-restoration-writer=true");
+  overrideFlags("use-session-restoration=true|use-session-restoration-writer=true|tried-once=true");
   const brokenWithFlags = quitWithFlags
     ? await start({ keepData: true, restore: true }).then(() => undefined, (error: unknown) => `it didn't start again: ${String(error)}`)
     : "it didn't quit";
   report(await watch("the open tab comes back when Arc's session restoration flags were on", async () =>
     brokenWithFlags ?? (await onScreen("20c040", 0.5) ? undefined : "the open tab is empty after the restart")));
+  // Up to v0.2.4 a flag tried for one launch was saved again at every start.
+  report(await watch("a feature flag tried once isn't kept", async () => {
+    if (brokenWithFlags !== undefined) return brokenWithFlags;
+    const saved = output(["defaults", "read", bundleId, "transientFeatureFlagOverrides"]);
+    if (!saved.includes("use-session-restoration=false")) return `ArcMod's own flags aren't saved: ${saved}`;
+    return saved.includes("tried-once") ? "the flag is still saved after a restart" : undefined;
+  }));
   // Arc asks the engine to load every profile at launch, and stops if one isn't loaded. Up to v0.2.4 the engine loaded only
   // the profile used last and the ones with a window at the last quit, so ArcMod quit at every launch from then on (SEV-1,
   // 2026-12-22).
@@ -1354,6 +1626,28 @@ const copying: Group = { name: "Edit > Copy", run: async (site, report) => {
     await select(page, "browser words");
     page.close();
     return await copyFrom("Arc.BrowserWindow", "page", "browser words");
+  }), async () => {});
+  await start();
+  // Arc puts the quote and the page's address on the clipboard, then asks its server for a short arc.net link to replace
+  // them with. That server is blocked, so they have to stay.
+  await steadily(report, await watch("Copy URL as Quote copies the selected text and the page's own address", async () => {
+    const page = await openTab(`${site.url}/next`);
+    await page.evaluate("(()=>{const text=document.createElement('p');text.textContent='quoted words';document.body.append(text);getSelection().selectAllChildren(text);return String(getSelection())})()");
+    page.close();
+    await probe({ do: "focus", window: "Arc.BrowserWindow", type: "page" });
+    const items = ((await probe({ do: "menuBar" }))?.items ?? []) as readonly MenuItem[];
+    const item = items.find((candidate) => candidate.path.endsWith("Copy URL as Quote"));
+    if (item === undefined) return "the item isn't in the menu";
+    await probe({ do: "clipboard" });
+    const pressed = (await probe({ do: "press", item: item.path }))?.pressed;
+    if (pressed !== true && pressed !== 1) return "it's greyed out";
+    const text = async (): Promise<string | undefined> => { const copied = (await probe({ do: "clipboard" }))?.text; return typeof copied === "string" && copied !== "" ? copied : undefined; };
+    const copied = await waitFor(text, 5);
+    if (copied === undefined) return "it copied nothing";
+    if (!copied.startsWith(`"quoted words"\n\n${page.target.url}`)) return `it copied ${JSON.stringify(copied.slice(0, 120))}`;
+    // Reading empties the clipboard, so anything there now is a link that replaced the text.
+    const replaced = await waitFor(text, 4);
+    return replaced === undefined ? undefined : `it then replaced that with ${JSON.stringify(replaced.slice(0, 120))}`;
   }), async () => {});
   await start();
   await steadily(report, await watch("Edit > Copy in Developer Tools in its own window", async () => {
@@ -1850,6 +2144,37 @@ const playwrightTools: Group = { name: "Playwright in your browser", run: async 
   await start();
 } };
 
+// Safe Browsing asks Google for its lists with the key in Arc's executable. If Google ever refuses that key, warnings
+// stop and nothing says so. The other checks run without background downloads, so only this group has the lists.
+// It needs the internet: the test page is Google's own and harmless.
+const safeBrowsing: Group = { name: "Safe Browsing", run: async (site, report) => {
+  const testPage = "https://testsafebrowsing.appspot.com/s/phishing.html";
+  await start({ googleUpdates: true, args: ["--safebrowsing-fast-initial-lists-update"] });
+  report(await watch("a known phishing page gets the red warning", async () => {
+    const reachable = await fetch(testPage, { signal: AbortSignal.timeout(10_000) }).then((reply) => reply.ok, () => false);
+    if (!reachable) return "this Mac can't reach Google's test page, so nothing was checked";
+    // The first list comes 10 to 20 seconds after the start and takes a while to arrive. Until then the page just opens.
+    const warning = await waitFor(async () => {
+      const page = await openTab(testPage);
+      const shown = await page.evaluate("typeof loadTimeData==='object'&&loadTimeData.getString('type')==='SAFEBROWSING'?getComputedStyle(document.body).backgroundColor:''");
+      page.close();
+      if (typeof shown === "string" && shown !== "") return shown;
+      await closeTab(page.target);
+      await Bun.sleep(5000);
+      return undefined;
+    }, 180);
+    if (warning === undefined) return "the page opened without a warning for 3 minutes: no lists from Google, or they aren't used";
+    const color = (warning.match(/\d+/g) ?? []).slice(0, 3).map((part) => Number(part).toString(16).padStart(2, "0")).join("");
+    return await onScreen(color, 0.3) ? undefined : `the warning is loaded but not on screen (${warning})`;
+  }));
+  report(await watch("an ordinary page opens without a warning", async () => {
+    const page = await openTab(`${site.url}/color/20c040`);
+    page.close();
+    return await onScreen("20c040", 0.3) ? undefined : "the page isn't on screen";
+  }));
+  await start();
+} };
+
 // Things Arc does only for a signed-in user, although they need no account. ArcMod turns them on (tools/patch-local-mode.ts).
 const withoutAccount: Group = { name: "Arc without an account", run: async (site, report) => {
   const menu = async (): Promise<readonly MenuItem[]> => ((await probe({ do: "menuBar" }))?.items ?? []) as readonly MenuItem[];
@@ -1865,6 +2190,17 @@ const withoutAccount: Group = { name: "Arc without an account", run: async (site
     await Bun.sleep(1500);
     const after = await count();
     return after === before ? undefined : `${before} windows became ${after}`;
+  }));
+  report(await watch("clicking the Dock icon brings back a minimized window", async () => {
+    const minimized = (await probe({ do: "minimize" }))?.number;
+    if (await waitFor(async () => await browserWindows() === 0 ? true : undefined, 5) === undefined) return "the check can't minimize the window";
+    await Bun.sleep(1000);
+    await tell("reopen");
+    if (await waitFor(async () => await browserWindows() > 0 ? true : undefined, 8) === undefined) return "it stayed in the Dock, and no other window opened";
+    await Bun.sleep(1500);
+    const after = (await windows()).filter((window) => window.class === "Arc.BrowserWindow");
+    if (!after.some((window) => window.number === minimized)) return "another window opened, and the minimized one stayed in the Dock";
+    return after.length === 1 ? undefined : `it came back with ${after.length - 1} more`;
   }));
   // Right-clicking the Dock icon: Arc builds that menu itself, with its own names for the two commands.
   const windowsBecome = async (count: number): Promise<boolean> => await waitFor(async () => await browserWindows() === count ? true : undefined, 8) === true;
@@ -1997,15 +2333,12 @@ const regressions: Group = { name: "past bugs", run: async (site, report) => {
     return pressed?.pressed === true || pressed?.pressed === 1 ? undefined : "Find wasn't in the menu";
   }), start);
   await steadily(report, await watch("cancel Clear Browsing Data", async () => {
-    const page = await openTab("chrome://settings/clearBrowserData").catch(() => undefined);
-    const target = (await targets()).find((candidate) => candidate.url.includes("clearBrowserData"));
-    if (target === undefined) return "the page didn't open";
-    const settings = page ?? await attach(target.webSocketDebuggerUrl);
-    await Bun.sleep(1500);
+    const settings = await clearDataPage();
+    if (settings === undefined) return "the page didn't open";
     const pressed = await settings.evaluate("(()=>{const find=r=>{for(const e of r.querySelectorAll('*')){if(e.id==='cancelButton')return e;const inner=e.shadowRoot&&find(e.shadowRoot);if(inner)return inner}};const b=find(document);b?.click();return !!b})()");
     await Bun.sleep(1000);
     settings.close();
-    await closeTab(target);
+    await closeTab(settings.target);
     return pressed === true ? undefined : "there was no Cancel button";
   }), start);
   // Chromium's warning for a nearly full disk, from the button it has for testing it.
@@ -2206,7 +2539,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, playwrightTools, withoutAccount, copying, screens, playerWindow, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions];
+export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, playwrightTools, withoutAccount, safeBrowsing, copying, screens, playerWindow, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension })];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

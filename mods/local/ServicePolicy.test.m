@@ -3,8 +3,9 @@
 
 int main(void) {
 	@autoreleasepool {
-		NSArray<NSString *> *blocked = @[@"arc.net", @"api.arc.net", @"FIRESTORE.GOOGLEAPIS.COM.", @"aiproxy.diabrowser.engineering"];
-		NSArray<NSString *> *allowed = @[@"example.com", @"notarc.net", @"arc.net.example.com", @"127.0.0.1", @"localhost"];
+		NSArray<NSString *> *blocked = @[@"arc.net", @"api.arc.net", @"FIRESTORE.GOOGLEAPIS.COM.", @"aiproxy.diabrowser.engineering",
+			@"incoming.browserinternal.com", @"www.filestackapi.com", @"releases.diabrowser.com"];
+		NSArray<NSString *> *allowed = @[@"example.com", @"notarc.net", @"arc.net.example.com", @"cdn.filestackcontent.com", @"notdiabrowser.com", @"127.0.0.1", @"localhost"];
 		for (NSString *host in blocked) if (!ArcModShouldBlockHost(host.UTF8String)) return 1;
 		for (NSString *host in allowed) if (ArcModShouldBlockHost(host.UTF8String)) return 2;
 		struct addrinfo *result = NULL;

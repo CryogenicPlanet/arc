@@ -21,6 +21,10 @@ NSString *const ArcModChromiumStreamingKey = @"ArcModChromiumStreaming";
 NSString *const ArcModSafariStreamingSitesKey = @"ArcModSafariStreamingSites";
 static NSString *const kStoreKey = @"ArcModSafariStreamingStore"; // the first profile's, from when there was one for all
 static NSString *const kStoresKey = @"ArcModSafariStreamingStores";
+static NSString *const kRemovedStoresKey = @"ArcModSafariStreamingRemovedStores"; // of deleted profiles, still on disk
+static NSString *const kDeletingKey = @"ArcModSafariStreamingDeletingProfiles"; // asked to be deleted, maybe still there
+static NSString *const kClearingKey = @"ArcModSafariStreamingClearing"; // browsing data to delete, until that's done
+static NSString *const kNoCopyKey = @"ArcModSafariStreamingNoCopyBefore"; // by profile: cookies from before then stay in Chromium
 static NSString *const kKeptSitesKey = @"ArcModChromiumStreamingSites"; // taken off the list by hand
 static const void *kOverlayKey = &kOverlayKey;
 static const void *kPendingKey = &kPendingKey;
@@ -40,6 +44,8 @@ static void (*originalClose)(id, SEL);
 static id (*originalGoBack)(id, SEL);
 static id (*originalGoForward)(id, SEL);
 static id (*originalReload)(id, SEL);
+static BOOL (*originalDeleteProfile)(id, SEL, NSString *, NSError **);
+static NSArray *(*originalProfiles)(id, SEL);
 
 static BOOL ArcModHostIs(NSString *host, NSArray<NSString *> *sites) {
 	host = host.lowercaseString;
@@ -222,27 +228,41 @@ BOOL ArcModSafariStreamingOn(void) {
 	return ArcModSafariStreamingAvailable() && ![NSUserDefaults.standardUserDefaults boolForKey:ArcModChromiumStreamingKey];
 }
 
+static NSString *ArcModProfileOf(id context) {
+	NSString *profile = context ? ArcModSend(ArcModSend(context, @"id"), @"directoryBasename") : nil;
+	return profile.length ? profile : @"Default";
+}
+
+// The saved identifier of a profile's store. Nil if it never had one.
+static NSString *ArcModSavedStore(NSString *profile) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	id saved = [profile isEqualToString:@"Default"] ? [defaults stringForKey:kStoreKey] : [defaults dictionaryForKey:kStoresKey][profile];
+	return [saved isKindOfClass:NSString.class] ? saved : nil;
+}
+
+// The stores in use, by profile.
+static NSMutableDictionary<NSString *, WKWebsiteDataStore *> *ArcModStores(void) {
+	static NSMutableDictionary *stores;
+	if (!stores) stores = [NSMutableDictionary new];
+	return stores;
+}
+
 // Each profile has its own logins, as in Chromium, and an incognito window's are gone with it.
 static WKWebsiteDataStore *ArcModStreamingStore(id contents) {
 	id context = ArcModContextOf(contents);
 	if (ArcModIsIncognito(context)) return ArcModIncognitoSessionOf(contents, context).store;
 	if (@available(macOS 14.0, *)) {
-		static NSMutableDictionary<NSString *, WKWebsiteDataStore *> *stores;
-		if (!stores) stores = [NSMutableDictionary new];
-		NSString *profile = context ? ArcModSend(ArcModSend(context, @"id"), @"directoryBasename") : nil;
-		if (!profile.length) profile = @"Default";
+		NSMutableDictionary<NSString *, WKWebsiteDataStore *> *stores = ArcModStores();
+		NSString *profile = ArcModProfileOf(context);
 		if (stores[profile]) return stores[profile];
-		NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-		BOOL first = [profile isEqualToString:@"Default"];
-		NSDictionary *saved = [defaults dictionaryForKey:kStoresKey] ?: @{};
-		id text = first ? [defaults stringForKey:kStoreKey] : saved[profile];
-		NSUUID *identifier = [text isKindOfClass:NSString.class] ? [[NSUUID alloc] initWithUUIDString:text] : nil;
+		NSUUID *identifier = [[NSUUID alloc] initWithUUIDString:ArcModSavedStore(profile) ?: @""];
 		if (!identifier) {
+			NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
 			identifier = NSUUID.UUID;
-			if (first) {
+			if ([profile isEqualToString:@"Default"]) {
 				[defaults setObject:identifier.UUIDString forKey:kStoreKey];
 			} else {
-				NSMutableDictionary *next = [saved mutableCopy];
+				NSMutableDictionary *next = [[defaults dictionaryForKey:kStoresKey] ?: @{} mutableCopy];
 				next[profile] = identifier.UUIDString;
 				[defaults setObject:next forKey:kStoresKey];
 			}
@@ -277,6 +297,29 @@ static NSHTTPCookie *ArcModSafariCookie(id cookie) {
 	return [NSHTTPCookie cookieWithProperties:properties];
 }
 
+static void ArcModSetNoCopyBefore(NSString *profile, NSDate *date) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	NSMutableDictionary *dates = [[defaults dictionaryForKey:kNoCopyKey] ?: @{} mutableCopy];
+	dates[profile] = date;
+	[defaults setObject:dates forKey:kNoCopyKey];
+}
+
+// "Delete browsing data" with a time range leaves older cookies in Chromium. Those can be a copy of the sign-in that just
+// went from Safari's engine, or an older one, so from then on only newer cookies are brought over, and none while the
+// deletion isn't finished. After "All time" Chromium has nothing old left. An engine that doesn't say when a cookie was
+// made could bring back an old one, so then none are. This keeps a date, and not which sites someone was on.
+static BOOL ArcModMayCopy(NSString *profile, id cookie) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	for (NSDictionary *clearing in [defaults arrayForKey:kClearingKey])
+		if ([clearing isKindOfClass:NSDictionary.class] && [clearing[@"profile"] isEqual:profile] && [clearing[@"siteData"] isEqual:@YES]) return NO;
+	NSDate *date = [defaults dictionaryForKey:kNoCopyKey][profile];
+	if (!date) return YES;
+	if (![cookie respondsToSelector:NSSelectorFromString(@"arcmodCreationDate")]) return NO;
+	return [[cookie valueForKey:@"arcmodCreationDate"] doubleValue] > date.timeIntervalSince1970;
+}
+
+static NSInteger gClearings; // so cookies already on their way from Chromium don't arrive after a deletion
+
 // Brings the site's cookies along from Chromium, so most sites are signed in already. Only while Safari's engine has none
 // for the site: after that its own login counts. Calls back once, on the main thread, after 2 s at the latest.
 static void ArcModBringCookies(id contents, WKWebsiteDataStore *store, NSURL *url, void (^then)(void)) {
@@ -290,12 +333,15 @@ static void ArcModBringCookies(id contents, WKWebsiteDataStore *store, NSURL *ur
 	SEL all = NSSelectorFromString(@"getAllCookies:");
 	NSString *host = url.host;
 	// Before macOS 14 all profiles share one store, so only the first one's cookies may go there.
-	BOOL shared = store == WKWebsiteDataStore.defaultDataStore && ![ArcModSend(ArcModSend(context, @"id"), @"directoryBasename") isEqual:@"Default"];
+	NSString *profile = ArcModProfileOf(context);
+	BOOL shared = store == WKWebsiteDataStore.defaultDataStore && ![profile isEqualToString:@"Default"];
+	BOOL incognito = ArcModIsIncognito(context);
 	if (!host.length || shared || ![context respondsToSelector:all]) {
 		finish();
 		return;
 	}
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), finish);
+	NSInteger clearings = gClearings;
 	WKHTTPCookieStore *jar = store.httpCookieStore;
 	[jar getAllCookies:^(NSArray<NSHTTPCookie *> *present) {
 		for (NSHTTPCookie *cookie in present)
@@ -306,10 +352,15 @@ static void ArcModBringCookies(id contents, WKWebsiteDataStore *store, NSURL *ur
 		((void (*)(id, SEL, void (^)(NSArray *)))objc_msgSend)(context, all, ^(NSArray *cookies) {
 			// Too late: the page has loaded and may be signing in.
 			if (done) return;
+			if (clearings != gClearings) {
+				finish();
+				return;
+			}
 			dispatch_group_t group = dispatch_group_create();
 			for (id cookie in cookies) {
 				// A partitioned cookie belongs to an embed on another site.
 				if (!ArcModCookieBelongs([cookie valueForKey:@"domain"], host) || [[cookie valueForKey:@"arcmodPartitioned"] boolValue]) continue;
+				if (!incognito && !ArcModMayCopy(profile, cookie)) continue;
 				NSHTTPCookie *copy = ArcModSafariCookie(cookie);
 				if (!copy) continue;
 				dispatch_group_enter(group);
@@ -343,6 +394,69 @@ static NSMapTable *ArcModNavigationOwners(void) {
 	return owners;
 }
 
+// A page's alert() or confirm(). The page stands still until it's answered, and WebKit raises an exception if it never
+// is, so one that goes away with its tab or window is answered as with Cancel.
+@interface ArcModPageDialog : NSObject
+@property(nonatomic, weak) WKWebView *page;
+@property(nonatomic, copy) NSString *title; // who's asking
+@property(nonatomic, copy) NSString *message;
+@property(nonatomic) BOOL asks; // confirm(): OK or Cancel
+@property(nonatomic, copy) void (^answer)(BOOL);
+@property(nonatomic) BOOL silenced; // the person has stopped this page's dialogs
+@property(nonatomic, strong) NSAlert *alert; // while it's on screen
+@property(nonatomic, weak) NSWindow *window;
+@end
+@implementation ArcModPageDialog
+// Takes the sheet away without an answer.
+- (void)withdraw {
+	NSWindow *sheet = self.alert.window;
+	self.alert = nil;
+	[sheet.sheetParent endSheet:sheet returnCode:NSModalResponseCancel];
+}
+- (void)finish:(BOOL)accepted {
+	void (^answer)(BOOL) = self.answer;
+	self.answer = nil;
+	[self withdraw];
+	if (answer) answer(accepted);
+}
+@end
+
+// The dialogs a page has shown since it loaded.
+@interface ArcModDialogCount : NSObject
+@property(nonatomic) NSInteger shown;
+@property(nonatomic) BOOL stopped;
+@end
+@implementation ArcModDialogCount
+@end
+static ArcModDialogCount *ArcModDialogCountOf(WKWebView *page) {
+	static const void *key = &key;
+	ArcModDialogCount *count = objc_getAssociatedObject(page, key);
+	if (!count && page) objc_setAssociatedObject(page, key, count = [ArcModDialogCount new], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	return count;
+}
+
+// Chromium's words, which the same dialog has in Arc's other tabs. `host` is empty for a page without a site of its own.
+static NSString *ArcModDialogTitle(NSString *host, NSInteger port, BOOL embedded) {
+	if (!host.length) return embedded ? @"An embedded page on this page says" : @"This page says";
+	NSString *site = port ? [NSString stringWithFormat:@"%@:%ld", host, (long)port] : host;
+	return [NSString stringWithFormat:embedded ? @"An embedded page at %@ says" : @"%@ says", site];
+}
+
+static NSString *ArcModFrameTitle(WKWebView *page, WKFrameInfo *frame) {
+	WKSecurityOrigin *origin = frame.securityOrigin;
+	NSURL *top = page.URL;
+	BOOL same = [origin.host isEqualToString:top.host ?: @""] && [origin.protocol isEqualToString:top.scheme ?: @""] && origin.port == top.port.integerValue;
+	return ArcModDialogTitle(origin.host, origin.port, !frame.mainFrame && !same);
+}
+
+// A page can't make the sheet so tall that its buttons leave the screen.
+static NSString *ArcModShortened(NSString *text) {
+	NSArray<NSString *> *lines = [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
+	NSString *some = lines.count > 20 ? [[lines subarrayWithRange:NSMakeRange(0, 20)] componentsJoinedByString:@"\n"] : text;
+	if (some.length > 1000) some = [some substringToIndex:[some rangeOfComposedCharacterSequenceAtIndex:1000].location];
+	return some.length < text.length ? [some stringByAppendingString:@"…"] : text;
+}
+
 @interface ArcModStreamView : NSView <WKNavigationDelegate, WKUIDelegate>
 @property(nonatomic, weak) id contents;
 @property(nonatomic, strong) WKWebView *web;
@@ -351,6 +465,7 @@ static NSMapTable *ArcModNavigationOwners(void) {
 @property(nonatomic) NSInteger bringing; // which address its cookies are being brought for
 @property(nonatomic) BOOL ready; // they are there, so it may load
 @property(nonatomic, strong) NSMutableArray<NSWindow *> *popups;
+@property(nonatomic, strong) NSMutableArray<ArcModPageDialog *> *dialogs;
 @end
 
 static NSHashTable<ArcModStreamView *> *ArcModStreamViews(void) {
@@ -375,15 +490,28 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 	if ((self = [super initWithFrame:frame])) {
 		_contents = contents;
 		_popups = [NSMutableArray new];
-		_web = [[WKWebView alloc] initWithFrame:self.bounds configuration:ArcModStreamingConfiguration(contents)];
-		_web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-		_web.navigationDelegate = self;
-		_web.UIDelegate = self;
-		_web.allowsBackForwardNavigationGestures = YES;
-		[self addSubview:_web];
+		_dialogs = [NSMutableArray new];
+		[self makePage:ArcModStreamingConfiguration(contents)];
 		self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+		NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+		[center addObserver:self selector:@selector(windowClosing:) name:NSWindowWillCloseNotification object:nil];
+		[center addObserver:self selector:@selector(windowChanged:) name:NSWindowDidEndSheetNotification object:nil];
+		[center addObserver:self selector:@selector(windowChanged:) name:NSWindowDidChangeOcclusionStateNotification object:nil];
 	}
 	return self;
+}
+
+- (void)dealloc {
+	[self endDialogs:nil];
+}
+
+- (void)makePage:(WKWebViewConfiguration *)configuration {
+	self.web = [[WKWebView alloc] initWithFrame:self.bounds configuration:configuration];
+	self.web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+	self.web.navigationDelegate = self;
+	self.web.UIDelegate = self;
+	self.web.allowsBackForwardNavigationGestures = YES;
+	[self addSubview:self.web];
 }
 
 - (void)openInChromium:(NSURL *)url {
@@ -407,8 +535,17 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 	decide(WKNavigationActionPolicyAllow);
 }
 
+// A dialog of the page that was here before would now belong to nobody, and the new one starts counting afresh.
+- (void)webView:(WKWebView *)webView didCommitNavigation:(__unused WKNavigation *)navigation {
+	[self endDialogs:^BOOL(ArcModPageDialog *dialog) { return dialog.page == webView; }];
+	ArcModDialogCount *count = ArcModDialogCountOf(webView);
+	count.shown = 0;
+	count.stopped = NO;
+}
+
 // A crashed page would stay blank.
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+	[self endDialogs:^BOOL(ArcModPageDialog *dialog) { return dialog.page == webView; }];
 	[webView reload];
 }
 
@@ -445,29 +582,157 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 		}
 }
 
+// A page's dialog is a sheet on the window it's in. One from a tab that isn't shown waits until it is, as in Safari, and
+// so does one whose window already has a sheet. When the tab changes under an open one, it goes, and comes back with the
+// tab: over another page it would seem to be that page's, and it would block the window.
+- (void)showDialogs {
+	for (ArcModPageDialog *dialog in self.dialogs.copy) {
+		WKWebView *page = dialog.page;
+		NSWindow *window = page.hiddenOrHasHiddenAncestor ? nil : page.window;
+		if (dialog.alert && dialog.window != window) [dialog withdraw];
+		if (dialog.alert || dialog.silenced || !window.visible || window.attachedSheet) continue;
+		ArcModDialogCount *count = ArcModDialogCountOf(page);
+		if (!dialog.window) count.shown++; // not again when it comes back
+		NSAlert *alert = [NSAlert new];
+		alert.messageText = dialog.title;
+		alert.informativeText = ArcModShortened(dialog.message);
+		[alert addButtonWithTitle:@"OK"];
+		if (dialog.asks) [alert addButtonWithTitle:@"Cancel"];
+		if (count.shown > 2) {
+			alert.showsSuppressionButton = YES;
+			alert.suppressionButton.title = @"Prevent this page from creating additional dialogs";
+		}
+		// Quit would only beep while the sheet is open.
+		alert.window.preventsApplicationTerminationWhenModal = NO;
+		dialog.alert = alert;
+		dialog.window = window;
+		__weak ArcModStreamView *weakSelf = self;
+		[alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+			if (dialog.alert != alert) return; // withdrawn, or answered another way
+			dialog.alert = nil; // it's closing already
+			if (alert.suppressionButton.state == NSControlStateValueOn) count.stopped = YES;
+			[dialog finish:response == NSAlertFirstButtonReturn];
+			[weakSelf.dialogs removeObject:dialog];
+		}];
+	}
+}
+
+- (void)showDialogsSoon {
+	if (!self.dialogs.count) return;
+	__weak ArcModStreamView *weakSelf = self;
+	dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf showDialogs]; });
+}
+
+- (void)endDialogs:(BOOL (^)(ArcModPageDialog *))which {
+	for (ArcModPageDialog *dialog in self.dialogs.copy) {
+		if (which && !which(dialog)) continue;
+		[self.dialogs removeObject:dialog];
+		[dialog finish:NO];
+	}
+}
+
+- (void)viewDidMoveToWindow {
+	[super viewDidMoveToWindow];
+	[self showDialogsSoon];
+}
+
+- (void)viewDidHide {
+	[super viewDidHide];
+	[self showDialogsSoon];
+}
+
+- (void)viewDidUnhide {
+	[super viewDidUnhide];
+	[self showDialogsSoon];
+}
+
+- (void)windowChanged:(__unused NSNotification *)note {
+	[self showDialogsSoon];
+}
+
+- (void)windowClosing:(NSNotification *)note {
+	NSWindow *window = note.object;
+	[self endDialogs:^BOOL(ArcModPageDialog *dialog) { return dialog.alert ? dialog.window == window : dialog.page.window == window; }];
+	if (![self.popups containsObject:window]) return;
+	// Its page ends too. Otherwise a later alert() there would wait for a window that never comes back, and hold up the
+	// page that opened it. After the window is done closing, since this may be the last thing that keeps it.
+	[self.popups removeObject:window];
+	if ([window.contentView isKindOfClass:WKWebView.class]) ((WKWebView *)window.contentView).UIDelegate = nil;
+	dispatch_async(dispatch_get_main_queue(), ^{ window.contentView = nil; });
+}
+
+- (void)page:(WKWebView *)page titled:(NSString *)title says:(NSString *)message asks:(BOOL)asks answer:(void (^)(BOOL))answer {
+	ArcModPageDialog *dialog = [ArcModPageDialog new];
+	dialog.page = page;
+	dialog.title = title;
+	dialog.message = message;
+	dialog.asks = asks;
+	dialog.answer = answer;
+	dialog.silenced = ArcModDialogCountOf(page).stopped;
+	[self.dialogs addObject:dialog];
+	if (!dialog.silenced) {
+		[self showDialogs];
+		return;
+	}
+	// Not at once: a page that asks in an endless loop would keep the app as busy as itself.
+	__weak ArcModStreamView *weakSelf = self;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+		[weakSelf endDialogs:^BOOL(ArcModPageDialog *other) { return other == dialog; }];
+	});
+}
+
 - (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))done {
-	(void)webView;
-	(void)frame;
-	NSAlert *alert = [NSAlert new];
-	alert.messageText = message;
-	[alert runModal];
-	done();
+	[self page:webView titled:ArcModFrameTitle(webView, frame) says:message asks:NO answer:^(__unused BOOL accepted) { done(); }];
 }
 
 - (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))done {
-	(void)webView;
-	(void)frame;
-	NSAlert *alert = [NSAlert new];
-	alert.messageText = message;
-	[alert addButtonWithTitle:@"OK"];
-	[alert addButtonWithTitle:@"Cancel"];
-	done([alert runModal] == NSAlertFirstButtonReturn);
+	[self page:webView titled:ArcModFrameTitle(webView, frame) says:message asks:YES answer:done];
+}
+
+// Whether the page or one of its sign-in pop-ups is on one of these sites.
+- (BOOL)isOnAnyOf:(NSSet<NSString *> *)domains {
+	NSMutableArray<WKWebView *> *pages = [NSMutableArray new];
+	if (self.web) [pages addObject:self.web];
+	for (NSWindow *window in self.popups) if ([window.contentView isKindOfClass:WKWebView.class]) [pages addObject:(WKWebView *)window.contentView];
+	for (WKWebView *page in pages) for (NSString *domain in domains) if (ArcModCookieBelongs(domain, page.URL.host)) return YES;
+	return NO;
+}
+
+// Ends the page, so it can't write back what's being deleted, and leaves an empty one in its place. What it returns loads
+// the address again: as a new visit, since a reload could send a sign-in form again, and without the part after "#",
+// which can hold a sign-in too. If the tab has gone to another site by then, that has loaded by itself.
+- (void (^)(void))stop {
+	WKWebView *old = self.web;
+	[self endDialogs:nil];
+	for (NSWindow *window in self.popups.copy) [window close];
+	NSURL *asked = self.chromiumURL, *shown = self.ready && old.URL ? old.URL : asked;
+	NSInteger turn = ++self.bringing;
+	self.ready = NO;
+	BOOL focused = [self.window.firstResponder isKindOfClass:NSView.class] && [(NSView *)self.window.firstResponder isDescendantOf:old];
+	[self makePage:old.configuration];
+	if (focused) [self.window makeFirstResponder:self.web];
+	if (@available(macOS 12.0, *)) if (self.wantsMuted) [self.web setAllMediaPlaybackSuspended:YES completionHandler:nil];
+	[old stopLoading];
+	old.navigationDelegate = nil;
+	old.UIDelegate = nil;
+	[old removeFromSuperview];
+	__weak ArcModStreamView *weakSelf = self;
+	return ^{
+		ArcModStreamView *view = weakSelf;
+		if (!view.web || view.bringing != turn) return;
+		view.ready = YES;
+		// Another address on the same site has waited for this.
+		NSURLComponents *address = [NSURLComponents componentsWithURL:[view.chromiumURL isEqual:asked] ? shown : view.chromiumURL resolvingAgainstBaseURL:NO];
+		address.fragment = nil;
+		if (address.URL) [view.web loadRequest:[NSURLRequest requestWithURL:address.URL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60]];
+	};
 }
 
 - (void)teardown {
+	[self endDialogs:nil];
 	if (@available(macOS 12.0, *)) [self.web pauseAllMediaPlaybackWithCompletionHandler:nil];
 	[self.web stopLoading];
-	for (NSWindow *window in self.popups) [window close];
+	for (NSWindow *window in self.popups.copy) [window close];
 	[self.popups removeAllObjects];
 	[self removeFromSuperview];
 	// Dropping the last reference ends the page and its sound.
@@ -492,6 +757,219 @@ static void ArcModHideStreaming(id contents) {
 	[overlay teardown];
 	originalSetMuted(contents, @selector(setMuted:), overlay.wantsMuted);
 	if (focused) originalFocusPage(contents, NSSelectorFromString(@"focusPage"));
+}
+
+// Takes a deleted profile's store off the list and returns its identifier, which stays on a second list until its folder
+// is gone.
+static NSString *ArcModForgetStore(NSString *profile) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	NSString *identifier = ArcModSavedStore(profile);
+	if (!identifier) return nil;
+	NSArray *removed = [defaults stringArrayForKey:kRemovedStoresKey] ?: @[];
+	[defaults setObject:[removed arrayByAddingObject:identifier] forKey:kRemovedStoresKey];
+	ArcModSetNoCopyBefore(profile, nil);
+	if ([profile isEqualToString:@"Default"]) {
+		[defaults removeObjectForKey:kStoreKey];
+	} else {
+		NSMutableDictionary *rest = [[defaults dictionaryForKey:kStoresKey] mutableCopy];
+		[rest removeObjectForKey:profile];
+		[defaults setObject:rest forKey:kStoresKey];
+	}
+	return identifier;
+}
+
+// WebKit can't remove a store that's still in use, and lets go of one some time after its last page. What's left waits
+// for the next launch.
+static void ArcModRemoveStores(int triesLeft) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	if (![defaults stringArrayForKey:kRemovedStoresKey].count) return;
+	if (@available(macOS 14.0, *)) {
+		[WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *present) {
+			NSArray<NSString *> *listed = [defaults stringArrayForKey:kRemovedStoresKey] ?: @[];
+			NSMutableArray<NSUUID *> *left = [NSMutableArray new];
+			for (NSUUID *identifier in present) if ([listed containsObject:identifier.UUIDString]) [left addObject:identifier];
+			[defaults setObject:[left valueForKey:@"UUIDString"] forKey:kRemovedStoresKey];
+			for (NSUUID *identifier in left)
+				[WKWebsiteDataStore removeDataStoreForIdentifier:identifier completionHandler:^(NSError *error) {
+					if (error) NSLog(@"ArcMod: a deleted profile's Safari data is still there: %@", error.localizedDescription);
+				}];
+			if (left.count && triesLeft > 1)
+				dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModRemoveStores(triesLeft - 1); });
+		}];
+	}
+}
+
+// A deleted profile's logins in Safari's engine go too: their contents at once, even if a page still uses them, and then
+// the store itself. Before macOS 14 all profiles share one store, which stays.
+static void ArcModDeleteLogins(NSString *profile) {
+	if (!ArcModForgetStore(profile)) return;
+	WKWebsiteDataStore *store = ArcModStores()[profile];
+	[ArcModStores() removeObjectForKey:profile];
+	for (ArcModStreamView *overlay in ArcModStreamViews().allObjects)
+		if (store && overlay.web.configuration.websiteDataStore == store && overlay.contents) ArcModHideStreaming(overlay.contents);
+	if (store)
+		[store removeDataOfTypes:WKWebsiteDataStore.allWebsiteDataTypes modifiedSince:NSDate.distantPast completionHandler:^{ ArcModRemoveStores(6); }];
+	else
+		ArcModRemoveStores(6);
+}
+
+static BOOL ArcModIsDeleting(NSString *profile) {
+	return [[NSUserDefaults.standardUserDefaults stringArrayForKey:kDeletingKey] containsObject:profile];
+}
+
+// Which of the profiles that were asked to be deleted aren't in the engine's list any more, and stops waiting for them.
+// With `launch`, also for the ones that are still there: that deletion was called off.
+static NSArray<NSString *> *ArcModTakeDeleted(NSArray *present, BOOL launch) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	NSArray<NSString *> *deleting = [defaults stringArrayForKey:kDeletingKey];
+	if (!deleting.count || !present.count) return @[];
+	NSMutableArray<NSString *> *left = [NSMutableArray new];
+	for (id attributes in present) {
+		NSString *name = [attributes respondsToSelector:NSSelectorFromString(@"directoryBasename")] ? ArcModSend(attributes, @"directoryBasename") : nil;
+		if (![name isKindOfClass:NSString.class]) return @[]; // not the list we know
+		if ([deleting containsObject:name]) [left addObject:name];
+	}
+	[defaults setObject:launch ? @[] : left forKey:kDeletingKey];
+	return [deleting filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"NOT SELF IN %@", left]];
+}
+
+// Arc asks for this list when it starts, so a deletion that ended after the last session is noticed as well.
+static BOOL gProfilesListed; // in this session
+static NSArray *ArcModProfiles(id self, SEL _cmd) {
+	NSArray *present = originalProfiles(self, _cmd);
+	NSArray<NSString *> *deleted = ArcModTakeDeleted(present, !gProfilesListed);
+	if (present.count) gProfilesListed = YES;
+	if (deleted.count) dispatch_async(dispatch_get_main_queue(), ^{ for (NSString *profile in deleted) ArcModDeleteLogins(profile); });
+	return present;
+}
+
+static void ArcModAwaitDeletion(id application, NSString *profile, int triesLeft) {
+	((NSArray *(*)(id, SEL))objc_msgSend)(application, NSSelectorFromString(@"availableBrowserContextAttributes"));
+	if (triesLeft > 1 && ArcModIsDeleting(profile))
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModAwaitDeletion(application, profile, triesLeft - 1); });
+}
+
+// YES only means that the engine started. It closes the profile's tabs first, and keeps the profile if someone chooses to
+// stay on a page with unsaved changes. So its logins go once the profile is gone.
+static BOOL ArcModDeleteProfile(id self, SEL _cmd, NSString *profile, NSError **error) {
+	BOOL started = originalDeleteProfile(self, _cmd, profile, error);
+	if (!started || ![profile isKindOfClass:NSString.class]) return started;
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	gProfilesListed = YES; // or the first list would call this one off
+	// Still listed when an earlier try in this session was called off.
+	if (!ArcModIsDeleting(profile)) [defaults setObject:[([defaults stringArrayForKey:kDeletingKey] ?: @[]) arrayByAddingObject:profile] forKey:kDeletingKey];
+	dispatch_async(dispatch_get_main_queue(), ^{ ArcModAwaitDeletion(self, profile, 120); });
+	return started;
+}
+
+// What "Cached images and files" and "Cookies and other site data" are in WebKit. Files a site keeps by itself (WebKit's
+// "fetch cache") are site data, as in Chromium.
+static NSSet<NSString *> *ArcModClearedTypes(BOOL siteData, BOOL cache) {
+	NSSet *cached = [NSSet setWithArray:@[WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeOfflineWebApplicationCache]];
+	NSMutableSet *types = [NSMutableSet new];
+	if (siteData) {
+		[types unionSet:WKWebsiteDataStore.allWebsiteDataTypes];
+		[types minusSet:cached];
+	}
+	if (cache) [types unionSet:cached];
+	return types;
+}
+
+// What a store holds, as pairs of a site and something of it. A cookie counts as another one if it was set again.
+static void ArcModContents(WKWebsiteDataStore *store, NSSet<NSString *> *types, void (^then)(NSSet<NSArray *> *)) {
+	[store fetchDataRecordsOfTypes:types completionHandler:^(NSArray<WKWebsiteDataRecord *> *records) {
+		NSMutableSet<NSArray *> *all = [NSMutableSet new];
+		for (WKWebsiteDataRecord *record in records) for (NSString *type in record.dataTypes) [all addObject:@[record.displayName, type]];
+		[store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+			for (NSHTTPCookie *cookie in cookies) [all addObject:@[cookie.domain, cookie.path, cookie.name, cookie.properties[@"Created"] ?: @0]];
+			then(all);
+		}];
+	}];
+}
+
+static NSSet<NSString *> *ArcModSitesThatLost(NSSet<NSArray *> *before, NSSet<NSArray *> *after) {
+	NSMutableSet *lost = [NSMutableSet new];
+	for (NSArray *thing in before) if (![after containsObject:thing]) [lost addObject:thing.firstObject];
+	return lost;
+}
+
+// Deletes site data and calls back when it's done. Only pages whose site loses something are stopped, which shows only
+// once it's deleted. So it's deleted, those pages end, and it's deleted again, with whatever they wrote in between.
+static void ArcModClearSiteData(WKWebsiteDataStore *store, NSSet<NSString *> *types, NSDate *since, BOOL allTime, void (^done)(void)) {
+	ArcModContents(store, types, ^(NSSet *before) {
+		[store removeDataOfTypes:types modifiedSince:since completionHandler:^{
+			ArcModContents(store, types, ^(NSSet *after) {
+				NSSet<NSString *> *lost = ArcModSitesThatLost(before, allTime ? NSSet.set : after);
+				NSMutableArray<void (^)(void)> *again = [NSMutableArray new];
+				for (ArcModStreamView *overlay in ArcModStreamViews().allObjects)
+					if (overlay.web.configuration.websiteDataStore == store && [overlay isOnAnyOf:lost]) [again addObject:[overlay stop]];
+				if (!again.count) {
+					done();
+					return;
+				}
+				// A page can still write while it closes.
+				dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+					[store removeDataOfTypes:types modifiedSince:since completionHandler:^{
+						done();
+						for (void (^load)(void) in again) load();
+					}];
+				});
+			});
+		}];
+	});
+}
+
+// "Delete browsing data" is a page of Chromium's, which clears only Chromium's data. Arc Engine says when it's done (since
+// the release after v0.2.4), and the same goes from the profile's store in Safari's engine, also if nothing has opened it
+// yet. One at a time, and each stays on the saved list until it's done, so quitting halfway doesn't keep a sign-in.
+static void ArcModClearNext(void) {
+	static BOOL busy;
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	id next = [defaults arrayForKey:kClearingKey].firstObject;
+	if (busy || !next) return;
+	busy = YES;
+	void (^done)(void) = ^{
+		NSArray *list = [defaults arrayForKey:kClearingKey];
+		if (list.count) [defaults setObject:[list subarrayWithRange:NSMakeRange(1, list.count - 1)] forKey:kClearingKey];
+		busy = NO;
+		ArcModClearNext();
+	};
+	NSDictionary *clearing = [next isKindOfClass:NSDictionary.class] ? next : nil;
+	NSString *profile = clearing[@"profile"];
+	NSDate *since = clearing[@"since"], *asked = clearing[@"asked"];
+	WKWebsiteDataStore *store;
+	if (@available(macOS 14.0, *)) {
+		NSUUID *identifier = profile ? [[NSUUID alloc] initWithUUIDString:ArcModSavedStore(profile) ?: @""] : nil;
+		if (identifier) store = ArcModStores()[profile] ?: [WKWebsiteDataStore dataStoreForIdentifier:identifier];
+	} else if (profile) {
+		store = WKWebsiteDataStore.defaultDataStore;
+	}
+	BOOL siteData = [clearing[@"siteData"] isEqual:@YES], allTime = since.timeIntervalSince1970 <= 0;
+	NSSet<NSString *> *types = ArcModClearedTypes(siteData, [clearing[@"cache"] isEqual:@YES]);
+	void (^finish)(void) = ^{
+		if (siteData && profile) ArcModSetNoCopyBefore(profile, allTime ? nil : asked);
+		done();
+	};
+	if (!store || !since) finish();
+	// Nothing on an open page changes, so a film keeps playing.
+	else if (!siteData) [store removeDataOfTypes:types modifiedSince:since completionHandler:^{ (void)store; finish(); }];
+	else ArcModClearSiteData(store, types, since, allTime, finish);
+}
+
+// Before macOS 14 all profiles share one store, so there it signs the others out too: the sign-in is the same one, and it
+// would be worse if it stayed where someone just deleted it. The engine forgets about it once this returns, so it's saved
+// here.
+static void ArcModBrowsingDataCleared(NSDictionary *cleared) {
+	NSString *profile = cleared[@"profile"];
+	NSDate *since = cleared[@"since"];
+	BOOL siteData = [cleared[@"siteData"] isEqual:@YES], cache = [cleared[@"cache"] isEqual:@YES];
+	if (![profile isKindOfClass:NSString.class] || ![since isKindOfClass:NSDate.class] || !(siteData || cache)) return;
+	if (@available(macOS 14.0, *)) {} else profile = @"Default"; // whose cookies the shared store gets
+	if (siteData) gClearings++;
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	NSDictionary *clearing = @{@"profile": profile, @"since": since, @"siteData": @(siteData), @"cache": @(cache), @"asked": NSDate.date};
+	[defaults setObject:[([defaults arrayForKey:kClearingKey] ?: @[]) arrayByAddingObject:clearing] forKey:kClearingKey];
+	ArcModClearNext();
 }
 
 static void ArcModKeepTending(void);
@@ -793,6 +1271,20 @@ void ArcModInstallSafariStreaming(void) {
 	originalGoBack = (id (*)(id, SEL))ArcModReplace(navigation, @"goBack", (IMP)ArcModGoBack);
 	originalGoForward = (id (*)(id, SEL))ArcModReplace(navigation, @"goForward", (IMP)ArcModGoForward);
 	originalReload = (id (*)(id, SEL))ArcModReplace(navigation, @"reload", (IMP)ArcModReload);
+	SEL deleteProfile = NSSelectorFromString(@"deleteBrowserContext:error:");
+	Class application = NSClassFromString(@"ArcBrowserApplication");
+	Method method = application ? class_getInstanceMethod(application, deleteProfile) : NULL;
+	Method profiles = application ? class_getInstanceMethod(application, NSSelectorFromString(@"availableBrowserContextAttributes")) : NULL;
+	if (method && strcmp(method_getTypeEncoding(method), "B32@0:8@16^@24") == 0 && profiles && strcmp(method_getTypeEncoding(profiles), "@16@0:8") == 0) {
+		originalProfiles = (NSArray *(*)(id, SEL))method_setImplementation(profiles, (IMP)ArcModProfiles);
+		originalDeleteProfile = (BOOL (*)(id, SEL, NSString *, NSError **))method_setImplementation(method, (IMP)ArcModDeleteProfile);
+	}
+	// What an earlier session couldn't remove. WebKit doesn't start for this unless there is something.
+	if ([NSUserDefaults.standardUserDefaults stringArrayForKey:kRemovedStoresKey].count)
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModRemoveStores(1); });
+	[NSNotificationCenter.defaultCenter addObserverForName:@"ArcModBrowsingDataCleared" object:nil queue:nil usingBlock:^(NSNotification *note) { ArcModBrowsingDataCleared(note.userInfo); }];
+	// What an earlier session didn't finish, before a restored tab signs in with it.
+	if ([NSUserDefaults.standardUserDefaults arrayForKey:kClearingKey].count) dispatch_async(dispatch_get_main_queue(), ^{ ArcModClearNext(); });
 	for (NSString *name in @[@"ArcModProtectedMediaFailed", @"ArcModProtectedMediaPlayed"]) {
 		BOOL played = [name hasSuffix:@"Played"];
 		[NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {

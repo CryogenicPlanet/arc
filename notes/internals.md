@@ -36,7 +36,9 @@ repo as `../arc-engine`; its tests expect that layout rather than the `engine/` 
 - `codesign` appends a 16-byte load command without checking header room. If an inserted load command
   fills the padding, it overwrites the start of `__text` (SIGILL). `tools/insert-dylib.ts` reserves room.
 - Feature flags resolve default → LaunchDarkly → override. Overrides need no patch: the
-  `transientFeatureFlagOverrides` defaults key or `-transientFeatureFlagOverrides 'flag-a=false|flag-b=0'`.
+  `-transientFeatureFlagOverrides 'flag-a=false|flag-b=0'` launch argument. It counts for that launch only: ArcMod
+  saves its own flags (`ArcModFlagOverrides` in `mods/local/Launch.m`) in the defaults key of that name at every start,
+  and drops anything else there. Up to v0.2.4 it saved the argument too, so a flag tried once stayed on.
   ArcMod starts LaunchDarkly offline, so flags otherwise take their code defaults.
 - Arc's UI is The Composable Architecture (TCA) on top of `ADK`, an in-process DevTools client into
   Chromium. Chromium owns the run loop.

@@ -24,7 +24,7 @@ import { writeAppIcon } from "./app-icon";
 import { verifyShippedShortcutCoverage } from "./shortcut-coverage";
 import { parseBuildOptions, previewIdentity } from "./agent-session";
 import { acquireLease } from "./agent-lease";
-import { liveTestVerdict } from "./live/results";
+import { appChanges, buildRefusal } from "./engine-gate";
 
 // All bundles share generated headers/dylib, so serialize complete builds.
 const buildLease = acquireLease("global", join(homedir(), ".arcmod", "build-locks"));
@@ -46,15 +46,7 @@ const installedEngine = (): string | undefined => {
   const engine = engineName(installedApp());
   return engine === undefined || engine === "arc" || engine === "release" ? engine : join(installedApp(), "Contents/Frameworks/ArcCore.framework");
 };
-// ArcMod's own changes to Arc: the patches and what goes into ArcMod.dylib.
-const APP_CHANGES = ((): string => {
-  const files = [...["hello", "local"].flatMap((name) => readdirSync(join(root, "mods", name)).filter((file) => /(?<!\.test)\.[mh]$/.test(file)).map((file) => join("mods", name, file))),
-    ...readdirSync(join(root, "tools")).filter((file) => /^(patch-local-mode|insert-dylib|service-policy|shortcut-policy|[a-z-]+-bridge)\.ts$/.test(file)).map((file) => join("tools", file)),
-    "site/install.sh"].toSorted();
-  const hash = new Bun.CryptoHasher("sha256");
-  files.forEach((file) => { hash.update(`${file}\n`).update(readFileSync(join(root, file))); });
-  return hash.digest("hex").slice(0, 16);
-})();
+const APP_CHANGES = appChanges(root);
 const installedChanges = (): string => Bun.spawnSync(["plutil", "-extract", "ArcModAppChanges", "raw", join(installedApp(), "Contents/Info.plist")], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
 const requested = options.engine ?? (EVERYDAY ? installedEngine() : undefined);
 const engineChoice = requested === "arc" ? undefined : requested;
@@ -120,7 +112,7 @@ step("compile mods/hello/ArcMod.m → build/ArcMod.dylib");
 sh([
   "clang", "-dynamiclib", "-arch", "arm64", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=13.0",
   "-framework", "AppKit", "-framework", "CoreServices", "-framework", "WebKit", "-I", join(root, "build"), "-install_name", DYLIB_INSTALL, "-o", dylib,
-  join(root, "mods/hello/ArcMod.m"), join(root, "mods/local/ServicePolicy.m"),
+  join(root, "mods/hello/ArcMod.m"), join(root, "mods/local/Launch.m"), join(root, "mods/local/ServicePolicy.m"),
   join(root, "mods/local/ShortcutPolicy.m"), join(root, "mods/local/TidyTabs.m"),
   join(root, "mods/local/SafariStreaming.m"),
 ]);
@@ -137,15 +129,16 @@ if (EVERYDAY) {
   }
 }
 
-// A new engine goes into the everyday ArcMod, or a release, only after it has passed the live tests.
-if ((EVERYDAY || options.dist) && ENGINE !== undefined && options.untested !== true) {
+// What hasn't been through the live tests stays out of the everyday ArcMod and out of releases (tools/engine-gate.ts).
+if ((EVERYDAY || options.dist) && ENGINE !== undefined) {
   const engineId = (framework: string): string => Bun.spawnSync(["dwarfdump", "--uuid", "--arch", "arm64", join(framework, "Versions/A/ArcCore")]).stdout.toString().split(/\s+/)[1] ?? "unknown";
   const current = join(installedApp(), "Contents/Frameworks/ArcCore.framework");
-  const id = engineId(ENGINE);
-  if (options.dist || !existsSync(current) || engineId(current) !== id || installedChanges() !== APP_CHANGES) {
-    const verdict = liveTestVerdict(id, APP_CHANGES);
-    if (verdict !== undefined) throw new Error(`${verdict}. Build the test app with it (--validation --engine ${ENGINE}), then run: bun run test:live. To skip this, add --untested`);
-  }
+  const refusal = buildRefusal({
+    dist: options.dist === true, untested: options.untested === true, app: APP_CHANGES,
+    engine: { id: engineId(ENGINE), path: ENGINE, pinned: engineChoice === "release" },
+    installed: { engine: existsSync(current) ? engineId(current) : undefined, app: installedChanges() },
+  });
+  if (refusal !== undefined) throw new Error(refusal);
 }
 
 step(`APFS-clone app → ${relative(root, OUT)}`);
@@ -213,7 +206,7 @@ const describe = options.version
 plutil("-insert", "ArcModVersion", "-string", describe || "unknown");
 plutil("-insert", "ArcModBuildEngine", "-string", engineChoice === "release" ? "release" : options.dist ? (ENGINE ? "custom" : "arc") : ENGINE ? engineName(resolve(ENGINE, "../../..")) ?? ENGINE : "arc");
 plutil("-insert", "ArcModAppChanges", "-string", APP_CHANGES);
-if (!options.dist) plutil("-insert", "ArcModRepository", "-string", root);
+if (!options.dist) plutil("-insert", "ArcModRepository", "-string", options.repository ?? root);
 // The everyday ArcMod uses the Keychain, not Chromium's test key (tools/keychain-profile.ts checks for this).
 if (MOD_BUNDLE_ID === "company.thebrowser.Browser.mod") plutil("-insert", "ArcModKeychain", "-bool", "YES");
 const shownName = !options.dist && session.agent === undefined && MOD_BUNDLE_ID === "company.thebrowser.Browser.mod"

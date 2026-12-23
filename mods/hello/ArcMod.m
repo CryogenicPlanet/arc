@@ -9,6 +9,7 @@
 #import <libproc.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import "../local/Launch.h"
 #import "../local/ServicePolicy.h"
 #import "../local/ShortcutPolicy.h"
 #import "../local/TidyTabs.h"
@@ -486,8 +487,15 @@ static void ArcModRemoveWindowBadges(void) {
 			if ([child.identifier isEqualToString:@"ArcModBadge"]) [child removeFromSuperview];
 }
 
-// Arc keeps a closed window around, hidden. Launch counts any window, since a restored one may not be on screen yet.
+// Arc keeps a closed window around, hidden. Launch counts any window, since a restored one may not be on screen yet. It
+// also asks twice, when Arc is ready and by the clock, so a window asked for just before gets time to appear.
+static CFAbsoluteTime gWindowAskedAt;
 static void ArcModEnsureLocalWindow(BOOL onScreen) {
+	const CFAbsoluteTime since = CFAbsoluteTimeGetCurrent() - gWindowAskedAt;
+	if (!onScreen && since >= 0 && since < 2) {
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModEnsureLocalWindow(NO); });
+		return;
+	}
 	BOOL hasBrowserWindow = NO;
 	for (NSWindow *window in NSApp.windows) {
 		if (onScreen && !window.isVisible && !window.isMiniaturized) continue;
@@ -497,6 +505,7 @@ static void ArcModEnsureLocalWindow(BOOL onScreen) {
 	SEL action = NSSelectorFromString(@"createNewWindow");
 	if (!hasBrowserWindow && [NSApp.delegate respondsToSelector:action]) {
 		ArcModLog(@"creating local browser window (no account session)");
+		gWindowAskedAt = CFAbsoluteTimeGetCurrent();
 		((void (*)(id, SEL))objc_msgSend)(NSApp.delegate, action);
 	}
 }
@@ -538,6 +547,43 @@ static void ArcModOrderFrontRegardless(NSWindow *self, SEL command) {
 static void ArcModInstallPlayerWindowFix(void) {
 	Method method = class_getInstanceMethod(NSWindow.class, @selector(orderFrontRegardless));
 	if (method && !gOriginalOrderFrontRegardless) gOriginalOrderFrontRegardless = (OrderFrontRegardlessIMP)method_setImplementation(method, (IMP)ArcModOrderFrontRegardless);
+}
+
+// A launch with nothing to restore gets its window as soon as Arc could open one. Arc is ready when the engine calls
+// didConnectToNetworkProcess, which is also when Arc opens the windows it restores.
+static ArcModLaunchState gLaunch;
+static BOOL gLaunchWindowOpened;
+static CFAbsoluteTime gLaunchedAt;
+static void ArcModLaunchChanged(void) {
+	if (gLaunchWindowOpened || !ArcModLaunchNeedsWindowNow(gLaunch)) return;
+	gLaunchWindowOpened = YES;
+	// After Arc's own handling of the event that brought us here.
+	dispatch_async(dispatch_get_main_queue(), ^{
+		ArcModLog(@"launch: nothing to restore, ready %.0f ms after launching", (CFAbsoluteTimeGetCurrent() - gLaunchedAt) * 1000);
+		ArcModEnsureLocalWindow(NO);
+	});
+}
+
+typedef void (*ConnectedIMP)(id, SEL);
+static ConnectedIMP gOriginalConnected;
+static void ArcModConnected(id self, SEL command) {
+	gOriginalConnected(self, command);
+	gLaunch.connected = YES;
+	ArcModLaunchChanged();
+}
+
+static void ArcModWatchLaunch(void) {
+	Class application = NSClassFromString(@"_TtC3ADK14ADKApplication");
+	Method connected = application ? class_getInstanceMethod(application, NSSelectorFromString(@"didConnectToNetworkProcess")) : NULL;
+	if (!connected || strcmp(method_getTypeEncoding(connected), "v16@0:8") != 0) {
+		ArcModLog(@"launch: Arc's ready event not found; the first window waits for the clock");
+		return;
+	}
+	gOriginalConnected = (ConnectedIMP)method_setImplementation(connected, (IMP)ArcModConnected);
+	[NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidFinishRestoringWindowsNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+		gLaunch.restored = YES;
+		ArcModLaunchChanged();
+	}];
 }
 
 static void ArcModConsolidateLittleWindows(NSWindow *preferred) {
@@ -600,38 +646,6 @@ static void ArcModInstallMenu(void) {
 	root.submenu = sub;
 	[main addItem:root];
 	ArcModLog(@"menu installed");
-}
-
-static void ArcModApplyFlagOverrides(NSUserDefaults *defaults) {
-	// These keys have registered, typed getters in this Arc build. Preserve
-	// unrelated development overrides, then apply the local policy.
-	NSMutableDictionary<NSString *, NSString *> *overrides = [NSMutableDictionary new];
-	NSString *existing = [defaults stringForKey:@"transientFeatureFlagOverrides"];
-	for (NSString *pair in [existing componentsSeparatedByString:@"|"]) {
-		NSArray<NSString *> *parts = [pair componentsSeparatedByString:@"="];
-		if (parts.count == 2 && parts[0].length > 0) overrides[parts[0]] = parts[1];
-	}
-	[overrides addEntriesFromDictionary:@{
-		@"lifetime-violations-reporting-enabled": @"false",
-		@"record-chromium-crash-keys-in-sentry": @"false",
-		@"memory-usage-event-sampling": @"0",
-		@"analytics-interaction-instrumentation-client-enabled": @"false",
-		@"windows-layout-cycle-tracing-enabled": @"false",
-		@"sidebar-snapshot-analytics-enabled": @"false",
-		@"enable-git-hub-live-folders": @"false",
-		// Offline LaunchDarkly drops Arc's Metal window background renderer to its false code default.
-		@"metal-window-background-rendering-enabled": @"true",
-		// With both on, Arc makes no page for a restored window's open tab and waits for the engine to hand it back.
-		// Nothing does, so the tab stays empty with no address. Both are off in Arc's code; a saved remote value can
-		// still turn them on.
-		@"use-session-restoration": @"false",
-		@"use-session-restoration-writer": @"false",
-	}];
-	NSMutableArray<NSString *> *pairs = [NSMutableArray new];
-	for (NSString *key in [[overrides allKeys] sortedArrayUsingSelector:@selector(compare:)])
-		[pairs addObject:[NSString stringWithFormat:@"%@=%@", key, overrides[key]]];
-	[defaults setObject:[pairs componentsJoinedByString:@"|"] forKey:@"transientFeatureFlagOverrides"];
-	[defaults setBool:NO forKey:@"composableArchitectureTracingInChromiumEnabled"];
 }
 
 #pragma mark - App icon
@@ -944,46 +958,78 @@ static void ArcModRunInTerminal(NSString *repository, NSString *command, NSStrin
 }
 
 // The update runs from the source checkout when present; DMG installs open the download page instead.
-// While the installer downloads and checks the update, a small window says so. ArcMod quits once the installer is ready;
-// if it fails, the installer explains in its own alert.
-static BOOL gUpdating;
+// While the installer downloads and checks the update, a small window says so and can cancel it. ArcMod quits once the
+// installer is ready; if it fails, the installer explains in its own alert.
+@interface ArcModUpdate : NSObject
+@property (nonatomic, strong) NSPanel *panel;
+@property (nonatomic, strong) NSTextField *label;
+@property (nonatomic, strong) NSProgressIndicator *bar;
+@property (nonatomic, strong) NSButton *cancelButton;
+@property (nonatomic, copy) NSString *log;
+@property (nonatomic) pid_t installer;
+@property (nonatomic) BOOL askedToQuit;
+@property (nonatomic) BOOL cancelled;
+@end
 
-static void ArcModWaitForUpdateDownload(NSString *log) {
-	NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 320, 84) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
-	panel.title = @"Updating ArcMod";
-	panel.releasedWhenClosed = NO;
-	NSTextField *label = [NSTextField labelWithString:@"Downloading the update…"];
-	NSProgressIndicator *bar = [NSProgressIndicator new];
-	bar.indeterminate = YES;
-	bar.style = NSProgressIndicatorStyleBar;
-	[bar startAnimation:nil];
-	NSStackView *stack = [NSStackView stackViewWithViews:@[label, bar]];
+static ArcModUpdate *gUpdate; // the update that's running, if any
+
+@implementation ArcModUpdate
+- (void)show {
+	self.panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 320, 120) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+	self.panel.title = @"Updating ArcMod";
+	self.panel.releasedWhenClosed = NO;
+	self.label = [NSTextField labelWithString:@"Downloading the update…"];
+	self.bar = [NSProgressIndicator new];
+	self.bar.indeterminate = YES;
+	self.bar.style = NSProgressIndicatorStyleBar;
+	[self.bar startAnimation:nil];
+	self.cancelButton = [NSButton buttonWithTitle:@"Cancel" target:self action:@selector(cancel:)];
+	self.cancelButton.keyEquivalent = @"\e";
+	NSStackView *stack = [NSStackView stackViewWithViews:@[self.label, self.bar, self.cancelButton]];
 	stack.orientation = NSUserInterfaceLayoutOrientationVertical;
 	stack.alignment = NSLayoutAttributeLeading;
 	stack.edgeInsets = NSEdgeInsetsMake(16, 20, 16, 20);
-	[bar.widthAnchor constraintEqualToConstant:280].active = YES;
-	panel.contentView = stack;
-	[panel center];
-	[panel makeKeyAndOrderFront:nil];
-	// The installer reports failures itself (an alert), and gives up if ArcMod stays open for 10 minutes. If quitting
-	// is cancelled (Arc asks about downloads in progress), the panel says what's left, and the installer still waits.
-	__block BOOL asked = NO;
-	[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
-		NSString *text = [NSString stringWithContentsOfFile:log encoding:NSUTF8StringEncoding error:nil] ?: @"";
-		if ([text containsString:@"ARCMOD-UPDATE-FAILED"]) {
-			[timer invalidate];
-			[panel close];
-			gUpdating = NO;
-			return;
-		}
-		if (![text containsString:@"ARCMOD-UPDATE-READY"] || asked) return;
-		asked = YES;
-		label.stringValue = @"Quit ArcMod to finish the update.";
-		[bar stopAnimation:nil];
-		bar.hidden = YES;
-		[NSApp terminate:nil];
-	}];
+	self.panel.contentView = stack;
+	[NSLayoutConstraint activateConstraints:@[
+		[self.bar.widthAnchor constraintEqualToConstant:280],
+		[self.cancelButton.trailingAnchor constraintEqualToAnchor:self.bar.trailingAnchor],
+	]];
+	[self.panel center];
+	[self.panel makeKeyAndOrderFront:nil];
+	[NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(check:) userInfo:nil repeats:YES];
 }
+
+// The installer stops what it's doing, removes what it downloaded and ends. The installed ArcMod isn't touched before
+// ArcMod has quit. The panel stays until the installer is gone, so a cancelled update can't still be running.
+- (void)cancel:(__unused id)sender {
+	self.cancelled = YES;
+	self.cancelButton.enabled = NO;
+	self.label.stringValue = @"Cancelling…";
+	kill(self.installer, SIGTERM);
+}
+
+// The installer reports failures itself (an alert), and gives up if ArcMod stays open for 10 minutes. If quitting is
+// cancelled (Arc asks about downloads in progress), the panel says what's left, and the installer still waits.
+- (void)check:(NSTimer *)timer {
+	NSString *text = [NSString stringWithContentsOfFile:self.log encoding:NSUTF8StringEncoding error:nil] ?: @"";
+	BOOL ended = kill(self.installer, 0) != 0 && errno == ESRCH;
+	// Its alert keeps a failed installer running until it's closed, so don't wait for that.
+	if (ended || [text containsString:@"ARCMOD-UPDATE-FAILED"]) {
+		ArcModLog(@"update: the installer %@%@", ended ? @"ended" : @"failed", self.cancelled ? @" after Cancel" : @"");
+		[timer invalidate];
+		[self.panel close];
+		gUpdate = nil;
+		return;
+	}
+	if (self.cancelled || self.askedToQuit) return;
+	if (![text containsString:@"ARCMOD-UPDATE-READY"]) return;
+	self.askedToQuit = YES;
+	self.label.stringValue = @"Quit ArcMod to finish the update.";
+	[self.bar stopAnimation:nil];
+	self.bar.hidden = YES;
+	[NSApp terminate:nil];
+}
+@end
 
 static void ArcModInstallUpdate(void) {
 	NSString *version = gAvailableUpdate;
@@ -993,7 +1039,7 @@ static void ArcModInstallUpdate(void) {
 	if (!repository) {
 		// The installer in the app downloads the release and checks its SHA-256 while ArcMod stays open, then waits for
 		// ArcMod to quit, swaps the app (the old one goes to the Trash) and opens the new one. Windows and tabs come back.
-		if (gUpdating) return;
+		if (gUpdate) return;
 		NSString *installer = [NSBundle.mainBundle pathForResource:@"arcmod-install" ofType:@"sh"];
 		NSAlert *alert = [NSAlert new];
 		alert.messageText = [NSString stringWithFormat:@"Update ArcMod to %@?", version];
@@ -1011,8 +1057,10 @@ static void ArcModInstallUpdate(void) {
 		NSString *log = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"arcmod-update-%@.log", NSUUID.UUID.UUIDString]];
 		NSTask *task = [NSTask new];
 		task.executableURL = [NSURL fileURLWithPath:@"/bin/bash"];
-		// Detached, so it outlives ArcMod.
-		task.arguments = @[@"-c", @"nohup /bin/bash \"$0\" > \"$1\" 2>&1 &", installer, log];
+		// Detached, so it outlives ArcMod. The shell answers with the installer's process ID, which Cancel needs.
+		task.arguments = @[@"-c", @"nohup /bin/bash \"$0\" > \"$1\" 2>&1 & echo $!", installer, log];
+		NSPipe *started = [NSPipe pipe];
+		task.standardOutput = started;
 		NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
 		environment[@"ARCMOD_UPDATE_PID"] = [NSString stringWithFormat:@"%d", getpid()];
 		environment[@"ARCMOD_TAG"] = version;
@@ -1024,9 +1072,17 @@ static void ArcModInstallUpdate(void) {
 			ArcModAlert(@"Couldn't start the update", error.localizedDescription);
 			return;
 		}
-		gUpdating = YES;
+		NSData *answer = [started.fileHandleForReading readDataToEndOfFile];
+		pid_t installerID = [[NSString alloc] initWithData:answer encoding:NSUTF8StringEncoding].intValue;
+		if (installerID <= 1) { // kill() takes 0 and negative numbers for whole groups of processes
+			ArcModAlert(@"Couldn't start the update", @"The installer didn't start.");
+			return;
+		}
 		// Quits once the download is checked: the installer waits for this process to end.
-		ArcModWaitForUpdateDownload(log);
+		gUpdate = [ArcModUpdate new];
+		gUpdate.installer = installerID;
+		gUpdate.log = log;
+		[gUpdate show];
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
@@ -1815,8 +1871,10 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModInstallSafariStreaming();
 	ArcModInstallServicePolicy();
 	ArcModInstallAppIconHooks();
+	ArcModWatchLaunch();
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
 	ArcModApplyFlagOverrides(defaults);
+	[defaults setBool:NO forKey:@"composableArchitectureTracingInChromiumEnabled"];
 	for (NSString *key in @[@"cloudKitSyncEnabled", @"firebaseSyncEnabled", @"shouldShareUsageData", @"arcMaxAutoOptInEnabled",
 		@"instantLinksEnabled", @"askOnPageEnabled", @"hoverCardsEnabled",
 		@"renameDownloadsEnabled", @"gptSiteSearchEnabled", @"calendarPreviewEnabled", @"gmailPreviewEnabled",
@@ -1843,7 +1901,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	}
 	[defaults setDouble:0 forKey:@"datadogTracesSamplingRate"];
 	ArcModLog(@"loaded into %s (main image slide 0x%lx)", _dyld_get_image_name(0), (unsigned long)_dyld_get_image_vmaddr_slide(0));
-	[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidFinishLaunchingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+	[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidFinishLaunchingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
 		ArcModLog(@"didFinishLaunching, NSApp class = %@", NSStringFromClass([NSApp class]));
 		ArcModInstallHooks();
 		ArcModInstallReopenHook();
@@ -1860,9 +1918,19 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		};
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), checkIfDue);
 		[NSTimer scheduledTimerWithTimeInterval:60 * 60 repeats:YES block:^(__unused NSTimer *timer) { checkIfDue(); }];
-		// With "restore windows" on, give Arc's own restore time first so a slow launch doesn't get an extra window.
+		gLaunchedAt = CFAbsoluteTimeGetCurrent();
+		gLaunch.launched = YES;
+		gLaunch.plain = [note.userInfo[NSApplicationLaunchIsDefaultLaunchKey] boolValue];
+		ArcModLaunchChanged();
+		// Every other launch: a link or a restored window opens its own window, and may still be loading. With "restore
+		// windows" on, give Arc more time first, so a slow launch doesn't get an extra window.
 		int64_t fallback = [NSUserDefaults.standardUserDefaults boolForKey:@"arc_quitAlwaysKeepsWindows"] ? 3 : 1;
-		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, fallback * (int64_t)NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModEnsureLocalWindow(NO); gLaunchWindowChecked = YES; });
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, fallback * (int64_t)NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+			if (!gLaunchWindowOpened) ArcModLog(@"launch: still waiting (%@, %@, %@)", gLaunch.plain ? @"a plain launch" : @"not a plain launch",
+				gLaunch.restored ? @"done restoring" : @"not done restoring", gLaunch.connected ? @"engine ready" : @"engine not ready");
+			ArcModEnsureLocalWindow(NO);
+			gLaunchWindowChecked = YES;
+		});
 		// Arc rebuilds its main menu after launch; install once it has settled, and again later as a fallback.
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModInstallMenu(); ArcModInstallWindowBadges(); });
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModInstallMenu(); ArcModInstallWindowBadges(); });

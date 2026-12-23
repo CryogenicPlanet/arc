@@ -51,7 +51,7 @@ describe("agent build identity", () => {
   });
 
   test("rejects conflicting, duplicate, incomplete and unknown arguments", () => {
-    for (const args of [["--validation", "--agent", "scout"], ["--preview", "--validation"], ["--preview", "--agent", "scout"], ["--preview", "--debug"], ["--preview", "--dist"], ["--dist", "--validation"], ["--dist", "--agent", "scout"], ["--dist", "--debug"], ["--version"], ["--version", "   "], ["--version", "--dist"], ["--version", "v0.1.0", "--version", "v0.2.0"], ["--agent"], ["--source"], ["--source", "--validation"], ["--agent", "scout", "--agent", "scout"], ["--validation", "--validation"], ["--source", "x", "--source", "y"], ["--engine"], ["--engine", "a", "--engine", "b"], ["--unknown"], ["positional"], ["--agent=scout"]]) {
+    for (const args of [["--validation", "--agent", "scout"], ["--preview", "--validation"], ["--preview", "--agent", "scout"], ["--preview", "--debug"], ["--preview", "--dist"], ["--dist", "--validation"], ["--dist", "--agent", "scout"], ["--dist", "--debug"], ["--version"], ["--version", "   "], ["--version", "--dist"], ["--version", "v0.1.0", "--version", "v0.2.0"], ["--agent"], ["--source"], ["--source", "--validation"], ["--agent", "scout", "--agent", "scout"], ["--validation", "--validation"], ["--source", "x", "--source", "y"], ["--engine"], ["--engine", "a", "--engine", "b"], ["--repository"], ["--repository", "a", "--repository", "b"], ["--unknown"], ["positional"], ["--agent=scout"]]) {
       expect(() => parseBuildOptions(args)).toThrow();
     }
   });

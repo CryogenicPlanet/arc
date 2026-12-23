@@ -312,16 +312,15 @@ You need Xcode Command Line Tools (`xcode-select --install`), [Bun](https://bun.
 git lfs install
 git clone https://github.com/CryogenicPlanet/arc.git
 cd arc
+git switch --detach "$(git describe --tags --abbrev=0 --match 'v*')"   # the latest release
 bun install
-bun tools/build-mod.ts --engine release --untested
+bun tools/build-mod.ts --engine release
 open -a ArcMod
 ```
 
 What just happened? The builder copied Arc 1.168.0, patched the copy, put Arc Engine in it, signed it on your Mac and
 installed it as `/Applications/ArcMod.app`. It takes about a minute the first time and a few seconds after that.
 
-- **`--untested` is for you, not the engine.** Each released engine has passed ArcMod's live tests, but the results stay on
-  the Mac that ran them, and the builder asks for them.
 - **Quit ArcMod before you rebuild.**
 - **The Keychain prompt comes back after each rebuild** unless this Mac has an Apple Development certificate, because
   macOS ties "Always Allow" to the build.
@@ -372,7 +371,8 @@ bun run test:live   # drives a test build on screen; needs an unlocked Mac
 ```
 
 `test:live` runs about 450 checks on a test build. A new engine or app change goes into the everyday ArcMod, or a
-release, only after it passes them; `build-mod.ts` enforces this.
+release, only after it passes them on your Mac; `build-mod.ts` enforces this, also for unreleased commits on `master`. A
+release has passed them, so its checkout builds right away. `--untested` skips the check.
 
 For FairPlay, `bun tools/live/fairplay/fetch.ts` downloads public test streams and `bun tools/live/fairplay/run.ts` plays
 them in the test build.

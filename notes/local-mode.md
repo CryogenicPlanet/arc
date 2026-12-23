@@ -14,6 +14,16 @@ is a required dylib load, so a missing module cannot silently produce a partiall
   disabled in the mod's own defaults. Native NSURLSession requests and DNS lookups to
   the configured service hosts fail locally. Chromium's resolver rules only include
   Browser Company hosts, preserving shared Firebase services used by ordinary websites.
+  Added 2026-12-22, from Arc's strings and their uses:
+  - `browserinternal.com`: `incoming.` takes bug reports (0x101ef8f74) and `releases.` is an update host. Blocked in the
+    app and in Chromium; no website uses it.
+  - `filestackapi.com`: Arc's upload client sends performance traces there (`TracingFeature`, 0x102d79f44), the only
+    feature that has it. Websites use Filestack for their own uploads, so Chromium's rules leave it alone. It loads through
+    the engine (`-[ArcBrowserApplication loadUrl:withDelegate:]`), which neither the NSURLSession filter nor DNS sees, so
+    ArcMod's hook there refuses any load that sends data to a host on the native list (`UsualLoad` in
+    `mods/local/TidyTabs.m`). A load without data, such as a site's icon, goes ahead.
+  - `diabrowser.com`: `releases.` is an update host (0x1027c5538), `auth.` is only recognised in sign-in addresses, and
+    the rest are help pages that open in a tab. Blocked in the app only, so people can still open Dia's site.
 - A finite allowlist permits local window/tab/command-bar/close/preferences commands
   despite the absent account. Native validation still runs first. Other commands retain
   their original validation and state checks.
