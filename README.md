@@ -233,6 +233,8 @@ session ends. Claude has to copy a screenshot from there to keep it.
 
 A few things work differently from a browser of Claude's own:
 
+- **If ArcMod won't quit, look for a question left open on a window.** When Claude answers a page's question, such as
+  "Leave site?", the page gets the answer, but the question can stay on screen. Close it, then quit.
 - Dialogs from a page (`alert`, `confirm`, `prompt`, `print`) aren't shown, because they'd cover your window. They're
   answered with Cancel, and the console says so.
 - Downloads go to your Downloads folder. Claude isn't told about them, so waiting for one doesn't work.
