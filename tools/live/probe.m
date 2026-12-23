@@ -249,8 +249,13 @@ static BOOL pressButton(id element, NSString *title, int depth) {
   if ([@[NSAccessibilityButtonRole, NSAccessibilityCheckBoxRole, NSAccessibilityRadioButtonRole] containsObject:controlText(element, @selector(accessibilityRole))]) {
     NSString *name = controlText(element, @selector(accessibilityTitle));
     if (!name.length) name = controlText(element, @selector(accessibilityLabel));
-    // After this answer: the press may open or close a window.
-    if ([name isEqual:title] && [element respondsToSelector:@selector(accessibilityPerformPress)]) { dispatch_async(dispatch_get_main_queue(), ^{ [element accessibilityPerformPress]; endModalLoop(); }); return YES; }
+    // After this answer: the press may open or close a window. Not on the main queue: a question that the app asks from
+    // there keeps the queue waiting until it's answered, so the press would never come.
+    if ([name isEqual:title] && [element respondsToSelector:@selector(accessibilityPerformPress)]) {
+      CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ [element accessibilityPerformPress]; endModalLoop(); });
+      CFRunLoopWakeUp(CFRunLoopGetMain());
+      return YES;
+    }
   }
   NSArray *children = [element respondsToSelector:@selector(accessibilityChildren)] ? [element accessibilityChildren] : nil;
   for (id child in [children isKindOfClass:NSArray.class] ? children : @[]) if (pressButton(child, title, depth + 1)) return YES;
