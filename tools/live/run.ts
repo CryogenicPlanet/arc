@@ -3,7 +3,7 @@
 // Make the build first: bun tools/build-mod.ts --validation --engine <ArcCore.framework or release>
 // The results go to build/live-tests/<engine id>.json. tools/build-mod.ts looks there before it builds the everyday
 // ArcMod with another engine, so an engine that hasn't passed can't be installed by accident.
-import { flagValue, finalApp, runningAt } from "../build-paths";
+import { flagValue } from "../build-paths";
 import { groups as checkGroups, withSite } from "./checks";
 import { entryGroups } from "./entries";
 import { checksNotRun } from "./entry-coverage";
@@ -11,6 +11,7 @@ import { appChanges, cleanUp, engineId } from "./harness";
 import { excuse } from "./known";
 import { builtInPages } from "./known-menus";
 import { extensionAnswers, saveResults, type Result } from "./results";
+import { takeTurn } from "./turn";
 
 const groups = [...entryGroups, ...checkGroups];
 const args = process.argv.slice(2);
@@ -20,7 +21,7 @@ const unknown = named.filter((name) => !groups.some((group) => group.name === na
 if (unknown.length > 0) throw new Error(`no such group: ${unknown.join(", ")}. There are: ${groups.map((group) => group.name).join(", ")}`);
 const flags = args.filter((argument) => argument.startsWith("--") && argument !== "--only");
 if (flags.length > 0) throw new Error(`unknown option: ${flags.join(", ")}. Use: run.ts [group …] [--only <text>]`);
-if (runningAt(finalApp("ArcModValidation")).length > 0) throw new Error("the test build is already running; quit it first");
+await takeTurn();
 
 const results: Result[] = [];
 const report = (raw: Result): void => {

@@ -7,6 +7,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { finalApp, runningAt } from "../build-paths";
 import type { Result } from "./results";
+import { hasTurn, marked, takeTurn } from "./turn";
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 export type Window = { readonly class: string; readonly title: string; readonly width: number; readonly height: number; readonly sheet: boolean; readonly attached: boolean; readonly fullScreen: boolean; readonly number: number };
@@ -169,7 +170,7 @@ export const endColorPickers = (): void => {
 };
 export const stop = async (): Promise<void> => {
   const pid = processId();
-  if (pid === undefined) return;
+  if (pid === undefined || !hasTurn()) return;
   process.kill(pid, "SIGKILL");
   await waitFor(() => processId() === undefined ? true : undefined, 8);
   await Bun.sleep(400);
@@ -192,6 +193,7 @@ const freePort = async (): Promise<void> => {
 export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean>>; readonly opening?: readonly string[] } = {}, tries = 3): Promise<void> => {
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
+  await takeTurn();
   await stop();
   debugging.on = options.debuggingPort !== false;
   await freePort();
@@ -209,7 +211,7 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   // `opening`: links or files that another app opens while the browser isn't running, so they start it. A Little Arc may
   // then be its only window.
   const opening = options.opening ?? [];
-  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, ...(opening.length === 0 ? [app] : ["-a", app, ...opening]), "--args", "--use-mock-keychain",
+  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, ...(opening.length === 0 ? [app] : ["-a", app, ...opening]), "--args", marked, "--use-mock-keychain",
     "--no-default-browser-check", "--disable-sync", "--disable-background-networking", "--disable-backgrounding-occluded-windows", `--host-resolver-rules=${rules}`,
     ...(options.debuggingPort === false ? [] : ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`]), "--enable-unsafe-extension-debugging", "--enable-logging=stderr", ...(options.args ?? [])]);
   // Without the port, as the everyday app runs: only a window to wait for, and the checks can't use the page protocol.

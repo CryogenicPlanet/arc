@@ -49,7 +49,7 @@ describe("agent build identity", () => {
 });
 
 // Real Bash/PlistBuddy parsing, with every launch/prefs/data mutation replaced by a recording stub.
-const launch = (args: readonly string[], options: { readonly running?: string; readonly plistAgent?: string; readonly installed?: boolean } = {}) => {
+const launch = (args: readonly string[], options: { readonly running?: string; readonly plistAgent?: string; readonly installed?: boolean; readonly testing?: boolean } = {}) => {
   const root = mkdtempSync(join(tmpdir(), "arc-agent-launch-"));
   try {
     mkdirSync(join(root, "tools"));
@@ -65,14 +65,14 @@ const launch = (args: readonly string[], options: { readonly running?: string; r
       chmodSync(join(contents, "MacOS/Arc"), 0o755);
       writeFileSync(join(contents, "Info.plist"), `<?xml version="1.0"?><plist version="1.0"><dict><key>ArcModAgentSession</key><string>${agent}</string><key>ArcModHostResolverRules</key><string>MAP *.arc.net ~NOTFOUND</string></dict></plist>`);
     }
-    for (const command of ["open", "defaults", "mkdir", "chmod", "pgrep"]) {
+    for (const command of ["open", "defaults", "mkdir", "chmod", "pgrep", "bun"]) {
       const path = join(root, "stubs", command);
-      writeFileSync(path, `#!/bin/bash\nprintf '%s\\0' "$@" >> "$ARC_TEST_TRACE/${command}"\n${command === "pgrep" ? 'if [[ -n "$ARC_TEST_RUNNING" ]]; then echo "$ARC_TEST_RUNNING"; else exit 1; fi' : "exit 0"}\n`);
+      writeFileSync(path, `#!/bin/bash\nprintf '%s\\0' "$@" >> "$ARC_TEST_TRACE/${command}"\n${command === "pgrep" ? 'if [[ -n "$ARC_TEST_RUNNING" ]]; then echo "$ARC_TEST_RUNNING"; else exit 1; fi' : command === "bun" && options.testing === true ? "exit 1" : "exit 0"}\n`);
       chmodSync(path, 0o755);
     }
     const result = Bun.spawnSync(["/bin/bash", join(root, "tools/run-mod.sh"), ...args], { env: { ...process.env, PATH: `${root}/stubs:/usr/bin:/bin`, ARC_TEST_TRACE: root, ARC_TEST_RUNNING: options.running ?? "", ARCMOD_INSTALL_DIRS: join(root, "Applications") }, stdout: "pipe", stderr: "pipe" });
     const recorded = (command: string): string[] => existsSync(join(root, command)) ? readFileSync(join(root, command), "utf8").split("\0").slice(0, -1) : [];
-    return { success: result.success, stderr: result.stderr.toString(), stdout: result.stdout.toString(), open: recorded("open"), defaults: recorded("defaults"), mkdir: recorded("mkdir"), pgrep: recorded("pgrep"), root };
+    return { success: result.success, stderr: result.stderr.toString(), stdout: result.stdout.toString(), open: recorded("open"), defaults: recorded("defaults"), mkdir: recorded("mkdir"), pgrep: recorded("pgrep"), bun: recorded("bun"), root };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -96,6 +96,17 @@ describe("launcher argument semantics", () => {
       expect(result.defaults).toContain(domain);
       expect(result.open).not.toContain("-g");
     }
+  });
+
+  test("a validation launch is refused while a live test run has the test app; other launches don't ask", () => {
+    const refused = launch(["--validation"], { testing: true });
+    expect(refused.success).toBe(false);
+    expect(refused.bun).toEqual([`${refused.root}/tools/live/turn.ts`]);
+    expect(refused.defaults).toEqual([]);
+    expect(refused.open).toEqual([]);
+    const everyday = launch([], { testing: true });
+    expect(everyday.success).toBe(true);
+    expect(everyday.bun).toEqual([]);
   });
 
   test("background/CDP switches remain separate arguments and request a background launch", () => {
