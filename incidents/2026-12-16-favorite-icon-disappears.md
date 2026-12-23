@@ -4,11 +4,17 @@
 
 A favorite is only its icon, and one of them turned blank.
 
-## Who it affected
+## Detection
 
-The maintainer, in daily use. It can happen when you reload a favorite and the network doesn't answer, for example right after your Mac wakes up.
+**The maintainer reported it.**
 
-## Why it happened
+None of our tests had a network that fails.
+
+## Who is affected
+
+**The maintainer only,** because it was never in a release. You have to reload a favorite while the network doesn't answer, for example right after your Mac wakes up.
+
+## Five whys
 
 1. **Why did the icon disappear?** Chromium deleted it.
 2. **Why?** On a reload, it downloads the icon again. When nothing answered, it decided the site had no icon anymore.
@@ -16,9 +22,12 @@ The maintainer, in daily use. It can happen when you reload a favorite and the n
 4. **Why did our tests miss it?** None had a network that fails.
 5. **Why not?** The test server runs on the same Mac and always answers.
 
-## What we fixed
+## Immediate fixes
 
 - **Done:** an icon is only deleted when the site says it's gone.
+
+## Structural fixes
+
 - **Done:** a test checks that the icon stays when the download fails.
 
 **Next time, look at the picture first.** We took two wrong turns: a test script that looked like ArcMod reading the icons, and "missing" icons that were only in a closed folder.

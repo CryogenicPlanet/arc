@@ -4,11 +4,17 @@
 
 The small video window opened, but showed nothing.
 
-## Who it affected
+## Detection
 
-The maintainer, in daily use.
+**The maintainer reported it.**
 
-## Why it happened
+Our test asked the page whether picture in picture was on, and it was. No test could see what's in a window.
+
+## Who is affected
+
+**The maintainer only,** because it was never in a release. It would have hit everyone who uses picture in picture.
+
+## Five whys
 
 1. **Why was it blank?** The video was drawn outside the part of the window you can see.
 2. **Why?** Arc makes the video larger than its window and scales it down from a corner. We scaled it from the center.
@@ -16,9 +22,12 @@ The maintainer, in daily use.
 4. **Why did our test miss it?** It asked the page whether picture in picture was on, and it was.
 5. **Why didn't it look?** No test could see what's in a window.
 
-## What we fixed
+## Immediate fixes
 
 - **Done:** the video is placed as in Arc's engine.
+
+## Structural fixes
+
 - **Done:** the test needs a window filled with the video.
 
 ## Details

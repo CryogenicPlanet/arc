@@ -6,28 +6,24 @@ If you had two or more profiles, ArcMod could quit right after launch, every tim
 
 It's a SEV-1 because starting ArcMod again didn't help, and an app that doesn't start can't update itself either.
 
-## When it happened
+## Detection
 
-Either of these was enough:
-
-1. A Space used a second profile, and you closed the last window before quitting.
-2. You had a second profile that no Space used, and you quit.
-
-If you only had the Default profile, you were safe.
-
-## Who it affected
-
-Probably anyone with a second profile, from the first quit in one of those two ways. That's a guess: ArcMod has no analytics, and nobody reported it.
-
-To get the fix, people had to run the install command again. The release notes say so.
-
-## How we found it
-
-A new automated test for deleting a profile hit it, in a test build for the next version. The same crash then showed up in the released v0.2.4.
+**Automated test.** A new test for deleting a profile hit it, in a test build for the next version. The released v0.2.4 then crashed the same way. Nobody had reported it.
 
 Our older tests missed it because none of them started ArcMod with a second profile.
 
-## Why it happened
+## Who is affected
+
+**Few people, but they can't use ArcMod at all.** You need a second profile, and then one of these:
+
+- A Space uses that profile, and you close the last window before you quit.
+- No Space uses that profile, and you quit.
+
+If you only have the Default profile, you're safe. Most people probably do.
+
+**Workaround:** run the install command again to get the fix. The release notes say so.
+
+## Five whys
 
 1. **Why did ArcMod quit?** Arc asked for a profile that wasn't loaded, and Arc stops when that happens.
 2. **Why wasn't it loaded?** Chromium loads only the profiles it thinks it needs. Arc asks for all of them, but our engine ignored that request.
@@ -35,13 +31,11 @@ Our older tests missed it because none of them started ArcMod with a second prof
 4. **Why did nobody notice?** Our own notes listed it as an open question two months earlier. It never became a task.
 5. **Why didn't a test find it?** Tests always began with a fresh profile, and we had no list of the states ArcMod must be able to start from.
 
-## What we fixed
-
-**Right away**
+## Immediate fixes
 
 - **Done:** the engine loads every profile at launch, as Arc's does. Launch isn't any slower.
 
-**So it can't come back**
+## Structural fixes
 
 - **Done:** two tests start ArcMod again with a second profile, one for each case above. They fail on v0.2.4 and pass now.
 - **Done:** when the app quits while starting, the tests say so. Before, they called it "stuck".

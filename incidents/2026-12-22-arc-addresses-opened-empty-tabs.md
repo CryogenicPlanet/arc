@@ -4,17 +4,19 @@
 
 Typing an address like `arc://password-manager/passwords` opened an empty tab called "Untitled". The same address with `chrome://` worked. Arc opens either one, and shows it as `arc://`.
 
-## Who it affected
+## Detection
 
-Anyone who typed an `arc://` address or used one of Arc's own links to one. That's a guess from reading Arc's app, which has such links for passwords, search engines, extensions, and history.
+**Another user reported it,** by asking if ArcMod has a password manager.
+
+Our tests opened these pages only by their `chrome://` addresses.
+
+## Who is affected
+
+**Some people.** You have to type an `arc://` address, or use one of Arc's own links to one. Arc's app has such links for passwords, search engines, extensions, and history. We haven't pressed every button that may use them.
 
 **Workaround:** type `chrome://` instead.
 
-## How we found it
-
-Another user asked whether ArcMod has a password manager. Our tests opened these pages only by their `chrome://` addresses.
-
-## Why it happened
+## Five whys
 
 1. **Why didn't the pages open?** Chromium doesn't know `arc://`, so it took it for a link to another app.
 2. **Why didn't our engine translate it?** Arc's engine does that inside Chromium's own code, and we hadn't rebuilt that part.
@@ -22,13 +24,11 @@ Another user asked whether ArcMod has a password manager. Our tests opened these
 4. **Why didn't our notes help?** One mentioned such a link two months earlier. Nobody turned it into a task.
 5. **Why didn't the tests find it?** Their list of pages came from Chromium, not from Arc.
 
-## What we fixed
-
-**Right away**
+## Immediate fixes
 
 - **Done, v0.2.4:** `arc://` addresses open the right page, and ArcMod shows them as `arc://`.
 
-**So it can't come back**
+## Structural fixes
 
 - **Done:** a test opens every built-in page by both addresses. It also checks 18 ways a web page could try to open one.
 - **Planned:** list every address in Arc's app and check that each one opens.

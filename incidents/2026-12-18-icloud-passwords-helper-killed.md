@@ -6,17 +6,19 @@ Apple's iCloud Passwords extension needs a small helper app, and macOS stops tha
 
 We stopped the crash reports. The extension itself still can't work.
 
-## Who it affected
+## Detection
 
-People who use the iCloud Passwords extension. That's a guess from the crash reports on one Mac.
+**Crash reports.** macOS had written about 160 of them on one Mac.
+
+Our tests only looked for crash reports from ArcMod and Chromium.
+
+## Who is affected
+
+**Everyone who installs Apple's iCloud Passwords extension.** It fails each time it connects, whatever your setup.
 
 **Use instead:** ArcMod's own password manager, which has the logins you imported from Arc.
 
-## How we found it
-
-From macOS's crash reports. Our tests only looked for crash reports from ArcMod and Chromium.
-
-## Why it happened
+## Five whys
 
 1. **Why is the helper stopped?** Apple only lets approved browsers start it, such as Chrome, Firefox, and Arc.
 2. **Why isn't ArcMod approved?** It isn't signed by an approved company. This is Apple's rule, and we don't work around it.
@@ -24,10 +26,13 @@ From macOS's crash reports. Our tests only looked for crash reports from ArcMod 
 4. **Why didn't a test find it?** No test started a helper app.
 5. **Why didn't we know it was impossible?** We had checked Apple's rule for passkeys, but not for this extension.
 
-## What we fixed
+## Immediate fixes
 
 - **Done, v0.2.0:** once macOS stops a helper, ArcMod doesn't start it again until you restart. The extension gets an error right away.
 - **Done:** the README says why it can't work.
+
+## Structural fixes
+
 - **Done:** a test with a helper that stops itself the same way.
 
 ## Details

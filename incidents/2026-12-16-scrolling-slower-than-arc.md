@@ -4,17 +4,24 @@
 
 Scrolling felt slower than in Arc on a busy site.
 
-## Who it affected
+## Detection
 
-The maintainer, while trying out our engine.
+**The maintainer reported it,** on one busy site.
 
-## Why it happened
+## Who is affected
+
+**The maintainer only,** because that engine was never in a release. Any heavy page would have shown it.
+
+## Five whys
 
 1. **Why was it slow?** That engine was built without Chromium's release optimizations.
 2. **Why?** They take hours and a lot of memory.
 3. **Why didn't we say so?** It was in our notes, but not in what we said about the build.
 
-## What we fixed
+## Immediate fixes
 
 - **Done:** the everyday ArcMod and every release get the optimized engine.
+
+## Structural fixes
+
 - **Done:** we compare scrolling with Arc's engine.

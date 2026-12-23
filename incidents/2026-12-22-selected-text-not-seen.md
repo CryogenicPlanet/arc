@@ -4,19 +4,19 @@
 
 With text selected on a page, **Edit > Copy URL as Quote** stayed greyed out. So did **Edit > Find > Use Selection to Find** when the find bar was open. In Arc, both turn on.
 
-## Who it affected
+## Detection
 
-Anyone who uses one of those two menu items, or probably their shortcuts. That's a guess from the code. Nobody reported it.
-
-**Workaround:** for the search, copy the text and paste it into Find. There's none for Copy URL as Quote.
-
-## How we found it
-
-By comparing every greyed-out menu item with Arc's engine, after we found [Paste and Match Style](2026-12-22-paste-and-match-style-greyed-out.md).
+**Our own review.** We compared every greyed-out menu item with Arc's engine, after an automated test found [Paste and Match Style](2026-12-22-paste-and-match-style-greyed-out.md). Nobody had reported it.
 
 Our menu test accepted greyed-out items. We had even said that Copy URL as Quote worked, from reading the code. Nobody had pressed it.
 
-## Why it happened
+## Who is affected
+
+**Few people.** You have to select text and then use one of two less-known items in the Edit menu, or probably their shortcuts.
+
+**Workaround:** for the search, copy the text and paste it into Find. There's none for Copy URL as Quote.
+
+## Five whys
 
 1. **Why were they off?** Arc turns them on only when the engine tells it which text is selected.
 2. **Why didn't it know?** Our engine said "nothing selected" when a page was made, and never updated that.
@@ -24,13 +24,11 @@ Our menu test accepted greyed-out items. We had even said that Copy URL as Quote
 4. **Why did no test find it?** The menu test couldn't fail for a greyed-out item.
 5. **Why did we think it worked?** We took "Arc has a rule for it" to mean "it works".
 
-## What we fixed
-
-**Right away**
+## Immediate fixes
 
 - **Done, in the next version:** the engine tells Arc whenever your selection changes.
 
-**So it can't come back**
+## Structural fixes
 
 - **Done:** a test selects text with the mouse, presses both items, and checks the clipboard and the find bar.
 - **Running:** a search for other values that are set once and never updated.

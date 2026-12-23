@@ -6,19 +6,19 @@ In Arc, Developer Tools open next to the page, and you can move them. In ArcMod 
 
 You could still inspect pages, so nothing was lost.
 
-## Who it affected
+## Detection
 
-Everyone who opens Developer Tools on a tab. It didn't depend on your setup.
-
-**Workaround:** the separate window.
-
-## How we found it
-
-A test for Inspect Elements, compared with the same test on Arc's engine. Nobody had reported it.
+**Automated test.** A test for Inspect Elements gave a different result on Arc's engine. Nobody had reported it.
 
 Our older tests only opened Developer Tools for an extension, which always gets its own window.
 
-## Why it happened
+## Who is affected
+
+**Everyone who opens Developer Tools on a tab.** It happens every time, with no special setup. That's mostly people who build websites.
+
+**Workaround:** use the separate window.
+
+## Five whys
 
 1. **Why only a window?** Chrome asks whether the page is in a window that tools can dock to. The answer was no.
 2. **Why was it no?** Chrome docks through the code that draws its own windows. Arc draws its windows itself.
@@ -26,15 +26,13 @@ Our older tests only opened Developer Tools for an extension, which always gets 
 4. **Why did nobody ask?** Our list said which messages to Arc we never send. It didn't say what stops working without them.
 5. **Why did it look finished?** "Developer Tools open" was the test. Nobody compared *where* they open.
 
-## What we fixed
-
-**Right away**
+## Immediate fixes
 
 - **Done, in the next version:** the tools dock right, left, or at the bottom, or open in their own window, and remember which. Device mode works, and Inspect Elements needs one press.
 - **Done, in the next version:** when an extension moves a tab, its tools follow it.
 - **Done, not tested yet:** in Little Arc, the tools get their own window, as in Arc.
 
-**So it can't come back**
+## Structural fixes
 
 - **Done:** four groups of tests for Developer Tools, covering closing, quitting, incognito, Spaces, split view, Peek, and Little Arc. On v0.2.4, 10 of the 11 main ones fail.
 - **Done:** the tests now notice when the engine never sends Arc a message it should.

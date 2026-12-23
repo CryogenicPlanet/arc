@@ -14,11 +14,17 @@ v0.2.0 was the first release on our own engine. Before it went out, we went thro
 | Passkeys failed with no message | The extension shows "!" and the reason |
 | Nobody had checked that agent tools can connect to a running ArcMod | They can, and it's tested |
 
-## Who it affected
+## Detection
 
-Almost nobody: only the maintainer used our engine at the time. The passkeys one may have been in a release.
+**Our own review.** We went through every feature before the release. Nobody had reported these.
 
-## Why it happened
+No test used any of them.
+
+## Who is affected
+
+**Almost nobody.** Only the maintainer used our engine at the time. The passkeys one may have been in a release.
+
+## Five whys
 
 1. **Why were they broken?** Each one expects a Chrome window, or something Arc never had.
 2. **Why didn't we find them while building the engine?** We checked what Arc's app asks for. These are asked for by pages, extensions, and scripts.
@@ -26,10 +32,14 @@ Almost nobody: only the maintainer used our engine at the time. The passkeys one
 4. **Why not?** We wrote tests from bugs as they came in, not from a list of features.
 5. **Why did it matter by then?** With daily use, somebody reaches every corner.
 
-## What we fixed
+## Immediate fixes
 
 - **Done, v0.2.0:** each item in the table.
+
+## Structural fixes
+
 - **Done:** a test for each one. Two are partial: the one for extension questions doesn't look for the window itself, and the AppleScript one came with the later fix.
+- **Done:** a list of every feature and whether it works.
 
 ## Details
 
