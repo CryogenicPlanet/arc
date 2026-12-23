@@ -34,7 +34,7 @@ Our older tests never clicked a link to another app.
 
 ## Structural fixes
 
-- **Running:** tests that click three times in a row, with Open, Cancel, and "Always open", from links, frames, forms, redirects, and new tabs.
+- **Running:** tests that click three times in a row, with Open, Cancel, and "Always open", from links, frames, forms, redirects, and new tabs. They pass with the fixes. We still have to see them fail on v0.2.4.
 - **Done:** we looked at every other value in our engine that is set once and never set back. None of the others causes a problem you'd run into.
 - **Planned:** when our notes mention a shared value, list everything that changes it before writing code.
 
@@ -42,6 +42,6 @@ Our older tests never clicked a link to another app.
 
 **Commits:** engine `e8a2f72a`, `cefe7147`, `d28c4735`, and `babc6cad`.
 
-Keeping Claude's tabs from opening apps took three tries. The first missed links that open a new page. The second missed a tab that is the first page after a start. The test for that last case hasn't run yet.
+Keeping Claude's tabs from opening apps took three tries. The first missed links that open a new page. The second missed a tab that is the first page after a start. Tests for all of these pass on a build with every fix (engine `7dff7ff7`).
 
 We checked 213 yes/no values in the engine, and 38 of them only ever change one way. [The full list](../notes/engine-searches-2026-12-22.md#values-that-are-set-once) says what each one does. One other is worth knowing: if the on-device AI service fails to load, it can't be tried again until ArcMod restarts. We left that as it is.
