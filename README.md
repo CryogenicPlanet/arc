@@ -164,7 +164,7 @@ ArcMod is built to be driven by coding agents. There are three ways in.
 
 ### Playwright, in the ArcMod you already have open
 
-`tools/playwright-arcmod.ts` gives Claude Code [Playwright's browser tools](https://github.com/microsoft/playwright-mcp)
+`tools/playwright-arcmod.sh` gives Claude Code [Playwright's browser tools](https://github.com/microsoft/playwright-mcp)
 in your own ArcMod, so it can work on pages that need your logins:
 
 1. Open `chrome://inspect/#remote-debugging` in ArcMod and turn on **Allow remote debugging for this browser instance**.
@@ -174,11 +174,11 @@ in your own ArcMod, so it can work on pages that need your logins:
    ```sh
    cd /absolute/path/to/arc && bun install
    claude plugin disable playwright@claude-plugins-official
-   claude mcp add -s user playwright -- /absolute/path/to/bun --config=/dev/null --no-env-file \
-     /absolute/path/to/arc/tools/playwright-arcmod.ts
+   claude mcp add -s user playwright -- /absolute/path/to/arc/tools/playwright-arcmod.sh "$(which bun)"
    ```
 
-   The two flags keep Bun from running or reading settings files in the folder you start Claude in.
+   The script starts Bun outside the folder you start Claude in and without your shell's settings, because files such as
+   `tsconfig.json` in a project could otherwise make Bun run the project's code instead.
 
 3. When Claude first uses a browser tool, ArcMod asks **Allow remote debugging?**. Choose **Allow**. You're asked once
    per Claude session, and never for a session that doesn't use the browser. After **Cancel**, that session doesn't ask
@@ -194,10 +194,21 @@ close when the session ends. Claude can't list, read, or close your tabs, and ot
 
 A small proxy on your Mac (`tools/tab-proxy.ts`) enforces this between Playwright and ArcMod. It also refuses commands
 that reach the whole browser, such as reading or clearing cookies, and pages that aren't websites, such as
-`chrome://settings`, extension pages, and local files. Claude's tabs stay in the profile the session started in, and
-Claude can only upload files from the folder you started it in. If that's your home folder, it can't upload any.
+`chrome://settings`, extension pages, and local files. Claude's tabs stay in the profile the session started in.
 
-Playwright's logs and page snapshots go to a private temporary folder, which is deleted when the session ends.
+Some things stay possible, because Claude couldn't work on your sites without them:
+
+- **One Allow lasts for the whole Claude session.** You aren't asked again for each site or each action.
+- **Claude's tabs share cookies and site storage with yours.** If Claude signs out, empties a cart, or changes a setting
+  on a site, your own tabs of that site notice.
+- **Permissions you gave a site count in Claude's tabs too.** If you let a site use your location, camera, or microphone,
+  Claude can use them on that site. The same goes for a site you let read the clipboard. Copy, cut, and paste
+  keys are refused, but a page's own **Copy** button can still replace what's on your clipboard.
+- **Claude can upload any file from the folder you started it in,** including hidden ones such as `.env`. It can't upload
+  files from anywhere else. If you started it in your home folder, it can't upload any of those files.
+
+Playwright's screenshots, logs, and page snapshots only go to a private temporary folder, which is deleted when the
+session ends. Claude has to copy a screenshot from there to keep it.
 **Settings → ArcMod → Agent browser tools** closes Claude's tabs and disconnects it as soon as you turn it off.
 
 A few things work differently from a browser of Claude's own:

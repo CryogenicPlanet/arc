@@ -167,6 +167,18 @@ v0.2.4, over Chromium's user-enabled remote debugging. The checks are the live g
   tab was on screen. Once another tab was, it answered "Unable to capture screenshot" each time, 0 to 4 s after the
   switch. The proxy refuses it.
 - Context numbers can be used again while a page is replaced, so scripts are sent with `uniqueContextId`.
+- Bun reads `tsconfig.json` and `jsconfig.json` in the folder it starts in and above, and "paths" in them can replace any
+  file it runs, also one given by its absolute path. `BUN_OPTIONS` can preload code. Both were tried on 7eec0c1 and ran
+  code from the project. So `tools/playwright-arcmod.sh` moves to this repo first and starts Bun with a short, fixed
+  environment. It takes the home folder from the account, because `$HOME` decides which browser is found.
+- The number of an element (`backendNodeId`) counts for a whole process, and a frame can share one with the person's tab
+  of the same site. The proxy only takes numbers that the browser named to that session, and only in `DOM.resolveNode`.
+- A new tab belongs to the agent only if the browser says that one of its pages opened it (`openerId`). Its address
+  isn't enough, since the person can open the same one.
+- The proxy's address has a secret in it, and `ps -Eww` shows other programs' environments. Playwright gets it through an open
+  file without a name, one client can connect at a time, and the secret is taken out of everything Playwright writes.
+- Playwright writes to any `filename` in its working folder, so it doesn't get the project as one. Names are only
+  accepted inside the session's folder, and files to upload are copied there first.
 - Bun's WebSocket client gives up after 124 s without an answer to its request, which looks like Cancel. ArcMod's
   question can stay open longer, so `tools/patient-websocket.ts` waits without a limit. It gives each message
   its own turn of the event loop. Without that, events overtook answers and Playwright lost pop-ups (4 of 10 runs).

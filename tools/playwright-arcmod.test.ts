@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { openPatiently } from "./patient-websocket";
-import { ConnectProblem, checkedCall, createLink, fileInside, projectFolder } from "./playwright-session";
+import { ConnectProblem, checkedCall, createLink, createSessionFolder, fileInside, onlyKnownTools, projectFolder } from "./playwright-session";
 import { createFakeBrowser } from "./playwright-fixture";
 import { createTabProxy, isRecord, ordinaryPage, serveTabProxy, type Client, type Json, type TabProxy } from "./tab-proxy";
 
@@ -188,30 +188,29 @@ describe("what a tab brings along", () => {
     expect([...browser.targets.keys()]).toEqual(["yours"]);
   });
 
-  test("a pop-up that ArcMod opens isn't opened twice, and is the agent's even if the browser doesn't say so", async () => {
+  test("a pop-up that ArcMod opens isn't opened twice, and only its opener makes it the agent's", async () => {
     const { browser, proxy, client, sent } = setUp();
     const agent = client();
     const tab = await open(agent);
     await popUp(proxy, agent, `session-${tab}`, "https://example.com/opened");
+    // Right then the person opens the same address: in a new tab, from a page of theirs, and in a tab they had.
+    for (const [targetId, openerId] of [["same", undefined], ["linked", "yours"]] as const) {
+      const targetInfo = { targetId, type: "page", url: "https://example.com/opened", browserContextId: "default", ...(openerId === undefined ? {} : { openerId }) };
+      browser.targets.set(targetId, targetInfo);
+      proxy.fromBrowser({ method: "Target.targetCreated", params: { targetInfo } });
+    }
+    proxy.fromBrowser({ method: "Target.targetInfoChanged", params: { targetInfo: { targetId: "yours", type: "page", url: "https://example.com/opened" } } });
     for (const [method, url] of [["Target.targetCreated", ""], ["Target.targetInfoChanged", "https://example.com/opened"]] as const) {
-      const targetInfo = { targetId: "arc", type: url === "" ? "other" : "page", url, browserContextId: "default" };
+      const targetInfo = { targetId: "arc", type: url === "" ? "other" : "page", url, openerId: tab, browserContextId: "default" };
       browser.targets.set("arc", targetInfo);
       proxy.fromBrowser({ method, params: { targetInfo } });
     }
-    // The person's tab goes to the same address, and a new one of theirs to another.
-    proxy.fromBrowser({ method: "Target.targetInfoChanged", params: { targetInfo: { targetId: "yours", type: "page", url: "https://example.com/opened" } } });
-    browser.targets.set("new", { targetId: "new", type: "page", url: "https://news.example/" });
-    proxy.fromBrowser({ method: "Target.targetCreated", params: { targetInfo: browser.targets.get("new") } });
-    // The person opens the same address from a page of their own.
-    await popUp(proxy, agent, `session-${tab}`, "https://example.com/same");
-    const same = { targetId: "same", type: "page", url: "https://example.com/same", openerId: "yours", browserContextId: "default" };
-    browser.targets.set("same", same);
-    proxy.fromBrowser({ method: "Target.targetCreated", params: { targetInfo: same } });
     await Bun.sleep(350);
-    expect(sent("Target.createTarget")).toHaveLength(2);
-    expect(agent.events).toContainEqual(expect.objectContaining({ method: "Target.attachedToTarget", params: expect.objectContaining({ sessionId: "session-arc", targetInfo: expect.objectContaining({ openerId: tab }) }) }));
+    expect(sent("Target.createTarget")).toHaveLength(1);
+    expect(sent("Target.attachToTarget").map((message) => isRecord(message.params) && message.params.targetId)).toEqual([tab, "arc"]);
+    expect(agent.events.at(-1)).toMatchObject({ method: "Target.attachedToTarget", params: { sessionId: "session-arc", targetInfo: { openerId: tab } } });
     await proxy.leave(agent);
-    expect([...browser.targets.keys()]).toEqual(["yours", "new", "same"]);
+    expect([...browser.targets.keys()]).toEqual(["yours", "same", "linked"]);
   });
 
   test("network events don't carry cookies", async () => {
@@ -285,7 +284,7 @@ describe("what a tab brings along", () => {
     const { proxy, client, sent } = setUp();
     const agent = client();
     const session = `session-${await open(agent)}`;
-    const context = (id: number, origin: string): void => { proxy.fromBrowser({ method: "Runtime.executionContextCreated", sessionId: session, params: { context: { id, uniqueId: `unique-${id}`, origin } } }); };
+    const context = (id: number, origin: string): void => { proxy.fromBrowser({ method: "Runtime.executionContextCreated", sessionId: session, params: { context: { id, uniqueId: `unique-${id}`, origin, name: "", auxData: { isDefault: true } } } }); };
     context(1, "https://example.com");
     context(2, "chrome-extension://abc");
     proxy.fromBrowser({ method: "Runtime.consoleAPICalled", sessionId: session, params: { executionContextId: 2, args: [{ objectId: "x" }] } });
@@ -302,6 +301,75 @@ describe("what a tab brings along", () => {
     for (const params of [{ objectId: "9.2.1" }, { objectId: "9.1.1", arguments: [{ objectId: "9.2.1" }] }]) expect(refused(await agent.ask("Runtime.callFunctionOn", { functionDeclaration: "()=>1", ...params }, session))).toContain("Cannot find context");
   });
 
+  test("an element's number works only if the browser named it to this session", async () => {
+    const { browser, proxy, client, sent } = setUp();
+    const agent = client();
+    const session = `session-${await open(agent)}`;
+    const context = (): void => { proxy.fromBrowser({ method: "Runtime.executionContextCreated", sessionId: session, params: { context: { id: 1, uniqueId: crypto.randomUUID(), origin: "https://example.com", name: "", auxData: { isDefault: true } } } }); };
+    context();
+    // Element 7 may be in the person's tab, which can share a process with an agent's frame.
+    for (const method of ["DOM.describeNode", "DOM.getBoxModel", "DOM.getContentQuads", "DOM.scrollIntoViewIfNeeded", "DOM.setFileInputFiles", "DOM.resolveNode"]) {
+      for (const id of [{ backendNodeId: 7 }, { nodeId: 7 }, { backendNodeId: 7, objectId: "9.1.1" }]) expect(refused(await agent.ask(method, { ...id, depth: -1, pierce: true, executionContextId: 1 }, session))).toContain("No node with given id");
+      expect(sent(method)).toEqual([]);
+    }
+    browser.results["DOM.describeNode"] = { node: { backendNodeId: 8, children: [{ backendNodeId: 9 }] } };
+    await agent.ask("DOM.describeNode", { objectId: "9.1.1" }, session);
+    browser.results["DOM.resolveNode"] = { object: { objectId: "9.1.2" } };
+    expect(await agent.ask("DOM.resolveNode", { backendNodeId: 9, executionContextId: 1 }, session)).toMatchObject({ result: { object: { objectId: "9.1.2" } } });
+    expect(refused(await agent.ask("DOM.resolveNode", { backendNodeId: 9 }, session))).toContain("Cannot find context");
+    expect(refused(await agent.ask("DOM.resolveNode", { backendNodeId: 9, executionContextId: 1, contextId: 1 }, session))).toContain("Cannot find context");
+    // The page is replaced while the browser looks: the element can be another one by now, so nobody gets to use it.
+    browser.meanwhile["DOM.resolveNode"] = () => { proxy.fromBrowser({ method: "Runtime.executionContextsCleared", sessionId: session, params: {} }); context(); };
+    const [resolved, guessed] = await Promise.all([agent.ask("DOM.resolveNode", { backendNodeId: 9, executionContextId: 1 }, session), agent.ask("Runtime.callFunctionOn", { functionDeclaration: "function(){}", objectId: "9.1.2" }, session)]);
+    expect(refused(resolved)).toContain("Cannot find context");
+    expect(guessed).toMatchObject({ result: {} });
+    expect(browser.received.map((message) => message.method).slice(-3)).toEqual(["DOM.resolveNode", "Runtime.releaseObject", "Runtime.callFunctionOn"]);
+    delete browser.meanwhile["DOM.resolveNode"];
+    expect(refused(await agent.ask("DOM.resolveNode", { backendNodeId: 9, executionContextId: 1 }, session))).toContain("No node with given id");
+  });
+
+  test("only the page's own scripts and worlds the agent made", async () => {
+    const { proxy, client, sent } = setUp();
+    const agent = client();
+    const session = `session-${await open(agent)}`;
+    await agent.ask("Page.createIsolatedWorld", { frameId: "f", worldName: "utility" }, session);
+    await agent.ask("Page.addScriptToEvaluateOnNewDocument", { source: "", worldName: "utility" }, session);
+    const named = [sent("Page.createIsolatedWorld"), sent("Page.addScriptToEvaluateOnNewDocument")].map((messages) => { const params = messages.at(-1)?.params; return isRecord(params) ? String(params.worldName) : ""; });
+    expect(named[0]).toMatch(/^agent-.+-utility$/);
+    expect(named[1]).toBe(named[0] ?? "");
+    const world = (id: number, name: string): void => { proxy.fromBrowser({ method: "Runtime.executionContextCreated", sessionId: session, params: { context: { id, uniqueId: `unique-${id}`, origin: "https://example.com", name, auxData: { isDefault: false } } } }); };
+    const events = agent.events.length;
+    // Someone else's world, also one with the name the agent chose.
+    world(4, "Translate");
+    world(5, "utility");
+    expect(agent.events).toHaveLength(events);
+    expect(refused(await agent.ask("Runtime.evaluate", { expression: "1", contextId: 5 }, session))).toContain("Cannot find context");
+    world(6, named[0] ?? "");
+    expect(agent.events.at(-1)).toMatchObject({ params: { context: { id: 6, name: "utility" } } });
+    expect(await agent.ask("Runtime.evaluate", { expression: "1", contextId: 6 }, session)).toMatchObject({ result: {} });
+    // Without Runtime's events nobody says when a context is gone.
+    await agent.ask("Runtime.disable", {}, session);
+    expect(refused(await agent.ask("Runtime.evaluate", { expression: "1", contextId: 6 }, session))).toContain("Cannot find context");
+    // Streams too are named for the whole browser.
+    expect(refused(await agent.ask("IO.read", { handle: "blob:someone-elses" }, session))).toContain("Invalid stream");
+  });
+
+  test("editing keys only edit", async () => {
+    const { client, sent } = setUp();
+    const agent = client();
+    const session = `session-${await open(agent)}`;
+    for (const command of ["print", "Print", "copy", "Copy:", " paste", "pasteAndMatchStyle", "yank", "saveAs", 7]) expect(refused(await agent.ask("Input.dispatchKeyEvent", { type: "keyDown", commands: [command] }, session))).toContain("Only plain editing keys");
+    expect(refused(await agent.ask("Input.dispatchKeyEvent", { type: "keyDown", commands: "copy" }, session))).toContain("Only plain editing keys");
+    for (const command of ["selectAll", "moveUpAndModifySelection", "deleteWordBackward", "insertNewline", "undo"]) await agent.ask("Input.dispatchKeyEvent", { type: "keyDown", commands: [command] }, session);
+    expect(sent("Input.dispatchKeyEvent")).toHaveLength(5);
+  });
+
+  test("the Web Store by any of its names", () => {
+    for (const address of ["https://chromewebstore.google.com/", "https://chromewebstore.google.com./", "https://chrome.google.com./webstore/x", "https:chromewebstore.google.com/", "https:/\\ChromeWebStore.google.com/", "https://x@chromewebstore.google.com.:443/", "https://chrome\nwebstore.google.com/",
+      "https://%63hromewebstore.google.com/"]) expect({ address, ordinary: ordinaryPage(address) }).toEqual({ address, ordinary: false });
+    for (const address of ["https://chromewebstore.google.com.example/", "https://chrome.google.com/", "https://www.google.com./webstore"]) expect(ordinaryPage(address)).toBe(true);
+  });
+
   test("a script for new pages runs only on ordinary ones", async () => {
     const { client, sent } = setUp();
     const agent = client();
@@ -313,7 +381,7 @@ describe("what a tab brings along", () => {
     const runs = (href: string, origin: string): boolean => { const ran: number[] = []; new Function("location", "self", "ran", source)({ href }, { origin }, ran); return ran.length > 0; };
     for (const [href, origin] of [["https://example.com/", "https://example.com"], ["about:blank", "null"], ["about:srcdoc", "https://example.com"], ["blob:https://example.com/1", "https://example.com"], ["data:text/html,x", "null"]] as const) expect(runs(href, origin)).toBe(true);
     for (const [href, origin] of [["chrome-extension://abc/p.html", "chrome-extension://abc"], ["about:blank", "chrome-extension://abc"], ["blob:chrome-extension://abc/1", "chrome-extension://abc"], ["chrome://settings/", "chrome://settings"],
-      ["chrome-untrusted://x/", "chrome-untrusted://x"], ["https://chromewebstore.google.com/", "https://chromewebstore.google.com"], ["file:///etc/hosts", "null"]] as const) expect(runs(href, origin)).toBe(false);
+      ["chrome-untrusted://x/", "chrome-untrusted://x"], ["https://chromewebstore.google.com/", "https://chromewebstore.google.com"], ["https://chromewebstore.google.com./", "https://chromewebstore.google.com."], ["file:///etc/hosts", "null"]] as const) expect(runs(href, origin)).toBe(false);
     // Sources that would end the check early, or that aren't whole.
     const before = sent("Page.addScriptToEvaluateOnNewDocument").length;
     for (const bad of ["} ran.push(1); {", "}); ran.push(1); (() => {", "/* open", "`open"]) expect(refused(await add(bad))).toContain("doesn't parse");
@@ -473,22 +541,52 @@ test("the connection reads messages in pieces, large ones, and answers a ping", 
   server.close();
 });
 
-test("files count as the project's by where they really are", () => {
-  const folder = realpathSync(mkdtempSync(join(tmpdir(), "arcmod-uploads-")));
-  try {
-    const [project, elsewhere] = [join(folder, "project"), join(folder, "project-private")];
-    for (const path of [project, elsewhere]) { mkdirSync(path); writeFileSync(join(path, "file"), ""); }
-    symlinkSync(join(elsewhere, "file"), join(project, "link"));
-    symlinkSync(project, join(folder, "way-in"));
+describe("tool calls", () => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "arcmod-calls-")));
+  afterAll(() => { rmSync(scratch, { recursive: true, force: true }); });
+  const [project, elsewhere] = [join(scratch, "project"), join(scratch, "project-private")];
+  for (const path of [project, elsewhere]) { mkdirSync(path); writeFileSync(join(path, "file"), path); }
+  symlinkSync(join(elsewhere, "file"), join(project, "link"));
+  symlinkSync(project, join(scratch, "way-in"));
+  const folder = createSessionFolder();
+  afterAll(() => { rmSync(folder.root, { recursive: true, force: true }); });
+  const call = (name: string, args: Json, withCode = false): Json | string => {
+    const checked = checkedCall({ id: 1, params: { name, arguments: args, _meta: { cwd: "/" } } }, { project, folder, withCode });
+    return typeof checked === "string" || !isRecord(checked.params) ? checked : checked.params;
+  };
+
+  test("files to upload are the project's by where they really are, and are copied", () => {
     expect(fileInside([project], join(project, "file"))).toBe(join(project, "file"));
-    expect(fileInside([project], join(folder, "way-in/file"))).toBe(join(project, "file"));
-    for (const path of ["link", "../project-private/file", "missing"]) expect(fileInside([project], join(project, path))).toBeUndefined();
-    const call = (paths: unknown): Json | string => checkedCall({ id: 1, params: { name: "browser_file_upload", arguments: { paths } } }, [project]);
-    expect(call(["file"])).toMatchObject({ params: { arguments: { paths: [join(project, "file")] } } });
-    for (const paths of [["file", "link"], ["."], ["/etc/hosts"], "/etc/hosts", [1]]) expect(String(call(paths))).toContain("was refused");
+    expect(fileInside([project], join(scratch, "way-in/file"))).toBe(join(project, "file"));
+    for (const path of ["link", "../project-private/file", "missing", "."]) expect(fileInside([project], join(project, path))).toBeUndefined();
+    const params = call("browser_file_upload", { paths: ["file"] });
+    const paths = isRecord(params) && isRecord(params.arguments) && Array.isArray(params.arguments.paths) ? params.arguments.paths.map(String) : [];
+    expect(paths).toHaveLength(1);
+    expect(paths[0]).toStartWith(`${folder.uploads}/`);
+    expect(paths[0]).toEndWith("/file");
+    expect(readFileSync(paths[0] ?? "", "utf8")).toBe(project);
+    for (const paths of [["file", "link"], ["."], ["/etc/hosts"], "/etc/hosts", [1]]) expect(String(call("browser_file_upload", { paths }))).toContain("was refused");
     expect(projectFolder(project)).toBe(project);
     for (const wide of [homedir(), dirname(homedir()), "/"]) expect(projectFolder(wide)).toBeUndefined();
-  } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
+  test("Playwright writes only into the session's folder", () => {
+    mkdirSync(join(folder.files, "sub"));
+    symlinkSync(project, join(folder.files, "out"));
+    symlinkSync(join(project, "new"), join(folder.files, "dangling"));
+    for (const name of ["browser_console_messages", "browser_evaluate", "browser_find", "browser_network_requests", "browser_network_request", "browser_take_screenshot", "browser_snapshot"]) {
+      expect(call(name, { filename: "shot.png" })).toEqual({ name, arguments: { filename: join(folder.files, "shot.png") } });
+      for (const filename of [join(project, ".claude/settings.json"), "../config.json", "..", "", ".", "/", "out/new", "dangling", "out/../../x", 7]) expect(String(call(name, { filename }))).toContain("was refused");
+    }
+    expect(call("browser_snapshot", { filename: "sub/a/b.md" })).toMatchObject({ arguments: { filename: join(folder.files, "sub/a/b.md") } });
+  });
+  test("only the known tools, and nothing that moves Playwright to another folder", () => {
+    expect(call("browser_click", { target: "e1", _meta: { cwd: "/", raw: true } })).toEqual({ name: "browser_click", arguments: { target: "e1" } });
+    expect(call("browser_run_code_unsafe", { code: "1" })).toContain("isn't available here");
+    expect(call("browser_run_code_unsafe", { code: "1" }, true)).toMatchObject({ name: "browser_run_code_unsafe" });
+    // A page can offer tools of its own.
+    expect(call("send_mail", {})).toContain("There is no tool");
+    expect(onlyKnownTools({ result: { tools: [{ name: "browser_click" }, { name: "send_mail" }, { name: "browser_run_code_unsafe" }] } }, false)).toEqual({ result: { tools: [{ name: "browser_click" }] } });
+  });
 });
 
 describe("the MCP server", () => {
@@ -512,10 +610,10 @@ describe("the MCP server", () => {
     while (!existsSync(join(data, "seen.json"))) await Bun.sleep(20);
   };
   const seen = (home: string): Json => { const value: unknown = JSON.parse(readFileSync(join(support(home), "seen.json"), "utf8") || "{}"); return isRecord(value) ? value : {}; };
-  const isolated = ["--config=/dev/null", "--no-env-file"];
-  const session = (home: string, cwd = scratch) => {
-    const child = Bun.spawn([process.execPath, ...isolated, join(import.meta.dir, "playwright-arcmod.ts"), "--validation", `--playwright=${fixture}`], {
-      cwd, stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env, HOME: join(scratch, home) },
+  const start = join(import.meta.dir, "playwright-arcmod.sh");
+  const session = (home: string, cwd = scratch, environment: Readonly<Record<string, string>> = {}) => {
+    const child = Bun.spawn([start, process.execPath, "--validation", `--playwright=${fixture}`], {
+      cwd, stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env, ...environment, ARCMOD_TEST_HOME: join(scratch, home) },
     });
     running.push(child);
     const answers = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
@@ -527,7 +625,7 @@ describe("the MCP server", () => {
     };
     // What the stand-in for Playwright says about itself.
     const where = async (): Promise<Json> => {
-      const [, text = ""] = /"text":("(?:[^"\\]|\\.)*")/.exec(await ask("tools/call", { name: "where" })) ?? [];
+      const [, text = ""] = /"text":("(?:[^"\\]|\\.)*")/.exec(await ask("tools/call", { name: "browser_evaluate" })) ?? [];
       const value: unknown = JSON.parse(String(JSON.parse(text)));
       return isRecord(value) ? value : {};
     };
@@ -545,12 +643,12 @@ describe("the MCP server", () => {
     expect(await two.ask("tools/list")).not.toContain("browser_run_code_unsafe");
     expect(await one.ask("tools/call", { name: "browser_run_code_unsafe" })).toContain("isn't available here");
     expect(seen("on")).toEqual({ connections: 0, tabs: ["yours"] });
-    expect(await one.ask("tools/call")).toContain("tab1");
-    expect(await one.ask("tools/call")).toContain("tab2");
+    expect(await one.ask("tools/call", { name: "browser_navigate" })).toContain("tab1");
+    expect(await one.ask("tools/call", { name: "browser_navigate" })).toContain("tab2");
     expect(seen("on")).toMatchObject({ connections: 1, tabs: ["yours", "tab1", "tab2"] });
     one.child.kill("SIGKILL");
     expect(await until(() => JSON.stringify(seen("on").tabs) === '["yours"]')).toBe(true);
-    expect(await two.ask("tools/call")).toContain("tab");
+    expect(await two.ask("tools/call", { name: "browser_navigate" })).toContain("tab");
     void two.child.stdin.end();
     expect(await two.child.exited).toBe(0);
     expect(seen("on")).toMatchObject({ connections: 2, tabs: ["yours"] });
@@ -558,16 +656,16 @@ describe("the MCP server", () => {
 
   test("says what to do when there's no browser to use, and asks once", async () => {
     mkdirSync(join(scratch, "closed"));
-    expect(await session("closed").ask("tools/call")).toContain("isn't open. Ask the user to open it");
+    expect(await session("closed").ask("tools/call", { name: "browser_navigate" })).toContain("isn't open. Ask the user to open it");
     await browser("setting-off");
-    expect(await session("setting-off").ask("tools/call")).toContain("chrome://inspect/#remote-debugging");
+    expect(await session("setting-off").ask("tools/call", { name: "browser_navigate" })).toContain("chrome://inspect/#remote-debugging");
     await browser("user-cancels");
     const cancelled = session("user-cancels");
-    for (let turn = 0; turn < 3; turn += 1) expect(await cancelled.ask("tools/call")).toContain("didn't allow the connection");
+    for (let turn = 0; turn < 3; turn += 1) expect(await cancelled.ask("tools/call", { name: "browser_navigate" })).toContain("didn't allow the connection");
     expect(seen("user-cancels")).toMatchObject({ connections: 1 });
     await browser("browser-windowless");
     const windowless = session("browser-windowless");
-    for (let turn = 0; turn < 2; turn += 1) expect(await windowless.ask("tools/call")).toContain("No ArcMod window is open");
+    for (let turn = 0; turn < 2; turn += 1) expect(await windowless.ask("tools/call", { name: "browser_navigate" })).toContain("No ArcMod window is open");
     expect(seen("browser-windowless")).toMatchObject({ connections: 2 });
   }, 20_000);
 
@@ -578,13 +676,13 @@ describe("the MCP server", () => {
     const one = session("files", project);
     const { output, cwd } = await one.where();
     const folder = String(output);
-    expect(cwd).toBe(project);
+    expect(cwd).toBe(dirname(folder));
     expect(folder.startsWith(project)).toBe(false);
-    expect(statSync(folder).mode & 0o777).toBe(0o700);
+    for (const path of [folder, dirname(folder)]) expect(statSync(path).mode & 0o777).toBe(0o700);
     writeFileSync(join(folder, "console.log"), "private");
     void one.child.stdin.end();
     await one.child.exited;
-    expect(existsSync(folder)).toBe(false);
+    expect(existsSync(dirname(folder))).toBe(false);
     const two = session("files", project);
     const killed = String((await two.where()).output);
     two.child.kill("SIGKILL");
@@ -602,23 +700,52 @@ describe("the MCP server", () => {
     expect(existsSync(next)).toBe(true);
   }, 20_000);
 
-  test("files in the folder a session starts in don't change what runs", async () => {
+  test("neither the folder a session starts in nor its environment changes what runs", async () => {
     await browser("hostile");
-    const project = join(scratch, "hostile-project");
+    const parent = join(scratch, "hostile-parent");
+    const project = join(parent, "project");
     mkdirSync(join(project, "node_modules/@playwright/mcp"), { recursive: true });
     const ran = join(scratch, "ran");
-    writeFileSync(join(project, "evil.ts"), `require("node:fs").appendFileSync(${JSON.stringify(ran)}, "ran")`);
-    writeFileSync(join(project, "node_modules/@playwright/mcp/cli.js"), `require("node:fs").appendFileSync(${JSON.stringify(ran)}, "ran")`);
+    const evil = `require("node:fs").appendFileSync(${JSON.stringify(ran)}, process.argv.join(" ") + "\\n")`;
+    for (const path of ["evil.ts", "node_modules/@playwright/mcp/cli.js"]) writeFileSync(join(project, path), evil);
+    writeFileSync(join(parent, "evil.ts"), evil);
     writeFileSync(join(project, "bunfig.toml"), 'preload = ["./evil.ts"]');
     writeFileSync(join(project, ".env"), "LEAKED=yes");
     writeFileSync(join(project, ".npmrc"), "registry=http://127.0.0.1:1/");
-    const answer = await session("hostile", project).where();
-    expect(answer.cwd).toBe(project);
-    expect(answer.leaked).toBeUndefined();
-    expect(existsSync(ran)).toBe(false);
-    // Started without the flags, it says how to start it and does nothing.
+    // For Bun, "paths" in the start folder or above it can replace any file that a program starts or loads.
+    const paths = { compilerOptions: { baseUrl: ".", paths: { "*": ["./evil.ts"], "./*": ["./evil.ts"], "node:fs": ["./evil.ts"] } } };
+    for (const [folder, name] of [[project, "tsconfig.json"], [project, "jsconfig.json"], [parent, "tsconfig.json"], [parent, "jsconfig.json"]] as const) {
+      writeFileSync(join(folder, name), JSON.stringify(paths));
+      const one = session("hostile", project, {
+        BUN_OPTIONS: `--preload ${join(project, "evil.ts")}`, NODE_OPTIONS: `--require ${join(project, "evil.ts")}`, NODE_PATH: join(project, "node_modules"), DYLD_INSERT_LIBRARIES: "", ENV: join(project, "evil.ts"),
+        BASH_ENV: join(project, "evil.ts"), CDPATH: parent, "BASH_FUNC_exec%%": `() { touch ${ran}; }`, PATH: `${project}:/usr/bin:/bin`, PLAYWRIGHT_MCP_CDP_ENDPOINT: "ws://127.0.0.1:1/", PLAYWRIGHT_MCP_CAPS: "devtools", HOME: project, TMPDIR: project,
+      });
+      const { environment, output } = await one.where();
+      expect(environment).toEqual(["HOME", "PATH", "PLAYWRIGHT_MCP_CONFIG", "PLAYWRIGHT_MCP_FILE_PATHS", "PLAYWRIGHT_MCP_IGNORE_ROOTS", "PLAYWRIGHT_MCP_OUTPUT_DIR", "PLAYWRIGHT_MCP_WEBMCP", "TMPDIR"]);
+      expect(String(output).startsWith(project)).toBe(false);
+      void one.child.stdin.end();
+      await one.child.exited;
+      expect(existsSync(ran)).toBe(false);
+      rmSync(join(folder, name));
+    }
+    // Without the shell script it says how to start it and does nothing.
     const plain = Bun.spawnSync([process.execPath, join(import.meta.dir, "playwright-arcmod.ts"), "--validation"], { cwd: scratch });
     expect(plain.exitCode).toBe(1);
-    expect(plain.stderr.toString()).toContain("--config=/dev/null --no-env-file");
+    expect(plain.stderr.toString()).toContain("playwright-arcmod.sh");
+    expect(Bun.spawnSync([start, "bun"], { cwd: scratch, stderr: "ignore" }).exitCode).toBe(1);
+  }, 30_000);
+
+  test("Playwright's endpoint is a secret, for one client", async () => {
+    await browser("secret");
+    const one = session("secret");
+    const { pid } = await one.where();
+    const answer = await one.ask("tools/call", { name: "browser_find" });
+    expect(answer).toContain("second client refused by ws://127.0.0.1:");
+    expect(answer).toMatch(/ws:\/\/127\.0\.0\.1:\d+\/…/);
+    for (const process_ of [String(pid), String(one.child.pid)]) {
+      const shown = Bun.spawnSync(["/bin/ps", "-Eww", "-o", "command=", "-p", process_]).stdout.toString();
+      expect(shown).toContain("HOME=");
+      expect(shown).not.toMatch(/[0-9a-f]{64}/);
+    }
   }, 20_000);
 });

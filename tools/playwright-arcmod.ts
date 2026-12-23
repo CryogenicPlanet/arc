@@ -1,30 +1,31 @@
 #!/usr/bin/env bun
 // Playwright's MCP server (@playwright/mcp) in the ArcMod you already have open. Register it in place of the
 // Playwright plugin:
-//   claude mcp add -s user playwright -- bun --config=/dev/null --no-env-file /absolute/path/to/arc/tools/playwright-arcmod.ts
-// The two flags matter: Bun would run code named in the bunfig.toml of whatever folder a session starts in.
+//   claude mcp add -s user playwright -- /absolute/path/to/arc/tools/playwright-arcmod.sh /absolute/path/to/bun
+// The shell script matters: it leaves the folder a session starts in, where files could make Bun run other code.
 // Nothing starts and nothing is asked until the first browser tool. Then it connects through Chromium's own setting
 // (chrome://inspect/#remote-debugging), and ArcMod asks "Allow remote debugging?" once per session. Playwright gets
 // only the tabs it opens, through tools/tab-proxy.ts; they open in the background and close when the session ends.
-// Settings → ArcMod → Agent browser tools turns it off. Extra arguments go to @playwright/mcp.
+// Settings → ArcMod → Agent browser tools turns it off.
 //
 // Two processes: the one the MCP client starts only waits. The work happens in a second one of its own process group,
 // which notices when the first is gone, even after kill -9, and still has the connection it needs to close the tabs.
 //
 // stdout belongs to the MCP connection, so nothing here prints to it.
-import { existsSync, readFileSync, readlinkSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
+import { closeSync, existsSync, openSync, readFileSync, readlinkSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentToolsEnabled, sessionIdentity } from "./agent-session";
 import { isOpen } from "./import-arc-data";
 import { openPatiently, type PatientSocket } from "./patient-websocket";
-import { ConnectProblem, checkedCall, createLink, createSessionFolder, fileInside, hiddenTool, projectFolder, removeOldSessionFolders, withoutHiddenTool } from "./playwright-session";
+import { ConnectProblem, checkedCall, createLink, createSessionFolder, fileInside, onlyKnownTools, projectFolder, removeOldSessionFolders } from "./playwright-session";
 import { createTabProxy, isRecord, noWindow, serveTabProxy, type Kept, type TabProxy } from "./tab-proxy";
 
+const repo = join(import.meta.dir, "..");
 // The version in bun.lock, by its own path: a project's node_modules or .npmrc can't put another one in its place.
-const playwright = join(import.meta.dir, "../node_modules/@playwright/mcp/cli.js");
-// Keeps Bun from reading bunfig.toml and .env in the folder it starts in.
-const isolated = ["--config=/dev/null", "--no-env-file"];
+const playwright = join(repo, "node_modules/@playwright/mcp/cli.js");
+// Keeps Bun from reading bunfig.toml, .env and tsconfig.json in the folder it starts in.
+const isolated = ["--config=/dev/null", "--no-env-file", `--tsconfig-override=${join(repo, "tsconfig.json")}`];
 const answerWithin = 120_000;
 // Without a window to ask in, ArcMod says no at once. Nobody chooses Cancel that fast.
 const tooFastForAPerson = 500;
@@ -104,25 +105,24 @@ const listening = async (port: number): Promise<boolean> => {
 };
 
 // The MCP server: Playwright's, plus a stop before each tool call to make sure there's a browser to use.
-const serve = async ({ identity, cli, withCode, extra }: {
+const serve = async ({ identity, cli, withCode, projectPath }: {
   readonly identity: { readonly appName: string; readonly bundleId: string; readonly displayName: string };
   readonly cli: string;
   readonly withCode: boolean;
-  readonly extra: readonly string[];
+  readonly projectPath: string;
 }): Promise<void> => {
   const data = join(homedir(), "Library/Application Support", identity.appName);
   const parent = process.ppid;
   removeOldSessionFolders();
   const folder = createSessionFolder();
-  const project = projectFolder(process.cwd());
-  const folders = project === undefined ? [folder] : [project, folder];
+  const project = projectFolder(projectPath);
   const state: { kept?: Left | undefined; ending?: Promise<void> } = {};
   const link = createLink({
     appName: identity.displayName,
     answerWithin,
     connect: async (stop) => {
       const connection = await connect({
-        data, name: identity.displayName, kept: state.kept, stop, uploadable: (path) => fileInside(folders, path),
+        data, name: identity.displayName, kept: state.kept, stop, uploadable: (path) => fileInside([folder.uploads], path),
         // What an earlier connection left is still there if this one was never allowed.
         onClose: (proxy, left) => {
           const before = state.kept?.browser === left.browser ? state.kept : undefined;
@@ -135,12 +135,19 @@ const serve = async ({ identity, cli, withCode, extra }: {
     },
   });
   const server = serveTabProxy(() => link.current()?.proxy);
-  // Settings from the shell could undo what's set here, or run other code.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:PLAYWRIGHT_|PWMCP_|PWTEST_|NODE_|BUN_)/.test(name)));
-  const mcp = Bun.spawn([process.execPath, ...isolated, cli, ...extra], {
-    cwd: project ?? folder, stdin: "pipe", stdout: "pipe", stderr: "inherit",
-    env: { ...env, PLAYWRIGHT_MCP_CDP_ENDPOINT: server.endpoint, PLAYWRIGHT_MCP_OUTPUT_DIR: folder, PLAYWRIGHT_MCP_FILE_PATHS: "absolute", PLAYWRIGHT_MCP_IGNORE_ROOTS: "true" },
+  // The endpoint has the secret in it, and any program can read another's environment and arguments. So it goes through
+  // a file that has no name any more.
+  const configFile = join(folder.root, "config.json");
+  writeFileSync(configFile, JSON.stringify({ browser: { cdpEndpoint: server.endpoint } }), { mode: 0o600 });
+  const config = openSync(configFile, "r");
+  unlinkSync(configFile);
+  const mcp = Bun.spawn([process.execPath, ...isolated, cli], {
+    cwd: folder.root, stdio: ["pipe", "pipe", "pipe", config],
+    env: { HOME: homedir(), PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR: tmpdir(), PLAYWRIGHT_MCP_CONFIG: "/dev/fd/3", PLAYWRIGHT_MCP_OUTPUT_DIR: folder.files, PLAYWRIGHT_MCP_FILE_PATHS: "absolute", PLAYWRIGHT_MCP_IGNORE_ROOTS: "true",
+      PLAYWRIGHT_MCP_WEBMCP: "false" },
   });
+  closeSync(config);
+  void (async () => { for await (const line of lines(mcp.stderr)) process.stderr.write(`${server.hideSecret(line)}\n`); })();
 
   // Closes the tabs, then the connection. A browser that doesn't answer doesn't hold the session up.
   const disconnect = async (): Promise<void> => {
@@ -152,7 +159,7 @@ const serve = async ({ identity, cli, withCode, extra }: {
     await state.ending;
     mcp.kill();
     await Promise.race([mcp.exited, Bun.sleep(2000)]);
-    rmSync(folder, { recursive: true, force: true });
+    rmSync(folder.root, { recursive: true, force: true });
     process.exit(0);
   };
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => { void end(); });
@@ -178,8 +185,7 @@ const serve = async ({ identity, cli, withCode, extra }: {
   const callTool = async (message: Readonly<Record<string, unknown>>): Promise<void> => {
     const { id } = message;
     calls.add(id);
-    const code = !withCode && isRecord(message.params) && message.params.name === hiddenTool;
-    const checked = code ? `${hiddenTool} isn't available here. Use browser_evaluate for code in the page, or your shell for Node code.` : checkedCall(message, folders);
+    const checked = checkedCall(message, { project, folder, withCode });
     const problem = async (): Promise<string | undefined> => {
       if (typeof checked === "string") return checked;
       if (!agentToolsEnabled(identity.bundleId)) { await turnOff(); return turnedOff; }
@@ -196,14 +202,14 @@ const serve = async ({ identity, cli, withCode, extra }: {
 
   void (async () => {
     for await (const line of lines(mcp.stdout)) {
-      const message = parse(line);
+      const message = parse(server.hideSecret(line));
       if (!isRecord(message)) continue;
       // Requests from Playwright have ids of their own.
       if (message.method === undefined) {
         calls.delete(message.id);
         if (unwanted.delete(message.id)) continue;
       }
-      toClient(withCode ? message : withoutHiddenTool(message));
+      toClient(onlyKnownTools(message, withCode));
     }
     await end();
   })();
@@ -222,18 +228,19 @@ if (import.meta.main) {
   // Only then, --with-code offers every tool, and --playwright=<file> stands in for Playwright.
   const args = process.argv.slice(2);
   const testing = args.includes("--validation");
-  const own = /^--(?:validation|serve|with-code|playwright=.*)$/;
-  if (isolated.some((flag) => !process.execArgv.includes(flag))) {
-    process.stderr.write(`Start this with bun ${isolated.join(" ")} ${import.meta.path}, so that files in the current folder can't change what runs.\n`);
+  const option = (name: string): string | undefined => args.find((argument) => argument.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const projectPath = option("project");
+  if (projectPath === undefined || process.cwd() !== repo || isolated.some((flag) => !process.execArgv.includes(flag))) {
+    process.stderr.write(`Start this with ${join(import.meta.dir, "playwright-arcmod.sh")}, so that files in the current folder can't change what runs.\n`);
     process.exit(1);
   }
   if (args.includes("--serve")) {
-    const standIn = testing ? args.find((argument) => argument.startsWith("--playwright="))?.slice("--playwright=".length) : undefined;
+    const standIn = testing ? option("playwright") : undefined;
     if (standIn === undefined && !existsSync(playwright)) {
-      process.stderr.write(`Playwright isn't installed. Run bun install in ${join(import.meta.dir, "..")}.\n`);
+      process.stderr.write(`Playwright isn't installed. Run bun install in ${repo}.\n`);
       process.exit(1);
     }
-    await serve({ identity: sessionIdentity(testing), cli: standIn ?? playwright, withCode: testing && args.includes("--with-code"), extra: args.filter((argument) => !own.test(argument)) });
+    await serve({ identity: sessionIdentity(testing), cli: standIn ?? playwright, withCode: testing && args.includes("--with-code"), projectPath });
   } else {
     const worker = Bun.spawn([process.execPath, ...isolated, import.meta.path, "--serve", ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit", detached: true });
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => { worker.kill(signal); });

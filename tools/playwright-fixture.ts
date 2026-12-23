@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 // Stand-ins for tools/playwright-arcmod.test.ts, so it needs neither a browser nor Playwright.
 //   browser <data folder>   answers DevTools commands like a browser with one tab open, the person's
-//   (nothing)               answers MCP like Playwright's server. A tool call opens a tab, except "where", which tells
-//                           where and how the server runs, and "hang", which never answers
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+//   (nothing)               answers MCP like Playwright's server. A tool call opens a tab, except browser_evaluate, which
+//                           tells where and how the server runs, and browser_find, which connects a second time
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { isRecord, type Json } from "./tab-proxy";
@@ -15,7 +15,13 @@ export const createFakeBrowser = (send: (message: Json) => void) => {
   const counter = { next: 0 };
   // The profile the person used last.
   const profile = { id: "default" };
+  // What a test wants a command to answer, and what happens before that.
+  const results: Record<string, Json> = {};
+  const meanwhile: Record<string, () => void> = {};
   const answer = (method: string, params: Json): Json => {
+    meanwhile[method]?.();
+    const result = results[method];
+    if (result !== undefined) return result;
     const id = String(params.targetId ?? "");
     switch (method) {
       case "Target.createTarget": {
@@ -43,6 +49,8 @@ export const createFakeBrowser = (send: (message: Json) => void) => {
   return {
     targets,
     profile,
+    results,
+    meanwhile,
     received,
     receive: (message: Json): void => {
       received.push(message);
@@ -83,6 +91,12 @@ const runBrowser = (data: string): void => {
   save();
 };
 
+const endpoint = (): string => {
+  const config: unknown = JSON.parse(configuration.text ??= readFileSync(process.env.PLAYWRIGHT_MCP_CONFIG ?? "", "utf8"));
+  return isRecord(config) && isRecord(config.browser) ? String(config.browser.cdpEndpoint) : "";
+};
+const configuration: { text?: string } = {};
+const connection: { socket?: WebSocket } = {};
 const runPlaywright = async (): Promise<void> => {
   const reply = (id: unknown, result: Json): void => { process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`); };
   for await (const line of console) {
@@ -92,17 +106,26 @@ const runPlaywright = async (): Promise<void> => {
     if (!isRecord(message)) continue;
     if (message.method !== "tools/call") { reply(message.id, { tools: [{ name: "browser_snapshot" }, { name: "browser_run_code_unsafe" }] }); continue; }
     const params = isRecord(message.params) ? message.params : {};
-    if (params.name === "hang") continue;
-    if (params.name === "where") {
-      reply(message.id, { content: [{ type: "text", text: JSON.stringify({ cwd: process.cwd(), output: process.env.PLAYWRIGHT_MCP_OUTPUT_DIR, leaked: process.env.LEAKED, arguments: params.arguments }) }] });
+    const say = (text: string): void => { reply(message.id, { content: [{ type: "text", text }] }); };
+    if (params.name === "browser_evaluate") {
+      say(JSON.stringify({ cwd: process.cwd(), pid: process.pid, output: process.env.PLAYWRIGHT_MCP_OUTPUT_DIR, environment: Object.keys(process.env).sort(), arguments: params.arguments }));
       continue;
     }
-    const socket = new WebSocket(process.env.PLAYWRIGHT_MCP_CDP_ENDPOINT ?? "");
-    socket.onopen = () => { socket.send(JSON.stringify({ id: 1, method: "Target.createTarget", params: { url: "about:blank" } })); };
+    // Like Playwright, one connection for all calls.
+    const socket = connection.socket ??= new WebSocket(endpoint());
+    if (socket.readyState === WebSocket.CONNECTING) await new Promise((resolve) => { socket.onopen = resolve; });
+    if (params.name === "browser_find") {
+      // An error that names the endpoint, and what a second client gets while the first is still there.
+      const second = new WebSocket(endpoint());
+      second.onopen = () => { say(`second client connected to ${endpoint()}`); };
+      second.onclose = () => { say(`second client refused by ${endpoint()}`); };
+      continue;
+    }
     socket.onmessage = (event) => {
       const answer: unknown = JSON.parse(String(event.data));
-      if (isRecord(answer) && answer.id === 1) reply(message.id, { content: [{ type: "text", text: JSON.stringify(answer.result) }] });
+      if (isRecord(answer) && answer.id === message.id) say(JSON.stringify(answer.result));
     };
+    socket.send(JSON.stringify({ id: message.id, method: "Target.createTarget", params: { url: "about:blank" } }));
   }
 };
 

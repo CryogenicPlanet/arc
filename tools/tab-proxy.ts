@@ -40,8 +40,9 @@ const allowed: ReadonlySet<string> = new Set([
 // Pages of extensions and of the browser itself can reach every tab, so an agent's tab may only show ordinary ones.
 // about:settings and the like are other names for the browser's pages, and the Web Store may turn extensions off.
 const ordinaryAddress = /^(?:$|:$|(?:https?|data|chrome-error):|blob:(?:https?:|null\/)|about:(?:blank|srcdoc)(?:[?#]|$))/i;
-const webStore = /^(?:blob:)?https?:\/\/(?:[^/?#]*@)?(?:chromewebstore\.google\.com|chrome\.google\.com(?::\d+)?\/webstore)(?:[/:?#]|$)/i;
-export const ordinaryPage = (address: string): boolean => ordinaryAddress.test(address) && !webStore.test(address);
+const webStore = /^(?:blob:)?https?:\/\/(?:[^/?#]*@)?(?:chromewebstore\.google\.com\.?|chrome\.google\.com\.?(?::\d+)?\/webstore)(?:[/:?#]|$)/i;
+// As the browser reads it: "https:/\\CHROMEWEBSTORE.google.com" is the Web Store too.
+export const ordinaryPage = (address: string): boolean => [address, URL.parse(address)?.href ?? address].every((form) => ordinaryAddress.test(form) && !webStore.test(form));
 // Where a script runs. A blank frame inside an extension's page has an ordinary address, but the extension's origin.
 const privilegedOrigin = /^(?:chrome(?!-error)[\w-]*|devtools|isolated-app|file):/i;
 
@@ -91,6 +92,8 @@ export const withoutCookies = (value: unknown): unknown => {
   return Object.fromEntries(Object.entries(value).filter(([key]) => !cookieHeader.test(key) && !/^(?:requestH|h)eadersText$/.test(key))
     .map(([key, part]) => [key, /^(?:associated|blocked|exempted)Cookies$/.test(key) ? [] : withoutCookies(part)]));
 };
+const nodeNumbers = (value: unknown): readonly number[] => Array.isArray(value) ? value.flatMap(nodeNumbers) : !isRecord(value) ? []
+  : Object.entries(value).flatMap(([key, part]) => key === "backendNodeId" && typeof part === "number" ? [part] : nodeNumbers(part));
 const cookieHeader = /^(?:set-)?cookie$/i;
 const cookieless = (params: Json): Json => { const cleaned = withoutCookies(params); return isRecord(cleaned) ? cleaned : {}; };
 
@@ -114,7 +117,17 @@ interface Session {
   readonly contexts: Map<number, string>;
   // Requests that wait for the client's answer.
   readonly paused: Set<string>;
+  // Elements and streams that the browser named to this session. Their numbers count for a whole process, which can
+  // also hold one of the person's tabs.
+  readonly nodes: Set<number>;
+  readonly streams: Set<string>;
+  readonly isWorker: boolean;
+  // While an element is being looked up by number.
+  readonly lookup: { current?: Promise<unknown> | undefined };
 }
+// What macOS's own editing keys do. Everything else, such as copy, paste, yank or print, reaches past
+// the page.
+const editing = /^(?:selectAll|undo|redo|cancel|cancelOperation|complete|transpose|centerSelectionInVisibleArea|selectNextKeyView|selectPreviousKeyView|(?:move|scroll|page|delete|insert)[A-Z]\w*|delete):?$/;
 interface Work { readonly resolve: (result: Json) => void; readonly reject: (error: Refusal) => void }
 
 // What a session keeps when its connection to the browser is lost: the tabs left open, and the profile they're in.
@@ -144,11 +157,13 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
   // The first tab decides. Another profile has other logins, so tabs don't move there when the person does.
   const profile: { id?: string } = {};
   // Pop-ups that a page asked for, until it's clear whether ArcMod opens them.
-  const popups = new Set<{ readonly client: Client; readonly opener: string; readonly url: string; readonly created: Set<string>; opened: boolean }>();
+  const popups = new Set<{ readonly client: Client; readonly opener: string; opened: boolean }>();
   // The page that asked for a pop-up the proxy opened.
   const openers = new Map<string, string>();
   // Where each session's page or frame is.
   const addresses = new Map<string, string>();
+  // Goes before the names of the agent's own script worlds. Without it, a world could have the same name as someone else's.
+  const worldTag = `agent-${crypto.randomUUID()}-`;
   // Clients that did something since the last pop-up. As in a browser, one click opens one pop-up.
   const acted = new WeakSet<Client>();
 
@@ -223,7 +238,7 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
   const openPopup = async (sessionId: string, { client }: Session, url: string): Promise<void> => {
     const from = addresses.get(sessionId) ?? "";
     const opener = pageOf(sessionId);
-    const popup = { client, opener, url, created: new Set<string>(), opened: false };
+    const popup = { client, opener, opened: false };
     popups.add(popup);
     await Bun.sleep(popupWait);
     popups.delete(popup);
@@ -235,19 +250,17 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
     const session = sessions.get(sessionId);
     return session?.parent === undefined ? session?.target ?? "" : pageOf(session.parent);
   };
-  // Takes in a new tab that is the pop-up of an agent's page. A link can keep the browser from telling which page opened
-  // it (noopener). Then it's the tab that appeared right after a page asked for that address.
-  const adoptPopup = (info: Json, isNew: boolean): void => {
+  // Takes in a new tab that an agent's page opened. The browser says which page that was, also for a link that doesn't
+  // tell the new page (noopener). The address proves nothing: the person can open the same one.
+  const adoptPopup = (info: Json): void => {
     const target = text(info.targetId);
-    if (isNew) for (const popup of popups) popup.created.add(target);
-    if (info.type !== "page" || tabs.has(target)) return;
-    const found = [...popups].find((popup) => !popup.opened && popup.created.has(target) && (info.openerId === undefined ? info.url === popup.url : text(info.openerId) === popup.opener));
-    if (found !== undefined) {
-      found.opened = true;
-      openers.set(target, found.opener);
-    }
-    const client = tabs.get(text(info.openerId)) ?? found?.client;
-    if (client !== undefined) adopt(client, target).catch(() => { tabs.delete(target); });
+    const opener = text(info.openerId);
+    const client = tabs.get(opener);
+    if (info.type !== "page" || tabs.has(target) || client === undefined) return;
+    const found = [...popups].find((popup) => !popup.opened && popup.opener === opener);
+    if (found !== undefined) found.opened = true;
+    openers.set(target, opener);
+    adopt(client, target).catch(() => { tabs.delete(target); });
   };
 
   const forBrowser = async (client: Client, method: string, params: Json): Promise<Json> => {
@@ -292,17 +305,23 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       if (!ordinaryPage(text(params.url))) throw new Refusal(`${text(params.url)} was refused: an agent's tab can only open web pages`);
     }
     // The clipboard is the person's. Page scripts need a permission to read it; this wouldn't.
-    if (Array.isArray(params.commands) && params.commands.some((command) => /^(?:copy|cut|paste)/i.test(text(command)))) {
-      throw new Refusal("Copy, cut and paste were refused: the clipboard belongs to the person using this browser. Type the text instead");
+    if (params.commands !== undefined && !(Array.isArray(params.commands) && params.commands.every((command) => editing.test(text(command))))) {
+      throw new Refusal("Only plain editing keys work. Copy, cut and paste were refused: the clipboard belongs to the person using this browser. Type the text instead");
     }
     // Without a context, or with one it wasn't told about, a script could run as one of the person's extensions. The ids
     // of objects are easy to guess, and name their context too: <isolate>.<context>.<number>.
     const { contextId, executionContextId, ...others } = params;
+    if (contextId !== undefined && executionContextId !== undefined) throw noContext();
     const context = contextId ?? executionContextId;
     const unique = typeof context === "number" ? session.contexts.get(context) : undefined;
-    if (params.uniqueContextId !== undefined || (unique === undefined && (context !== undefined || method === "Runtime.evaluate"))) throw noContext();
+    if (params.uniqueContextId !== undefined || (unique === undefined && (context !== undefined || method === "Runtime.evaluate" || method === "DOM.resolveNode"))) throw noContext();
     const objects = [params, ...(Array.isArray(params.arguments) ? params.arguments : [])].flatMap((part: unknown) => isRecord(part) && part.objectId !== undefined ? [text(part.objectId)] : []);
     if (method !== "Runtime.releaseObject" && !objects.every((id) => session.contexts.has(Number(id.split(".")[1])))) throw noContext();
+    // The number of an element can also name one in the person's tab, if both pages share a process.
+    if (params.nodeId !== undefined || (params.backendNodeId !== undefined && (method !== "DOM.resolveNode" || typeof params.backendNodeId !== "number" || !session.nodes.has(params.backendNodeId)))) {
+      throw new Refusal("No node with given id found");
+    }
+    while (objects.length > 0 && session.lookup.current !== undefined) await session.lookup.current;
     if (/^(?:Input\.dispatch|Runtime\.(?:evaluate|callFunctionOn)$)/.test(method)) acted.add(session.client);
     switch (method) {
       // The browser holds a command back while a page is being replaced. By then the number can be another script's.
@@ -312,11 +331,44 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
         return await ask(method, { ...others, uniqueContextId: unique }, sessionId).catch((error: unknown) => {
           throw error instanceof Error && /uniqueContextId/.test(error.message) ? noContext() : error;
         });
+      // This one only takes the number of a context, so a page that's replaced meanwhile can get the command. Then the
+      // element is dropped before the client can use it.
+      case "DOM.resolveNode": {
+        const work = ask(method, { backendNodeId: params.backendNodeId, executionContextId: context, ...(params.objectGroup === undefined ? {} : { objectGroup: params.objectGroup }) }, sessionId).then((result) => {
+          if (typeof context === "number" && session.contexts.get(context) === unique && typeof params.backendNodeId === "number" && session.nodes.has(params.backendNodeId)) return result;
+          if (isRecord(result.object) && result.object.objectId !== undefined) quietly("Runtime.releaseObject", { objectId: result.object.objectId }, sessionId);
+          throw noContext();
+        });
+        const lookup = work.catch(() => undefined).then(() => { if (session.lookup.current === lookup) session.lookup.current = undefined; });
+        session.lookup.current = lookup;
+        return await work;
+      }
+      case "DOM.describeNode":
+      case "DOM.getFrameOwner": {
+        const result = await ask(method, params, sessionId);
+        for (const id of nodeNumbers(result)) session.nodes.add(id);
+        return result;
+      }
+      // Without its events, nobody says when a context is gone.
+      case "Runtime.disable":
+        session.contexts.clear();
+        break;
+      case "Runtime.addBinding": return await ask(method, { name: params.name }, sessionId);
+      case "Page.createIsolatedWorld": return await ask(method, { ...params, worldName: `${worldTag}${text(params.worldName)}` }, sessionId);
+      case "IO.read":
+      case "IO.close":
+        if (!session.streams.has(text(params.handle))) throw new Refusal("Invalid stream handle");
+        break;
+      case "Page.printToPDF": {
+        const result = await ask(method, params, sessionId);
+        if (typeof result.stream === "string") session.streams.add(result.stream);
+        return result;
+      }
       case "Page.addScriptToEvaluateOnNewDocument": {
         const source = text(params.source);
         const checked = source === "" ? "" : onOrdinaryPages(source);
         if (!isWholeScript(source) || !isWholeScript(checked)) throw new Refusal("The script was refused: it doesn't parse");
-        return await ask(method, { source: checked, ...(params.worldName === undefined ? {} : { worldName: params.worldName }), runImmediately: params.runImmediately === true }, sessionId);
+        return await ask(method, { source: checked, ...(params.worldName === undefined ? {} : { worldName: `${worldTag}${text(params.worldName)}` }), runImmediately: params.runImmediately === true }, sessionId);
       }
       case "Page.reload":
         if (params.scriptToEvaluateOnLoad !== undefined) throw refusal("Page.reload with a script");
@@ -338,13 +390,17 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
         if (params.binaryResponseHeaders !== undefined) throw refusal(`${method} with binaryResponseHeaders`);
         if (params.url !== undefined && !ordinaryPage(text(params.url))) throw refusal(`${method} to ${text(params.url)}`);
         return await ask(method, method === "Fetch.fulfillRequest" ? cookieless(params) : params, sessionId);
-      case "Network.loadNetworkResource": return cookieless(await ask(method, params, sessionId));
+      case "Network.loadNetworkResource": {
+        const result = cookieless(await ask(method, params, sessionId));
+        if (isRecord(result.resource) && typeof result.resource.stream === "string") session.streams.add(result.resource.stream);
+        return result;
+      }
     }
     return await ask(method, params, sessionId);
   };
   const uploads = (files: unknown): readonly string[] => (Array.isArray(files) ? files : []).map((file: unknown) => {
     const path = uploadable(text(file));
-    if (path === undefined) throw new Refusal(`${text(file)} was refused: only files in this project's folder can be uploaded`);
+    if (path === undefined) throw new Refusal(`${text(file)} was refused: only files of this session can be uploaded`);
     return path;
   });
 
@@ -360,7 +416,7 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       quietly("Target.detachFromTarget", { sessionId }, parent);
       return;
     }
-    sessions.set(sessionId, { client, target, parent, contexts: new Map(), paused: new Set() });
+    sessions.set(sessionId, { client, target, parent, contexts: new Map(), paused: new Set(), nodes: new Set(), streams: new Set(), isWorker: info.type === "worker", lookup: {} });
     addresses.set(sessionId, text(info.url));
     if (info.type !== "worker") {
       quietly("Page.enable", {}, sessionId);
@@ -378,9 +434,9 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
     const target = text(info.targetId);
     if (method === "Target.attachedToTarget") attached(params, undefined);
     else if (method === "Target.targetCreated") {
-      adoptPopup(info, true);
+      adoptPopup(info);
     } else if (method === "Target.targetInfoChanged") {
-      adoptPopup(info, false);
+      adoptPopup(info);
       if (!ordinaryPage(text(info.url))) takeAway(target);
     } else if (method === "Target.targetDestroyed") {
       tabs.delete(text(params.targetId));
@@ -406,13 +462,26 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       if (frame.id === session.target) {
         if (!ordinaryPage(text(frame.url))) { takeAway(session.target); return; }
         addresses.set(sessionId, text(frame.url));
+        // Maybe in another process now, where these numbers name other elements.
+        session.nodes.clear();
       }
     } else if (method === "Runtime.executionContextCreated") {
       const context = isRecord(params.context) ? params.context : {};
-      if (typeof context.id !== "number" || typeof context.uniqueId !== "string" || privilegedOrigin.test(text(context.origin))) return;
+      const name = text(context.name);
+      // The page's own scripts, and the worlds this client made. Extensions and the browser add worlds of theirs.
+      const isOwn = session.isWorker || name.startsWith(worldTag) || (isRecord(context.auxData) && context.auxData.isDefault === true);
+      if (!isOwn || typeof context.id !== "number" || typeof context.uniqueId !== "string" || privilegedOrigin.test(text(context.origin))) return;
       session.contexts.set(context.id, context.uniqueId);
-    } else if (method === "Runtime.executionContextsCleared") session.contexts.clear();
-    else if (method === "Runtime.executionContextDestroyed") {
+      if (name.startsWith(worldTag)) {
+        session.client.send({ ...message, params: { ...params, context: { ...context, name: name.slice(worldTag.length) } } });
+        return;
+      }
+    } else if (method === "Runtime.executionContextsCleared") {
+      session.contexts.clear();
+      session.nodes.clear();
+    } else if (method === "Page.fileChooserOpened") {
+      if (typeof params.backendNodeId === "number") session.nodes.add(params.backendNodeId);
+    } else if (method === "Runtime.executionContextDestroyed") {
       if (typeof params.executionContextId === "number") session.contexts.delete(params.executionContextId);
     } else if (method === "Runtime.consoleAPICalled" || method === "Runtime.bindingCalled" || method === "Runtime.exceptionThrown") {
       // These can hand over objects of an extension's script.
@@ -499,6 +568,8 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
 // their Origin header, and by the Host header if they reach 127.0.0.1 through a name of their own.
 export interface ProxyServer {
   readonly endpoint: string;
+  // Playwright's errors name the endpoint.
+  readonly hideSecret: (line: string) => string;
   // Closes the tabs of a proxy's clients, or of all of them, then their connections.
   readonly dropClients: (proxy?: TabProxy) => Promise<void>;
   readonly stop: () => Promise<void>;
@@ -508,14 +579,20 @@ export const serveTabProxy = (current: () => TabProxy | undefined): ProxyServer 
   const expected = Buffer.from(`/${secret}`);
   interface Connection { proxy?: TabProxy; client?: Client }
   const open = new Set<ServerWebSocket<Connection>>();
+  const taken = { count: 0 };
   const server = Bun.serve<Connection>({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: (request, self) => {
+    fetch: async (request, self) => {
       const path = Buffer.from(new URL(request.url).pathname);
       if (request.headers.has("origin") || request.headers.get("host") !== `127.0.0.1:${self.port}`) return new Response("Forbidden", { status: 403 });
       if (path.length !== expected.length || !timingSafeEqual(path, expected)) return new Response("Not found", { status: 404 });
-      return self.upgrade(request, { data: {} }) ? undefined : new Response("This is a WebSocket", { status: 426 });
+      // Playwright is the only client. It may reconnect before its last connection is quite closed.
+      for (let turn = 0; turn < 40 && taken.count > 0; turn += 1) await Bun.sleep(50);
+      if (taken.count > 0) return new Response("In use", { status: 409 });
+      if (!self.upgrade(request, { data: {} })) return new Response("This is a WebSocket", { status: 426 });
+      taken.count += 1;
+      return undefined;
     },
     websocket: {
       maxPayloadLength: 256 * 1024 * 1024,
@@ -536,6 +613,7 @@ export const serveTabProxy = (current: () => TabProxy | undefined): ProxyServer 
       close: (socket) => {
         const { proxy, client } = socket.data;
         open.delete(socket);
+        taken.count -= 1;
         if (proxy !== undefined && client !== undefined) void proxy.leave(client);
       },
     },
@@ -547,6 +625,7 @@ export const serveTabProxy = (current: () => TabProxy | undefined): ProxyServer 
   };
   return {
     endpoint: `ws://127.0.0.1:${server.port}/${secret}`,
+    hideSecret: (line) => line.replaceAll(secret, "…"),
     dropClients,
     stop: async () => {
       await dropClients();

@@ -1,7 +1,7 @@
 // The parts of tools/playwright-arcmod.ts that decide: when to ask, what to say, and which files and tools an agent gets.
-import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { isRecord, type Json } from "./tab-proxy";
 
 // Why there's no connection, as a sentence for the agent. `declined`: the person said no.
@@ -85,9 +85,16 @@ export const projectFolder = (folder: string): string | undefined => {
   } catch { return undefined; }
 };
 
-// Where Playwright writes what it saw. Only this user can open it, and it goes when the session does.
+// Playwright's own files (`files`) and copies of what it uploads (`uploads`). Only this user can open the folder, and it
+// goes when the session does.
+export interface SessionFolder { readonly root: string; readonly files: string; readonly uploads: string }
 const prefix = "arcmod-playwright-";
-export const createSessionFolder = (): string => realpathSync(mkdtempSync(join(tmpdir(), `${prefix}${process.pid}-`)));
+export const createSessionFolder = (): SessionFolder => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), `${prefix}${process.pid}-`)));
+  const [files, uploads] = [join(root, "files"), join(root, "uploads")];
+  for (const folder of [files, uploads]) mkdirSync(folder, { mode: 0o700 });
+  return { root, files, uploads };
+};
 const isRunning = (pid: number): boolean => {
   try { process.kill(pid, 0); return true; } catch (error) { return error instanceof Error && "code" in error && error.code === "EPERM"; }
 };
@@ -99,22 +106,50 @@ export const removeOldSessionFolders = (): void => {
   }
 };
 
-// browser_run_code_unsafe runs Node code outside the page. An agent has a shell for that, with rules of its own.
-export const hiddenTool = "browser_run_code_unsafe";
-export const withoutHiddenTool = (message: Json): Json => {
+// The tools an agent gets. A page can add tools of its own to Playwright's (WebMCP), and those aren't for the agent.
+const tools: ReadonlySet<unknown> = new Set(["click", "close", "console_messages", "drag", "drop", "emulate_media", "evaluate", "file_upload", "fill_form", "find", "handle_dialog", "hover", "navigate", "navigate_back",
+  "network_request", "network_requests", "press_key", "resize", "select_option", "snapshot", "tabs", "take_screenshot", "type", "wait_for"].map((name) => `browser_${name}`));
+// Runs Node code outside the page. An agent has a shell for that, with rules of its own.
+const codeTool = "browser_run_code_unsafe";
+export const onlyKnownTools = (message: Json, withCode: boolean): Json => {
   if (!isRecord(message.result) || !Array.isArray(message.result.tools)) return message;
-  return { ...message, result: { ...message.result, tools: message.result.tools.filter((tool: unknown) => !isRecord(tool) || tool.name !== hiddenTool) } };
+  return { ...message, result: { ...message.result, tools: message.result.tools.filter((tool: unknown) => isRecord(tool) && (tools.has(tool.name) || (withCode && tool.name === codeTool))) } };
 };
-// A tool call as Playwright may get it, or why it doesn't. `folders`: the project's, if any, then the session's.
-export const checkedCall = (message: Json, folders: readonly string[]): Json | string => {
-  const params = isRecord(message.params) ? message.params : {};
-  const { paths, ...others } = isRecord(params.arguments) ? params.arguments : {};
-  if (paths === undefined) return message;
-  const checked = (Array.isArray(paths) ? paths : [paths]).map((path: unknown) => {
+
+// Where a file that Playwright writes goes: into the session's folder and nowhere else. In the project it could replace
+// settings, a script or a git hook without anyone being asked.
+const outputFile = (files: string, name: string): string | undefined => {
+  const file = resolve(files, name);
+  if (name === "" || file === files || !inside(files, file)) return undefined;
+  // Follows links in the part that exists already.
+  const real = (path: string): string => {
+    try { return realpathSync(path); } catch { return lstatSync(path, { throwIfNoEntry: false }) === undefined ? join(real(dirname(path)), basename(path)) : "/"; }
+  };
+  return inside(realpathSync(files), real(file)) ? file : undefined;
+};
+// A tool call as Playwright may get it, or why it doesn't. Files to upload are copied into the session's folder, so that
+// nothing else is open to Playwright.
+export const checkedCall = (message: Json, { project, folder, withCode }: { readonly project: string | undefined; readonly folder: SessionFolder; readonly withCode: boolean }): Json | string => {
+  const { name, arguments: given } = isRecord(message.params) ? message.params : {};
+  if (name === codeTool && !withCode) return `${codeTool} isn't available here. Use browser_evaluate for code in the page, or your shell for Node code.`;
+  if (!tools.has(name) && name !== codeTool) return `There is no tool ${typeof name === "string" ? name : ""}.`;
+  // _meta would tell Playwright to work in another folder.
+  const { _meta: _, paths, filename, ...others } = isRecord(given) ? given : {};
+  const output = typeof filename === "string" ? outputFile(folder.files, filename) : undefined;
+  if (filename !== undefined && output === undefined) return `${typeof filename === "string" ? filename : "That name"} was refused: files are only saved in this session's folder, ${folder.files}. Give a name without a path, and copy the file from there.`;
+  const readable = project === undefined ? [folder.files] : [project, folder.files];
+  const uploads = paths === undefined ? undefined : (Array.isArray(paths) ? paths : [paths]).map((path: unknown) => {
     const file = typeof path === "string" ? path : "";
-    return { file, real: fileInside(folders, resolve(folders[0] ?? "/", file)) };
+    return { file, real: fileInside(readable, resolve(project ?? folder.files, file)) };
   });
-  const outside = checked.find(({ real }) => real === undefined);
-  if (outside !== undefined) return `${outside.file} was refused: only files in this project's folder can be uploaded (${folders.join(", ")}).`;
-  return { ...message, params: { ...params, arguments: { ...others, paths: checked.map(({ real }) => real) } } };
+  const outside = uploads?.find(({ real }) => real === undefined);
+  if (outside !== undefined) return `${outside.file} was refused: only files in this project's folder can be uploaded (${readable.join(", ")}).`;
+  const copies: string[] = [];
+  for (const { file, real } of uploads ?? []) {
+    if (real === undefined) continue;
+    const copy = join(mkdtempSync(join(folder.uploads, "upload-")), basename(file));
+    try { copyFileSync(real, copy, constants.COPYFILE_FICLONE); } catch { return `${file} can't be read.`; }
+    copies.push(copy);
+  }
+  return { ...message, params: { name, arguments: { ...others, ...(output === undefined ? {} : { filename: output }), ...(uploads === undefined ? {} : { paths: copies }) } } };
 };

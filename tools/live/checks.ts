@@ -1347,6 +1347,81 @@ const playwrightTools: Group = { name: "Playwright in your browser", run: async 
     await Bun.sleep(2000);
     return await asking() ? "ArcMod asked before any tool was used" : undefined;
   }));
+  // An agent that talks to the proxy itself and sends whatever it likes.
+  const direct = async () => {
+    const opening = connect({ data: join(userData, ".."), name: "ArcMod" });
+    const wrong = await answerRemoteDebugging("Allow");
+    if (wrong !== undefined) throw new Error(wrong);
+    const { proxy, close } = await opening;
+    const answers = new Map<unknown, Message>();
+    const listeners = new Set<(event: Message) => void>();
+    const client = { send: (message: Message): void => {
+      if (message.id === undefined) for (const listener of listeners) listener(message); else answers.set(message.id, message);
+    } };
+    const ids = { next: 0 };
+    const ask = async (method: string, params: Message, sessionId?: string): Promise<Message> => {
+      const id = ids.next += 1;
+      await proxy.fromClient(client, { id, method, params, ...(sessionId === undefined ? {} : { sessionId }) });
+      return answers.get(id) ?? {};
+    };
+    // A tab with this script for new pages, also in its frames, the way Playwright sets one up.
+    const open = async (url: string, source: string, onEvent: (method: string, params: Message, sessionId: string) => void = () => {}) => {
+      const contexts: number[] = [];
+      const sessions: string[] = [];
+      const setUpSession = (sessionId: string): void => {
+        sessions.push(sessionId);
+        for (const [method, params] of [["Page.enable", {}], ["Runtime.enable", {}], ["Page.addScriptToEvaluateOnNewDocument", { source }], ["Fetch.enable", { patterns: [{ urlPattern: "*" }] }],
+          ["Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }], ["Runtime.runIfWaitingForDebugger", {}]] as const) void ask(method, params, sessionId);
+      };
+      listeners.add((event) => {
+        const params = isRecord(event.params) ? event.params : {};
+        const sessionId = String(event.sessionId);
+        if (event.method === "Target.attachedToTarget") setUpSession(String(params.sessionId));
+        if (event.method === "Runtime.executionContextCreated" && sessionId === sessions[0] && isRecord(params.context)) contexts.push(Number(params.context.id));
+        onEvent(String(event.method), params, sessionId);
+      });
+      await ask("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+      const { result } = await ask("Target.createTarget", { url: "about:blank" });
+      const session = await waitFor(() => sessions[0], 5) ?? "";
+      await ask("Page.navigate", { url }, session);
+      await Bun.sleep(1000);
+      const evaluate = async (expression: string): Promise<unknown> => {
+        const answer = (await ask("Runtime.evaluate", { expression, contextId: contexts.at(-1), returnByValue: true }, session)).result;
+        return isRecord(answer) && isRecord(answer.result) ? answer.result.value : undefined;
+      };
+      return { targetId: isRecord(result) ? String(result.targetId) : "", session, evaluate };
+    };
+    return { ask, open, close: async () => { await proxy.leave(client); close(); } };
+  };
+  report(await watch("Playwright: an agent's frame can't read your tab by element numbers", async () => {
+    const { ask, open, close } = await direct();
+    try {
+      // The frame is from the same site as your tab. While no other tab is, the browser runs both in one process, so this
+      // check comes before those that open more.
+      const frames: { readonly session: string; readonly targetId: string }[] = [];
+      const { evaluate } = await open(`${site.url.replace("127.0.0.1", "localhost")}/form?direct`, "", (method, params, sessionId) => {
+        if (method === "Fetch.requestPaused") void ask("Fetch.continueRequest", { requestId: params.requestId }, sessionId);
+        if (method === "Target.attachedToTarget" && isRecord(params.targetInfo) && params.targetInfo.type === "iframe") frames.push({ session: String(params.sessionId), targetId: String(params.targetInfo.targetId) });
+      });
+      await evaluate(`(() => { const frame = document.createElement("iframe"); frame.src = "${site.url}/form?framed"; document.body.append(frame); })()`);
+      const frame = await waitFor(() => frames[0], 5);
+      if (frame === undefined) return "the agent's page got no frame of its own process";
+      await Bun.sleep(1000);
+      const look = (backendNodeId: number) => ({ backendNodeId, depth: -1, pierce: true });
+      const numbers = Array.from({ length: 1000 }, (_, index) => index + 1);
+      // First without the proxy: if your tab can't be found this way either, the check would show nothing.
+      const { sessionId } = await observer.send("Target.attachToTarget", { targetId: frame.targetId, flatten: true });
+      const plain = await Promise.all(numbers.map(async (id) => JSON.stringify(await observer.send("DOM.describeNode", look(id), String(sessionId)))));
+      if (!plain.some((node) => node.includes("?yours"))) return "your tab and the frame don't share a process, so this shows nothing";
+      const methods = ["DOM.describeNode", "DOM.getBoxModel", "DOM.getContentQuads", "DOM.scrollIntoViewIfNeeded", "DOM.resolveNode"] as const;
+      for (const method of methods) {
+        const answers = await Promise.all(numbers.map(async (id) => await ask(method, method === "DOM.describeNode" ? look(id) : { backendNodeId: id }, frame.session)));
+        const leaked = answers.find((answer) => answer.error === undefined);
+        if (leaked !== undefined) return `${method} answered ${answers.some((answer) => JSON.stringify(answer).includes("?yours")) ? "with your tab's page" : JSON.stringify(leaked).slice(0, 200)}`;
+      }
+      return await disturbed();
+    } finally { await close(); }
+  }));
   report(await watch("Playwright: navigate, type, click, read and take a picture behind your tab", async () => {
     const opened = await firstCall(one, `${site.url}/form?one`);
     if (!opened.includes("/form?one")) return `navigate answered ${opened.slice(0, 300)}`;
@@ -1433,52 +1508,6 @@ const playwrightTools: Group = { name: "Playwright in your browser", run: async 
     if (!settings.includes("was refused")) return `chrome://settings answered ${settings.slice(0, 200)}`;
     return await disturbed();
   }));
-  // An agent that talks to the proxy itself and sends whatever it likes.
-  const direct = async () => {
-    const opening = connect({ data: join(userData, ".."), name: "ArcMod" });
-    const wrong = await answerRemoteDebugging("Allow");
-    if (wrong !== undefined) throw new Error(wrong);
-    const { proxy, close } = await opening;
-    const answers = new Map<unknown, Message>();
-    const listeners = new Set<(event: Message) => void>();
-    const client = { send: (message: Message): void => {
-      if (message.id === undefined) for (const listener of listeners) listener(message); else answers.set(message.id, message);
-    } };
-    const ids = { next: 0 };
-    const ask = async (method: string, params: Message, sessionId?: string): Promise<Message> => {
-      const id = ids.next += 1;
-      await proxy.fromClient(client, { id, method, params, ...(sessionId === undefined ? {} : { sessionId }) });
-      return answers.get(id) ?? {};
-    };
-    // A tab with this script for new pages, also in its frames, the way Playwright sets one up.
-    const open = async (url: string, source: string, onEvent: (method: string, params: Message, sessionId: string) => void = () => {}) => {
-      const contexts: number[] = [];
-      const sessions: string[] = [];
-      const setUpSession = (sessionId: string): void => {
-        sessions.push(sessionId);
-        for (const [method, params] of [["Page.enable", {}], ["Runtime.enable", {}], ["Page.addScriptToEvaluateOnNewDocument", { source }], ["Fetch.enable", { patterns: [{ urlPattern: "*" }] }],
-          ["Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }], ["Runtime.runIfWaitingForDebugger", {}]] as const) void ask(method, params, sessionId);
-      };
-      listeners.add((event) => {
-        const params = isRecord(event.params) ? event.params : {};
-        const sessionId = String(event.sessionId);
-        if (event.method === "Target.attachedToTarget") setUpSession(String(params.sessionId));
-        if (event.method === "Runtime.executionContextCreated" && sessionId === sessions[0] && isRecord(params.context)) contexts.push(Number(params.context.id));
-        onEvent(String(event.method), params, sessionId);
-      });
-      await ask("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-      const { result } = await ask("Target.createTarget", { url: "about:blank" });
-      const session = await waitFor(() => sessions[0], 5) ?? "";
-      await ask("Page.navigate", { url }, session);
-      await Bun.sleep(1000);
-      const evaluate = async (expression: string): Promise<unknown> => {
-        const answer = (await ask("Runtime.evaluate", { expression, contextId: contexts.at(-1), returnByValue: true }, session)).result;
-        return isRecord(answer) && isRecord(answer.result) ? answer.result.value : undefined;
-      };
-      return { targetId: isRecord(result) ? String(result.targetId) : "", session, evaluate };
-    };
-    return { ask, open, close: async () => { await proxy.leave(client); close(); } };
-  };
   report(await watch("Playwright: commands that name your tab are refused", async () => {
     const other = (await pages()).find((page) => page.url.endsWith("?yours"))?.id;
     if (other === undefined) return "the test's own tab isn't there";

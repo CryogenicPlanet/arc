@@ -52,7 +52,7 @@ const reportCount = (): number => {
 
 export type Page = {
   readonly id: string;
-  readonly send: (method: string, params?: { readonly [key: string]: Json }) => Promise<Record<string, unknown>>;
+  readonly send: (method: string, params?: { readonly [key: string]: Json }, sessionId?: string) => Promise<Record<string, unknown>>;
   readonly evaluate: (expression: string) => Promise<unknown>;
   // What Chromium wrote to the page's console, once the check has sent Log.enable.
   readonly logged: () => readonly string[];
@@ -77,11 +77,11 @@ export const attach = async (url: string, limit = 6000): Promise<Page> => {
     waiting.delete(message.id);
   };
   const ids = { next: 0 };
-  const send: Page["send"] = (method, params = {}) => new Promise((resolve) => {
+  const send: Page["send"] = (method, params = {}, sessionId) => new Promise((resolve) => {
     const id = ids.next += 1;
     waiting.set(id, resolve);
     setTimeout(() => { if (waiting.delete(id)) resolve({ error: `timeout after ${limit / 1000} s` }); }, limit);
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, method, params }));
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, method, params, ...(sessionId === undefined ? {} : { sessionId }) }));
     else resolve({ error: "closed" });
   });
   const evaluate: Page["evaluate"] = async (expression) => {

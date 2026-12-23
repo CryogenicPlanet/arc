@@ -3,7 +3,7 @@
 import { join } from "node:path";
 import { isRecord } from "./harness";
 
-const entry = join(import.meta.dir, "../playwright-arcmod.ts");
+const entry = join(import.meta.dir, "../playwright-arcmod.sh");
 export interface PlaywrightSession {
   // Calls a tool and returns the text it answered, with "[image]" for a picture.
   readonly tool: (name: string, args?: Readonly<Record<string, unknown>>) => Promise<string>;
@@ -15,7 +15,7 @@ export interface PlaywrightSession {
 }
 
 export const playwrightSession = async (folder: string, { withCode = true } = {}): Promise<PlaywrightSession> => {
-  const child = Bun.spawn([process.execPath, "--config=/dev/null", "--no-env-file", entry, "--validation", ...(withCode ? ["--with-code"] : [])], { cwd: folder, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  const child = Bun.spawn([entry, process.execPath, "--validation", ...(withCode ? ["--with-code"] : [])], { cwd: folder, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   const answers = new Map<number, (message: Record<string, unknown>) => void>();
   const ids = { next: 0 };
   void (async () => {
