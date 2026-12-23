@@ -39,7 +39,7 @@ Every download in an incognito window opened a Save panel, even with "ask where 
 
 ### Notice it sooner
 
-- **Running:** a test that fails when the engine changes a setting we haven't reviewed, in ordinary and incognito windows. It caught this one on the engine without the fix.
+- **Done, in the next version:** a test that fails when the engine changes a setting we haven't reviewed, in ordinary and incognito windows. It caught this one on the engine without the fix, and passes with it.
 - **Planned:** compare the default settings at each Chromium update.
 
 ### Do less harm

@@ -6,7 +6,7 @@
 //   bun tools/live/entry-coverage.ts --table  one line for each way in
 import policy from "../../resources/local-shortcut-policy.json";
 import routing from "../../resources/shortcut-menu-routing.json";
-import { features, panes } from "./entries";
+import { features, keyOnly, panes } from "./entries";
 import { findEntryPoints, type EntryPoint } from "./entry-points";
 import { arcMenus } from "./known-menus";
 
@@ -26,13 +26,21 @@ const everyMenuCheck = "menu bar and Dock menu with a normal tab selected: nothi
 const everyClickCheck = "right-clicking everything with a normal tab selected: nothing is greyed out without a reason";
 const enabled = "the item isn't greyed out; what it does is only checked where another line says so";
 const pressed = "the item runs and no dialog, stray window or crash follows";
+// Arc asks for the flag each time it looks at the item (0x10031312c). Seen off with both engines on 2026-12-23.
+const cycleTab = none("ArcMod allows it", "hidden, without a key and off, because Arc's remote flag linear-tab-switcher-enabled is off without an account");
 const internal = "Arc's own message between two parts of the app after the press, not a second way in";
 
 // Routes of "same result by every route" name their way in themselves.
 const byRoute = new Map(features.flatMap((feature) => feature.routes.map((route) => [route.entry, `${feature.name} by ${route.entry}`] as const)));
 const local = new Set(policy.selectors);
 const servers = new Set([...routing.serviceOrIntegration, "newNote:", "newEasel:", "newNoteInSplitView:", "peekEmail:", "joinLiveMeeting:", "openResources:"]);
-const skipped = /Quit Arc|Hide|Default Browser|Force Refresh|Record Trace|Speaking|Full Screen/;
+// "menu bar" presses none of these. The ones after Full Screen are in the Help menu, which it leaves alone.
+const skipped = /Quit Arc|Hide|Default Browser|Force Refresh|Record Trace|Speaking|Full Screen|Copy Arc Info|Essential Keyboard Shortcuts|Getting Started|Open Task Manager|Restore Data|Reveal Arc Data/;
+// What Arc calls an item while it runs, where its menu file has another name.
+const shownAs: Readonly<Record<string, string>> = {
+  "Clear Unpinned Tabs": "Clear Today", "Collapse Pinned Section": "Collapse Pinned Tabs", "Toggle Developer Mode": "Turn off Developer Mode for this site",
+  "View Archive": "View Archive…", "View Downloads": "View Downloads…", "View Library": "Open Library…", "View Media": "View Media…",
+};
 
 // In the running app the check's name has the menu it is in: "menu bar: File > New Window".
 const menuBar = (item: EntryPoint): Cover => {
@@ -42,7 +50,12 @@ const menuBar = (item: EntryPoint): Cover => {
   if (title === "Quit Arc") return covered("no", "Quit asks first", "the question shows");
   if (title === "Set as Default Browser") return covered("ArcMod allows it", "Set as Default Browser can be chosen", "the item isn't greyed out; choosing it would change the Mac");
   if (title.endsWith("Trace")) return none("needs Arc's servers", "records a trace for Arc's developers; its state only exists for a signed-in user");
-  return skipped.test(title) ? covered(account, everyMenuCheck, enabled) : covered(account, `menu bar: … ${title}`, pressed);
+  if (/^cycleTab(Forward|Backward):$/.test(item.route)) return cycleTab;
+  if (item.route === "resetTab:") return covered(account, `only by key: ${title}`, "the pinned tab is back on its page");
+  if (keyOnly.some(([, command]) => command === item.route)) return covered(account, `only by key: ${title}`, pressed);
+  if (item.route === "expandPinnedSection:") return covered(account, "Expand Pinned Tabs brings them back", "the menu offers to collapse them again");
+  if (item.route === "openInCurrentSpace:") return covered(account, "Little Arc, then move the page to the sidebar", "the page is in the main window");
+  return skipped.test(title) ? covered(account, everyMenuCheck, enabled) : covered(account, `menu bar: … ${shownAs[title] ?? title}`, pressed);
 };
 
 // First match wins. Keep the patterns as narrow as the sentence next to them.
@@ -50,6 +63,7 @@ const rules: readonly Rule[] = [
   [/^Dock menu: (showAll|closeAll)LittleArcWindows$/, none("ArcMod allows it", "Arc leaves them out of the Dock menu while a remote flag is off, which it is without an account")],
   // Shortcuts. No check presses keys: a test that types could type into another app.
   [/^shortcut: .* (item[1-9]|space<N>|pane[1-4])$/, gap("ArcMod allows it", "switching by number: the command could be sent without keys")],
+  [/^shortcut: .* Cycle Tab (Forward|Backward)$|^app command: MainWindowController cycleTab(Forward|Backward):$/, cycleTab],
   [/^shortcut: /, covered("ArcMod allows it", "shortcuts: every one Arc ships is on its menu item", "the running menu has the same keys; what the item does is under the menu bar")],
   // Commands of the app and its windows, whoever's menu they are in.
   [/^app command: AppDelegate (showAll|closeAll)LittleArcWindows$/, none("ArcMod allows it", "only in the Dock menu, which leaves them out while a remote flag is off")],
@@ -147,13 +161,27 @@ const rules: readonly Rule[] = [
   [/^settings: (account|max|staff)$/, server("a pane about the account, Arc Max or The Browser Company's staff")],
 ];
 
+// "context menus" presses only what is on, and says nothing about the rest. In the full run of 2026-12-23 these were off.
+// To do, in this order:
+// 1. Compare what is off with Arc's own engine, instead of skipping it. Until then, an item that goes grey by mistake only
+//    shows in a complete run, as a check that didn't run; for the ones below nothing would show it.
+// 2. Give the test page a picture that works (`png` in checks.ts doesn't decode), and record the image menu on Arc's
+//    engine again: "Load Image" is probably only there because of it.
+const offInPageMenu: Readonly<Record<string, readonly string[]>> = {
+  link: ["Copy Link to Highlight"], image: ["Copy Image", "Save Image As…"], video: ["Copy Video Address", "Loop", "Open Video in New Tab", "Save Video As…"],
+  input: ["Paste", "Paste and Match Style", "Redo", "Undo", "Writing Direction > Default"], page: ["Forward"],
+};
 const paneOf: Readonly<Record<string, (typeof panes)[number]>> = { general: "General", profiles: "Profiles", keyBindings: "Shortcuts", links: "Links", appIcon: "Icon", advanced: "Advanced" };
 export const coverOf = (item: EntryPoint, builtIn: ReadonlySet<string>): Cover | undefined => {
   const route = byRoute.get(item.id);
   if (route !== undefined) return covered(item.surface === "menu bar" && local.has(item.route) || item.surface === "Dock menu" ? "ArcMod allows it" : "no", route, "the same change as by every other route, and every open tab still works");
   if (item.surface === "menu bar") return menuBar(item);
   if (item.surface === "page menu") {
-    const [kind = "", name = ""] = item.id.replace("page menu: ", "").split(" > ", 2);
+    const [kind = "", ...rest] = item.id.replace("page menu: ", "").split(" > ");
+    const name = rest.join(" > ");
+    if (kind === "selection" && name === "Copy Link to Highlight") return covered("no", "Copy Link to Highlight gives Arc the link that it puts on the clipboard", "the clipboard has the link");
+    if (offInPageMenu[kind]?.includes(name) === true) return gap("no", kind === "image" ? "a page menu item that is off because the test page's picture is damaged: repair it, then record the menu on Arc's engine again"
+      : "a page menu item that is off on the test page: nothing compares that with Arc's engine");
     return kind in arcMenus ? covered("no", `right click ${kind}: ${name}`, "the page, window, tab or clipboard has what the item promises") : undefined;
   }
   if (item.surface === "address") {

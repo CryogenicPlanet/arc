@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { replaceApp } from "./build-paths";
+import { putBack, replaceApp } from "./build-paths";
 
 const folders: string[] = [];
 afterEach(() => { folders.splice(0).forEach((folder) => { rmSync(folder, { recursive: true, force: true }); }); });
@@ -60,6 +60,18 @@ test("what a stopped one left is put right", () => {
   replaceApp(staged, final);
   expect(version()).toBe("new");
   expect(readdirSync(apps)).toEqual(["ArcMod.app"]);
+});
+
+test("an app that was moved aside comes back, but never over another one", () => {
+  const { apps, final, app, version } = setUp();
+  mkdirSync(apps, { recursive: true });
+  expect(putBack(final)).toBe(false);
+  app(join(apps, ".ArcMod.app.old"), "old");
+  expect(putBack(final)).toBe(true);
+  expect(version()).toBe("old");
+  app(join(apps, ".ArcMod.app.old"), "older");
+  expect(putBack(final)).toBe(false);
+  expect(version()).toBe("old");
 });
 
 for (const signal of ["SIGINT", "SIGHUP", "SIGKILL"] as const) {

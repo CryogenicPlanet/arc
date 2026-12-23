@@ -38,6 +38,10 @@ static NSArray *Profiles(NSArray<NSString *> *names) {
 	return all;
 }
 
+static BOOL Ended(WKWebView *page) {
+	return ((BOOL (*)(id, SEL))objc_msgSend)(page, NSSelectorFromString(@"_isClosed"));
+}
+
 int main(void) {
 	@autoreleasepool {
 		[NSApplication sharedApplication];
@@ -67,6 +71,22 @@ int main(void) {
 		Require(!gone, "a waiting dialog keeps its tab's view alive");
 		Require(answers == 1, "a view that goes away without being torn down has to answer too");
 		puts("Safari streaming: a page's dialog is answered once, also when its tab goes away.");
+
+		// Something else holds each page here, as AppKit does after its tab was left and came back.
+		Require([WKWebView instancesRespondToSelector:NSSelectorFromString(@"_close")] && [WKWebView instancesRespondToSelector:NSSelectorFromString(@"_isClosed")], "this macOS can't close a page, or say that it's closed");
+		WKWebView *held, *restarted, *left;
+		@autoreleasepool {
+			ArcModStreamView *closing = [[ArcModStreamView alloc] initWithContents:tab frame:NSMakeRect(0, 0, 100, 100)];
+			restarted = closing.web;
+			(void)[closing stop];
+			held = closing.web;
+			Require(Ended(restarted) && !Ended(held), "restarting has to end the old page and only that one");
+			[closing teardown];
+			left = [[ArcModStreamView alloc] initWithContents:tab frame:NSMakeRect(0, 0, 100, 100)].web;
+		}
+		Require(Ended(held), "a closed tab's page goes on running while something else holds it");
+		Require(Ended(left), "the page of a tab that goes away without being torn down goes on running");
+		puts("Safari streaming: a page ends with its tab, also when something else still holds it.");
 
 		ArcModStreamView *noisy = [[ArcModStreamView alloc] initWithContents:tab frame:NSMakeRect(0, 0, 100, 100)];
 		ArcModDialogCountOf(noisy.web).stopped = YES;
@@ -115,6 +135,32 @@ int main(void) {
 		Require(ArcModMayCopy(@"Profile 2", fresh) && ArcModMayCopy(@"Default", old), "a later sign-in, or another profile's, doesn't come along");
 		ArcModSetNoCopyBefore(@"Profile 2", nil);
 		Require(ArcModMayCopy(@"Profile 2", undated), "after \"All time\" a new sign-in in Chromium has to come along again");
+
+		// What a first launch decides, given the choices made before it.
+		BOOL (^firstLaunch)(NSArray *, BOOL) = ^(NSArray *sites, BOOL safariOff) {
+			[defaults removeObjectForKey:ArcModFairPlayKey];
+			[defaults setObject:sites forKey:ArcModSafariStreamingSitesKey];
+			[defaults setBool:safariOff forKey:ArcModChromiumStreamingKey];
+			ArcModSettleFairPlay();
+			return ArcModFairPlayOn();
+		};
+		Require(firstLaunch(nil, NO), "Netflix and Spotify have to play in the tab unless someone chose otherwise");
+		Require(firstLaunch(@[@"netflix.com", @"spotify.com", @"example.com"], NO), "adding a site isn't a choice against it");
+		Require(!firstLaunch(@[@"spotify.com"], NO), "someone who took Netflix off the list would get it anyway");
+		[defaults removeObjectForKey:ArcModSafariStreamingSitesKey];
+		ArcModSettleFairPlay();
+		Require(!ArcModFairPlayOn(), "putting a site back mustn't turn it on");
+		Require(!firstLaunch(nil, YES), "someone who had switched off Safari's engine would get it anyway");
+		Require(firstLaunch(nil, NO), "a new install has to start with it on");
+		[defaults setBool:YES forKey:ArcModChromiumStreamingKey];
+		[defaults setObject:@[] forKey:ArcModSafariStreamingSitesKey];
+		ArcModSettleFairPlay();
+		Require(ArcModFairPlayOn(), "a later change to Safari's engine turned it off");
+		[defaults setBool:NO forKey:ArcModFairPlayKey];
+		ArcModSettleFairPlay();
+		Require(!ArcModFairPlayOn(), "the switch can't turn it off");
+		for (NSString *key in @[ArcModFairPlayKey, ArcModChromiumStreamingKey, ArcModSafariStreamingSitesKey]) [defaults removeObjectForKey:key];
+		puts("Safari streaming: Netflix and Spotify play in the tab unless someone chose otherwise.");
 
 		NSSet *had = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @1], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
 		NSSet *has = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @9], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
