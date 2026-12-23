@@ -14,8 +14,8 @@
 // Other sites move there when the engine reports that their protected media didn't get its license. How failures are told
 // apart, the services below and bringing the cookies along come from Cra (MIT, see THIRD_PARTY_NOTICES.md).
 //
-// Arc Engine can also play FairPlay in the tab itself (Settings → ArcMod, off by default). Then its sites (Netflix) stay
-// in Chromium, and the WKWebView only comes if that fails.
+// Arc Engine can also play FairPlay in the tab itself (Settings → ArcMod, off by default). Then its sites (Netflix and Spotify)
+// stay in Chromium, and the WKWebView only comes if that fails.
 
 NSString *const ArcModChromiumStreamingKey = @"ArcModChromiumStreaming";
 NSString *const ArcModSafariStreamingSitesKey = @"ArcModSafariStreamingSites";
@@ -595,7 +595,7 @@ static void ArcModOfferSafari(id contents, NSURL *url) {
 	NSAlert *alert = [NSAlert new];
 	alert.messageText = [NSString stringWithFormat:@"%@ can't play its protected media here", site];
 	BOOL fairPlay = ArcModEnginePlays(url);
-	alert.informativeText = fairPlay ? @"The site didn't give this tab the keys to the video. Safari's engine may still play it, inside this tab. You may have to sign in to the site again, and your extensions wouldn't run on it."
+	alert.informativeText = fairPlay ? @"This tab didn't get what it needs to play. That can also be the connection, or the site itself. Safari's engine may still play it, inside this tab. You may have to sign in to the site again, and your extensions wouldn't run on it."
 		: @"Sites like this one only give the keys to browsers Google has signed. Safari's engine can play it, inside this tab. "
 		@"You may have to sign in to the site again, and your extensions wouldn't run on it.\n\nYou can change the list in Settings → ArcMod.";
 	[alert addButtonWithTitle:@"Use Safari's Engine"];

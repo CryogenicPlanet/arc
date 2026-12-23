@@ -24,7 +24,9 @@ async function keys(videoInit,mode){
  // For cenc data WebKit's message is a JSON list with one request per key, and it wants the answers back the same way.
  const ask=async body=>{const token=(await(await fetch('/vectors/token.txt')).text()).trim();
   const r=await fetch('https://drm-fairplay-licensing.axprod.net/AcquireLicense',{method:'POST',headers:{'X-AxDRM-Message':q.has('refuse')&&!(q.get('refuse')==='once'&&S.tries>1)?'x':token,'content-type':'application/octet-stream'},body});
-  note('license',r.status);const c=new Uint8Array(await r.arrayBuffer());S.ckc=c.byteLength;if(!r.ok&&q.get('refuse')!=='pass')throw Error('refused');return c};
+  note('license',r.status);const c=new Uint8Array(await r.arrayBuffer());S.ckc=c.byteLength;if(!r.ok&&q.get('refuse')!=='pass')throw Error('refused');
+  // A license that WebKit itself refuses: the server's refusal can be empty.
+  return r.ok?c:crypto.getRandomValues(new Uint8Array(900))};
  s.addEventListener('message',async e=>{S.messages++;S.spc=e.message.byteLength;const text=new TextDecoder().decode(e.message);let list=null;try{if(text[0]==='[')list=JSON.parse(text)}catch{}
   if(list)note('list of',list.length,Object.keys(list[0]).join());
   try{if(list){const out=[];for(const x of list)out.push({keyID:x.keyID,payload:b64(await ask(Uint8Array.from(atob(x.payload),c=>c.charCodeAt(0))))});await s.update(new TextEncoder().encode(JSON.stringify(out)))}

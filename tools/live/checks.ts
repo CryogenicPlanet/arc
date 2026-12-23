@@ -961,15 +961,19 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
   report(await watch("a site whose player gives up on its licenses is offered Safari's engine", async () =>
     await drm("leave") ?? (await offer(8) === undefined ? "no offer after three licenses never came" : undefined)));
   await start({ settings: { ArcModStreamingTestService: true } });
-  report(await watch("a streaming service that gets no license moves to Safari's engine by itself, signed in", async () => {
+  report(await watch("a streaming service whose license is refused moves to Safari's engine by itself, signed in", async () => {
     safariCookies.last = "";
-    const broken = await drm("silent");
+    const broken = await drm("refuse");
     if (broken !== undefined) return broken;
     if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 25) === undefined) return "the page didn't move to Safari's engine";
     if (await offer(1) !== undefined) return "it asked, although the site is a known service";
     if (!output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]).includes("127.0.0.1")) return "the service isn't on the list";
     return safariCookies.last.includes("session=chromium") && safariCookies.last.includes("kept=yes") ? undefined : `Safari's engine sent these cookies: "${safariCookies.last}"`;
   }));
+  await start({ settings: { ArcModStreamingTestService: true } });
+  // A slow connection or an ended sign-in looks the same.
+  report(await watch("a streaming service that just gets no license asks, and doesn't move by itself", async () =>
+    await drm("silent") ?? (await offer(18) === undefined ? "no offer" : await onScreen("a020c0", 0.5) ? "it moved without asking" : undefined)));
   await start({ settings: { ArcModStreamingTestService: true } });
   report(await watch("a streaming service that has played before asks, and doesn't move by itself", async () => {
     const broken = await drm("plays") ?? await drm("later");

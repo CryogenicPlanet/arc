@@ -23,6 +23,22 @@ for (const [name, source] of [["p", "protected_1080p_h264_cbcs"], ["c", "clear_1
   for (const [file, bytes] of [["video-H264-720-2100k-video-avc1.mp4", 6_500_000], ["audio-en-audio-en-mp4a.mp4", 1_200_000]] as const)
     await Bun.write(join(folder, name, file), await get(`${streams}/${source}/${file}`, bytes));
 }
+// What music.html needs to write playlists for the film's sound in three languages, its "tracks", and an unprotected one.
+const track = async (source: string, language: string, clear: boolean) => {
+  const text = await (await get(`${streams}/${source}/audio-${language}.m3u8`)).text();
+  const map = /#EXT-X-MAP:.*BYTERANGE="([^"]+)"/.exec(text)?.[1];
+  if (map === undefined) throw new Error(`audio-${language}.m3u8 isn't what it was`);
+  const segments = [...text.matchAll(/#EXTINF:([\d.]+),\n#EXT-X-BYTERANGE:(\d+)(?:@(\d+))?/g)].reduce<{ readonly end: number; readonly list: readonly (readonly [string, string])[] }>(
+    ({ end, list }, [, seconds = "", bytes = "", from]) => {
+      const start = from === undefined ? end : Number(from);
+      return { end: start + Number(bytes), list: [...list, [seconds, `${bytes}@${start}`]] };
+    }, { end: 0, list: [] });
+  return { url: `${streams}/${source}/audio-${language}-audio-${language}-mp4a.mp4`, map, segments: segments.list, clear };
+};
+await Bun.write(join(folder, "audio.json"), JSON.stringify([
+  ...await Promise.all(["en", "de", "fr"].map((language) => track("protected_1080p_h264_cbcs", language, false))),
+  await track("clear_1080p_h264", "en", true),
+]));
 await Bun.write(join(folder, "token.txt"), token);
 // Last: run.ts takes this one to mean that everything is there.
 await Bun.write(join(folder, "fairplay.cer"), await get("https://tools.axinom.com/FPScert/fairplay.cer"));

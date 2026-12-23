@@ -1261,9 +1261,9 @@ static NSView *ArcModBuildSettingsPane(void) {
 				? @"Only for Arc Engine. Arc's own engine plays them itself."
 				: @"They only play protected video and music in browsers Google has signed. In Safari's engine, Apple's protection plays them. Other video and music services move there if they fail to play. Your extensions don't run on these sites.",
 				ArcModSettingsSwitch(ArcModSafariStreamingOn(), @selector(setSafariStreaming:), ArcModSafariStreamingAvailable())),
-			ArcModSettingsRow(@"Play Netflix in the tab itself (beta)", !ArcModFairPlayAvailable()
+			ArcModSettingsRow(@"Play Netflix and Spotify in the tab itself (beta)", !ArcModFairPlayAvailable()
 				? @"Needs a newer Arc Engine."
-				: @"Apple's protection plays inside the normal tab, with your extensions. Netflix sees Safari there, so it may ask you to sign in again. Takes effect when you reopen ArcMod.",
+				: @"Apple's protection plays inside the normal tab, with your extensions. Both sites see Safari there, so they may ask you to sign in again. Takes effect when you reopen ArcMod.",
 				ArcModSettingsSwitch(ArcModFairPlayOn(), @selector(setFairPlay:), ArcModFairPlayAvailable())),
 			ArcModSettingsRow(@"Sites", [ArcModSafariStreamingSites() componentsJoinedByString:@", "],
 				ArcModSettingsButton(@"Edit…", @selector(editStreamingSites:), ArcModSafariStreamingAvailable())),
