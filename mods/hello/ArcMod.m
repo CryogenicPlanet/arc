@@ -1167,26 +1167,84 @@ static void ArcModNoteNewInstall(void) {
 	gOfferImport = fresh && arc;
 }
 
-// A window shows its sheets one after another, so Arc's question about quitting would wait out of sight behind the offer,
-// and Quit would seem to do nothing. The offer makes way for any other sheet, and comes back after it.
-typedef void (*BeginSheetIMP)(id, SEL, NSWindow *, id);
-static BeginSheetIMP gOriginalBeginSheet;
+// Arc answers "later" to quitting while downloads run and while its engine shuts down, and may still call it off. Known
+// before the app ends, so the import offer doesn't flash up on the way out.
+typedef NSApplicationTerminateReply (*ShouldTerminateIMP)(id, SEL, NSApplication *);
+typedef void (*ReplyToTerminateIMP)(id, SEL, BOOL);
+static ShouldTerminateIMP gOriginalShouldTerminate;
+static ReplyToTerminateIMP gOriginalReplyToTerminate;
 
-static void ArcModBeginSheet(NSWindow *self, SEL command, NSWindow *sheet, id handler) {
-	if (gImportOffer && gImportOffer.window != sheet && self.attachedSheet == gImportOffer.window) ArcModWithdrawImportOffer();
-	gOriginalBeginSheet(self, command, sheet, handler);
+static NSApplicationTerminateReply ArcModShouldTerminate(id self, SEL command, NSApplication *app) {
+	gQuitting = YES;
+	NSApplicationTerminateReply reply = gOriginalShouldTerminate(self, command, app);
+	if (reply == NSTerminateCancel) gQuitting = NO;
+	return reply;
+}
+
+static void ArcModReplyToTerminate(id self, SEL command, BOOL quit) {
+	gQuitting = quit;
+	gOriginalReplyToTerminate(self, command, quit);
+}
+
+static void ArcModWatchQuitting(void) {
+	if (gOriginalShouldTerminate) return;
+	gOriginalShouldTerminate = (ShouldTerminateIMP)ArcModReplaceMethod([(id)NSApp.delegate class], @selector(applicationShouldTerminate:), (IMP)ArcModShouldTerminate);
+	gOriginalReplyToTerminate = (ReplyToTerminateIMP)ArcModReplaceMethod(NSApp.class, @selector(replyToApplicationShouldTerminate:), (IMP)ArcModReplyToTerminate);
+}
+
+// An open or save panel that waits behind another sheet isn't in the window's list of sheets, so the import offer has to
+// make way before the panel opens.
+typedef void (*BeginPanelIMP)(id, SEL, NSWindow *, id);
+static BeginPanelIMP gOriginalBeginSavePanel, gOriginalBeginOpenPanel;
+
+static void ArcModMakeWayForPanel(NSWindow *window) {
+	if (gImportOffer && window.attachedSheet == gImportOffer.window) ArcModWithdrawImportOffer();
+}
+
+static void ArcModBeginSavePanel(id self, SEL command, NSWindow *window, id handler) {
+	ArcModMakeWayForPanel(window);
+	gOriginalBeginSavePanel(self, command, window, handler);
+}
+
+static void ArcModBeginOpenPanel(id self, SEL command, NSWindow *window, id handler) {
+	ArcModMakeWayForPanel(window);
+	gOriginalBeginOpenPanel(self, command, window, handler);
+}
+
+static void ArcModWatchPanels(void) {
+	if (gOriginalBeginSavePanel) return;
+	SEL begin = @selector(beginSheetModalForWindow:completionHandler:);
+	// First the open panel, a subclass that may or may not have a method of its own.
+	gOriginalBeginOpenPanel = (BeginPanelIMP)ArcModReplaceMethod(NSOpenPanel.class, begin, (IMP)ArcModBeginOpenPanel);
+	gOriginalBeginSavePanel = (BeginPanelIMP)ArcModReplaceMethod(NSSavePanel.class, begin, (IMP)ArcModBeginSavePanel);
+}
+
+// The front window that isn't incognito, as Arc tells AppleScript. One that Arc doesn't list counts as incognito.
+static NSWindow *ArcModWindowForOffer(void) {
+	SEL list = NSSelectorFromString(@"appleScriptWindows"), incognito = NSSelectorFromString(@"isIncognito");
+	Ivar shown = class_getInstanceVariable(NSClassFromString(@"AppleScriptWindowWrapper"), "browserWindow");
+	if (!shown || ![NSApp.delegate respondsToSelector:list]) return nil;
+	NSMutableArray<NSWindow *> *ordinary = [NSMutableArray new];
+	for (id item in ((NSArray *(*)(id, SEL))objc_msgSend)(NSApp.delegate, list)) {
+		NSWindow *window = object_getIvar(item, shown);
+		if (window && !((BOOL (*)(id, SEL))objc_msgSend)(item, incognito)) [ordinary addObject:window];
+	}
+	for (NSWindow *window in NSApp.orderedWindows)
+		if (window.visible && [NSStringFromClass(window.class) isEqualToString:@"Arc.BrowserWindow"] && [ordinary containsObject:window]) return window;
+	return nil;
 }
 
 // The importer needs the data ArcMod writes on its first launch (its sidebar), so wait for that, up to a minute, and
-// for a browser window. Otherwise the offer waits for the next launch. Never while ArcMod is quitting.
+// for a browser window without another sheet. After that minute the offer waits for the next launch, also when it had made
+// way for a sheet that stays open longer. Never while ArcMod is quitting.
 static void ArcModOfferImport(int triesLeft) {
-	if (!gOfferImport || gQuitting) return;
+	if (!gOfferImport) return;
+	ArcModWatchQuitting();
 	NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
 	NSString *sidebar = [[support stringByAppendingPathComponent:NSBundle.mainBundle.infoDictionary[@"CFBundleName"]] stringByAppendingPathComponent:@"StorableSidebar.json"];
-	NSWindow *window;
-	for (NSWindow *candidate in NSApp.windows)
-		if (candidate.visible && [NSStringFromClass(candidate.class) isEqualToString:@"Arc.BrowserWindow"]) window = candidate;
-	if (![NSFileManager.defaultManager fileExistsAtPath:sidebar] || !window || window.attachedSheet || NSApp.modalWindow) {
+	BOOL ready = !gQuitting && !NSApp.modalWindow && [NSFileManager.defaultManager fileExistsAtPath:sidebar];
+	NSWindow *window = ready ? ArcModWindowForOffer() : nil;
+	if (!window || window.attachedSheet) {
 		if (triesLeft > 0)
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModOfferImport(triesLeft - 1); });
 		return;
@@ -1196,10 +1254,19 @@ static void ArcModOfferImport(int triesLeft) {
 		@"You can also do this later with ArcMod → Import from Arc….");
 	[alert addButtonWithTitle:@"Import…"];
 	[alert addButtonWithTitle:@"Not Now"];
-	if (!gOriginalBeginSheet) gOriginalBeginSheet = (BeginSheetIMP)ArcModReplaceMethod(window.class, @selector(beginSheet:completionHandler:), (IMP)ArcModBeginSheet);
 	gImportOffer = alert;
+	ArcModWatchPanels();
+	// A window shows its sheets one after another, so Arc's question about quitting would wait out of sight behind the offer,
+	// and Quit would seem to do nothing. The offer makes way for any other sheet, and comes back after it. There are several
+	// ways to open one, but apart from the panels above they're all in the window's list while they wait. In the common
+	// modes, since AppKit waits in a mode of its own when Arc answers "later" to quitting.
+	NSTimer *others = [NSTimer timerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *timer) {
+		if (window.sheets.count > 1) ArcModWithdrawImportOffer();
+	}];
+	[NSRunLoop.mainRunLoop addTimer:others forMode:NSRunLoopCommonModes];
 	// A sheet, so the rest of ArcMod goes on, Quit included. If its window closes, nothing is called, and the next launch asks.
 	[alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse answer) {
+		[others invalidate];
 		gImportOffer = nil;
 		// Anything else is no answer: another sheet came, or ArcMod is quitting.
 		if (answer != NSAlertFirstButtonReturn && answer != NSAlertSecondButtonReturn) {

@@ -448,7 +448,7 @@ static NSDictionary *answer(NSDictionary *request) {
     for (NSWindow *window in NSApp.windows) {
       if (!window.visible || window.frame.size.width < 20 || window.alphaValue == 0) continue;
       [windows addObject:@{@"number": @(window.windowNumber), @"class": NSStringFromClass(window.class), @"title": window.title ?: @"",
-        @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"attached": @(window.sheetParent != nil || window.parentWindow != nil),
+        @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"parent": @(window.sheetParent.windowNumber), @"attached": @(window.sheetParent != nil || window.parentWindow != nil),
         @"fullScreen": @((window.styleMask & NSWindowStyleMaskFullScreen) != 0)}];
     }
     return @{@"windows": windows};
@@ -758,6 +758,7 @@ static NSDictionary *answer(NSDictionary *request) {
       return @{@"number": @(window.windowNumber)};
     }
   }
+  if ([action isEqual:@"savePanel"]) [[NSSavePanel savePanel] beginSheetModalForWindow:browserWindow() completionHandler:^(__unused NSModalResponse answer) {}];
   if ([action isEqual:@"dismiss"]) dismissDialogs();
   return callbackAnswer(request);
 }

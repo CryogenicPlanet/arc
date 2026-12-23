@@ -1539,10 +1539,27 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
     const open = (await windows()).filter((window) => window.class === "Arc.BrowserWindow").length;
     return Number(ready[1]) > 2500 ? `Arc was ready only after ${ready[1]} ms` : open === 1 ? undefined : `${open} windows are open`;
   }));
+  const question = async (): Promise<Window | undefined> => (await windows()).find((window) => window.sheet && !/Alert/.test(window.class));
+  // A save panel doesn't open the way other sheets do. Save Page As is greyed out behind the offer, so the test opens one
+  // itself, as a download does that asks where to save. While it's open, an incognito window comes to the front: the
+  // offer has to come back on the ordinary window behind it.
+  report(await watch("the import offer makes way for a save panel, and never comes on an incognito window", async () => {
+    const ordinary = (await windows()).find((window) => window.class === "Arc.BrowserWindow")?.number;
+    await probe({ do: "savePanel" });
+    if (await waitFor(question, 8) === undefined) return "the save panel didn't show";
+    await probe({ do: "press", item: "File > New Incognito Window" });
+    if (await waitFor(async () => await tell("tell front window to get incognito") === "true" ? true : undefined, 8) === undefined) return "no incognito window came to the front";
+    await probe({ do: "dismiss" });
+    if (await waitFor(async () => await question() === undefined ? true : undefined, 5) === undefined) return "the save panel stayed open after Cancel";
+    const back = await waitFor(offers, 15);
+    if (back === undefined) return "the offer didn't come back";
+    if (back.parent !== ordinary) return "the offer came back on the incognito window";
+    await tell("close front window");
+    return await waitFor(async () => (await windows()).filter((window) => window.class === "Arc.BrowserWindow").length === 1 ? true : undefined, 8) === undefined ? "the incognito window didn't close" : undefined;
+  }));
   // Up to v0.3.0 Quit did nothing while it was open. Quit in the menu asks first, as always, and that question would wait
   // out of sight behind the offer if the offer didn't make way for it.
   report(await watch("Quit in the menu asks while the import offer is open, and the offer comes back if you stay", async () => {
-    const question = async (): Promise<Window | undefined> => (await windows()).find((window) => window.sheet && !/Alert/.test(window.class));
     const item = ((await probe({ do: "menuBar" }, 20))?.items as readonly MenuItem[] | undefined ?? []).find((candidate) => /> Quit /.test(candidate.path));
     if (item?.enabled !== true) return "Quit is greyed out or missing";
     await probe({ do: "press", item: item.path });
@@ -1554,6 +1571,14 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
   const quitUnanswered = await restart();
   report(await watch("Quit works while the import offer is open, and the next launch asks again", async () => {
     if (quitUnanswered !== undefined) return quitUnanswered;
+    return await waitFor(offers, 70) === undefined ? "no import offer on the next launch" : undefined;
+  }));
+  await tell("close front window");
+  const closedUnder = await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? undefined : true, 8);
+  const closedUnanswered = await restart();
+  report(await watch("closing the window with the import offer is no answer: the next launch asks again", async () => {
+    if (closedUnder === undefined) return "the window didn't close";
+    if (closedUnanswered !== undefined) return closedUnanswered;
     if (await waitFor(offers, 70) === undefined) return "no import offer on the next launch";
     const pressed = await probe({ do: "button", window: "", title: "Not Now" });
     if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Not Now button";

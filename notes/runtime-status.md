@@ -120,18 +120,24 @@ that fails without it.
   open the import window" ran their alert inside a block of the main dispatch queue, so nothing else on that queue ran until
   someone answered. Pages loaded, but Arc kept the old title, or showed the address for a new tab. Quit did nothing while the
   import offer or the update question was open.
-  - The import offer is now a sheet on the window. A window shows its sheets one after another, so the offer makes way
-    for any other, such as Arc's question about quitting, and comes back after it. If ArcMod quits or that window closes
-    before it's answered, the next launch asks again.
+  - The import offer is now a sheet on the front window that isn't incognito. A window shows its sheets one after
+    another, so the offer makes way for any other, such as Arc's question about quitting or a save panel, and comes back
+    after it. It asks the window for its list of sheets four times a second, because sheets are opened in several ways. A
+    save or open panel that waits isn't in that list, so for those it makes way as they open.
+    If the other sheet stays open for more than about a minute, ArcMod quits, or that window closes before the offer is
+    answered, the next launch asks again. It also stays away once Arc has started to quit
+    (`applicationShouldTerminate:`), and returns if Arc calls that off.
   - The other two run from the run loop (`ArcModAsk`). They and the update question let ArcMod quit
     (`preventsApplicationTerminationWhenModal`), so AppleScript's quit works, and the Dock's Quit should too. The Quit
     menu item stays greyed out while they're open, as in any app with an open alert.
-  - Checks: "a new install offers the import from Arc, and pages behind the offer get their titles", "Quit in the menu asks
-    while the import offer is open, and the offer comes back if you stay" and "Quit works while the import offer is open, and
-    the next launch asks again". The live tests can't reach the update question or its result, since test builds don't check
-    for updates. In a separate run with a renamed test app, the main queue stood still behind both on v0.3.0's app and went
-    on with this change, and Quit by AppleScript no longer waited for the update question. "Couldn't open the import window"
-    comes only in the everyday ArcMod and hasn't been seen.
+  - Checks, all in `restarts`: "a new install offers the import from Arc, and pages behind the offer get their titles",
+    "the import offer makes way for a save panel, and never comes on an incognito window", "Quit in the menu asks while
+    the import offer is open, and the offer comes back if you stay", "Quit works while the import offer is open, and the
+    next launch asks again" and "closing the window with the import offer is no answer: the next launch asks again".
+  - Not tested: that the offer stays away while Arc is slow to quit, and "Couldn't open the import window", which only
+    the everyday ArcMod shows. Test builds don't check for updates, so the live tests can't reach the update question or
+    its result. The rehearsal of the updaters does (`questions`). In both the main queue stood still on v0.3.0's app and
+    went on with this change, and Quit by AppleScript no longer waited for the update question.
 - **Deleting a profile left its Netflix, Spotify and other logins from Safari's engine on disk.** Arc deletes a profile
   with `-[ArcBrowserApplication deleteBrowserContext:error:]`, but that only starts it: Chromium closes the profile's tabs
   first and keeps the profile when someone stays on a page with unsaved changes. So ArcMod waits until the profile is off
