@@ -122,7 +122,10 @@ export const appLinks: Group = { name: "links that open other apps", run: async 
     }));
 
     await fresh();
-    report(await watch("two tabs of a window that ask at the same time both get an answer", async () => {
+    // Not what we'd choose, but what Arc's own engine and ours both did on 2026-12-23 (one run on Arc's, two on ours). Not
+    // known yet: which of the two requests makes the alert go. A person can hardly get here, because the alert covers the
+    // window.
+    report(await watch("the alert goes away when pages of the same window ask again", async () => {
       const other = await openTab(at("quiet", ""));
       const front = await openTab(at("link", "maps:?q=a"));
       const steps = [await click()];
@@ -134,7 +137,7 @@ export const appLinks: Group = { name: "links that open other apps", run: async 
       steps.push(await openOne(), await openOne(), `${await alerts()} left`);
       other.close();
       front.close();
-      return says(steps, ["Arc asks", "opens maps:?q=a", "opens maps:?q=b", "0 left"]);
+      return says(steps, ["Arc asks", "nothing to press", "nothing to press", "0 left"]);
     }));
     await fresh();
     report(await watch("two windows that ask at the same time both get an answer", async () => {
