@@ -49,14 +49,24 @@ export const runningAt = (app: string): readonly string[] => {
 
 export const runningApp = (appName: string): readonly string[] => runningAt(finalApp(appName));
 
+const aside = (final: string): string => join(dirname(final), `.${basename(final)}.old`);
+
+// Puts back an app that a killed replacement had moved aside, with nothing in its place yet. An update has to do this
+// before it looks at the app, or it finds none and picks Arc's own engine for the new one.
+export const putBack = (final: string): boolean => {
+  if (!existsSync(aside(final)) || existsSync(final)) return false;
+  renameSync(aside(final), final);
+  return true;
+};
+
 // Puts `staged` where `final` is. The old app is only moved aside until the new one is in its place, so there's always a
 // complete one, also after Ctrl-C or a closed Terminal window: deleting an app takes a while, a rename doesn't.
 export const replaceApp = (staged: string, final: string): void => {
   const folder = dirname(final);
-  const [old, incoming] = [join(folder, `.${basename(final)}.old`), join(folder, `.${basename(final)}.new`)];
+  const [old, incoming] = [aside(final), join(folder, `.${basename(final)}.new`)];
   mkdirSync(folder, { recursive: true });
   // Left by one that was stopped: between the two renames, or while it cleaned up.
-  if (existsSync(old) && !existsSync(final)) renameSync(old, final);
+  putBack(final);
   [old, incoming].forEach((path) => { rmSync(path, { recursive: true, force: true }); });
   // A rename can't cross volumes; copy first then.
   const sameVolume = statSync(dirname(staged)).dev === statSync(folder).dev;

@@ -8,7 +8,7 @@
 // Releases are vX.Y.Z tags on master.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { everydayApp, flagValue, runningAt, stagedApp, swapInStagedApp } from "./build-paths";
+import { everydayApp, flagValue, putBack, runningAt, stagedApp, swapInStagedApp } from "./build-paths";
 import { buildFromRelease } from "./release-build";
 
 const root = join(import.meta.dir, "..");
@@ -85,6 +85,7 @@ const arcModRunning = (): boolean => runningAt(target.path).length > 0;
 const relaunch = (): void => void Bun.spawnSync([join(root, "tools/run-mod.sh"), "--app", target.path], { cwd: root, stdout: "inherit", stderr: "inherit" });
 
 const update = async (args: ReadonlySet<string>): Promise<void> => {
+  if (!args.has("--check") && putBack(target.path)) console.log("• put back the ArcMod that a stopped update had moved aside");
   const latest = await latestRelease();
   if (!latest) {
     console.log("No releases yet.");

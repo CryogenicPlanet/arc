@@ -17,7 +17,7 @@ import { hostResolverRules, servicePolicyHeader } from "./service-policy";
 import { shortcutPolicyHeader } from "./shortcut-policy";
 import { defaultArcSource } from "./arc-source";
 import { engineRelease, fetchEngine } from "./fetch-engine";
-import { finalApp, installedApp, runningAt, stagedApp, swapInStagedApp } from "./build-paths";
+import { finalApp, installedApp, putBack, runningAt, stagedApp, swapInStagedApp } from "./build-paths";
 import { describeArgs } from "./update";
 import { buildImportApp } from "./build-import-app";
 import { writeAppIcon } from "./app-icon";
@@ -36,6 +36,7 @@ const { session } = options;
 const EVERYDAY = session.agent === undefined && session.appName === "ArcMod" && !options.dist;
 // build/ArcModPreview.app: to try something next to the everyday ArcMod, with real logins but its own data.
 const PREVIEW = session === previewIdentity;
+if (EVERYDAY) putBack(installedApp()); // before anything asks which engine it has
 // Which engine an ArcMod app was built with: "arc", "release", "custom" or the path it came from.
 const engineName = (app: string): string | undefined => {
   const result = Bun.spawnSync(["plutil", "-extract", "ArcModBuildEngine", "raw", join(app, "Contents/Info.plist")], { stdout: "pipe", stderr: "ignore" });
