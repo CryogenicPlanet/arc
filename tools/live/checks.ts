@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { appSaid, attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
+import { callbackGroups } from "./callback-checks";
 import type { Result } from "./results";
 import type { Window } from "./harness";
 
@@ -1973,7 +1974,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, safeBrowsing, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions];
+export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, safeBrowsing, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick })];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

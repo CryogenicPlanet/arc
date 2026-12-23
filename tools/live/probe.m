@@ -85,7 +85,13 @@ static void popUpContextMenu(NSMenu *menu, SEL command, id event, id view, id fo
   armedItem = nil;
   walk(menu, @"", nil, menuItems);
   menuResult = wanted ? @"pressing" : @"listed";
-  if (wanted) menuResult = walk(menu, @"", wanted, nil) ? @"pressed" : @"missing";
+  // Chromium turns "Copy Link to Highlight" on while the menu is open, once the page has made the link.
+  BOOL pressed = wanted && walk(menu, @"", wanted, nil);
+  for (int tries = 0; wanted && !pressed && tries < 20; tries++) {
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    pressed = walk(menu, @"", wanted, nil);
+  }
+  if (wanted) menuResult = pressed ? @"pressed" : @"missing";
 }
 
 static BOOL isFocused(NSWindow *self, SEL command) { return self == focusedWindow; }
@@ -158,6 +164,7 @@ static void dismissDialogs(void) {
   }
 }
 
+#include "callback-probe.m"
 // The colors a person would see in a window, as a grid of "rrggbb". An app may always look at its own windows. The
 // function is gone from newer SDKs but not from macOS.
 static NSArray *look(NSWindow *window) {
@@ -554,7 +561,7 @@ static NSDictionary *answer(NSDictionary *request) {
     }
   }
   if ([action isEqual:@"dismiss"]) dismissDialogs();
-  return @{};
+  return callbackAnswer(request);
 }
 
 __attribute__((constructor)) static void start(void) {
