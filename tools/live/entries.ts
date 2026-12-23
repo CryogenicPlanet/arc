@@ -246,7 +246,7 @@ export const features: readonly Feature[] = [
   { name: "Duplicate tab", from: normal, change: (before, after) => more(before.tabs, after.tabs) === 1 ? undefined : `${before.tabs.length} tabs became ${after.tabs.length}`, routes: [
     byMenu("menu bar: Duplicate", "Tabs > Duplicate"), bySidebar("context menu: Tab.duplicate", "Duplicate")] },
   { name: "Archive tab", from: normal, change: (before, after) => more(before.tabs, after.tabs) === -1 ? undefined : `${before.tabs.length} tabs became ${after.tabs.length}`, routes: [
-    byMenu("menu bar: Archive Tab", "File > Archive Tab"), bySidebar("context menu: SidebarContextMenuItemAction.archive", "Archive"), byScript("AppleScript: close tab", "tell active tab of front window to close")] },
+    byMenu("menu bar: Archive Tab", "File > Archive Tab"), bySidebar("context menu: SidebarContextMenuItemAction.archive", "Archive Tab"), byScript("AppleScript: close tab", "tell active tab of front window to close")] },
   { name: "Pin tab", from: normal, change: (before, after) => after.tabs.filter((tab) => tab.place === "pinned").length === before.tabs.filter((tab) => tab.place === "pinned").length + 1 ? undefined : "it isn't pinned", routes: [
     byMenu("menu bar: Pin/Unpin Tab", "Tabs > Pin Tab")] },
   { name: "Settings", from: normal, change: (_before, after) => after.settings ? undefined : "no settings window opened", routes: [byMenu("menu bar: Preferences…", "Arc > Settings…")] },
