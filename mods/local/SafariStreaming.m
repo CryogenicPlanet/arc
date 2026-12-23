@@ -492,6 +492,19 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 	return configuration;
 }
 
+// Ends a page for good. Letting go of it isn't enough: something else may still hold it, such as AppKit after its tab was
+// left and came back, and it would go on running and making sound with no window. (`_close` is what WebKit does itself
+// when the last reference goes.)
+static void ArcModEndPage(WKWebView *page) {
+	if (!page) return;
+	page.navigationDelegate = nil;
+	page.UIDelegate = nil;
+	[page stopLoading];
+	SEL close = NSSelectorFromString(@"_close");
+	if ([page respondsToSelector:close]) ((void (*)(id, SEL))objc_msgSend)(page, close);
+	else if (@available(macOS 12.0, *)) [page setAllMediaPlaybackSuspended:YES completionHandler:nil];
+}
+
 @implementation ArcModStreamView
 - (instancetype)initWithContents:(id)contents frame:(NSRect)frame {
 	if ((self = [super initWithFrame:frame])) {
@@ -510,6 +523,8 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 
 - (void)dealloc {
 	[self endDialogs:nil];
+	for (NSWindow *window in _popups) if ([window.contentView isKindOfClass:WKWebView.class]) ArcModEndPage((WKWebView *)window.contentView);
+	ArcModEndPage(_web);
 }
 
 - (void)makePage:(WKWebViewConfiguration *)configuration {
@@ -664,8 +679,12 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 	// Its page ends too. Otherwise a later alert() there would wait for a window that never comes back, and hold up the
 	// page that opened it. After the window is done closing, since this may be the last thing that keeps it.
 	[self.popups removeObject:window];
-	if ([window.contentView isKindOfClass:WKWebView.class]) ((WKWebView *)window.contentView).UIDelegate = nil;
-	dispatch_async(dispatch_get_main_queue(), ^{ window.contentView = nil; });
+	WKWebView *page = [window.contentView isKindOfClass:WKWebView.class] ? (WKWebView *)window.contentView : nil;
+	page.UIDelegate = nil;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		ArcModEndPage(page);
+		window.contentView = nil;
+	});
 }
 
 - (void)page:(WKWebView *)page titled:(NSString *)title says:(NSString *)message asks:(BOOL)asks answer:(void (^)(BOOL))answer {
@@ -719,9 +738,7 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 	[self makePage:old.configuration];
 	if (focused) [self.window makeFirstResponder:self.web];
 	if (@available(macOS 12.0, *)) if (self.wantsMuted) [self.web setAllMediaPlaybackSuspended:YES completionHandler:nil];
-	[old stopLoading];
-	old.navigationDelegate = nil;
-	old.UIDelegate = nil;
+	ArcModEndPage(old);
 	[old removeFromSuperview];
 	__weak ArcModStreamView *weakSelf = self;
 	return ^{
@@ -737,14 +754,10 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 
 - (void)teardown {
 	[self endDialogs:nil];
-	if (@available(macOS 12.0, *)) [self.web pauseAllMediaPlaybackWithCompletionHandler:nil];
-	[self.web stopLoading];
 	for (NSWindow *window in self.popups.copy) [window close];
 	[self.popups removeAllObjects];
 	[self removeFromSuperview];
-	// Dropping the last reference ends the page and its sound.
-	self.web.navigationDelegate = nil;
-	self.web.UIDelegate = nil;
+	ArcModEndPage(self.web);
 	[self.web removeFromSuperview];
 	self.web = nil;
 }

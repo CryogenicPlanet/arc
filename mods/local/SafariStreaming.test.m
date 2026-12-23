@@ -38,6 +38,10 @@ static NSArray *Profiles(NSArray<NSString *> *names) {
 	return all;
 }
 
+static BOOL Ended(WKWebView *page) {
+	return ((BOOL (*)(id, SEL))objc_msgSend)(page, NSSelectorFromString(@"_isClosed"));
+}
+
 int main(void) {
 	@autoreleasepool {
 		[NSApplication sharedApplication];
@@ -67,6 +71,22 @@ int main(void) {
 		Require(!gone, "a waiting dialog keeps its tab's view alive");
 		Require(answers == 1, "a view that goes away without being torn down has to answer too");
 		puts("Safari streaming: a page's dialog is answered once, also when its tab goes away.");
+
+		// Something else holds each page here, as AppKit does after its tab was left and came back.
+		Require([WKWebView instancesRespondToSelector:NSSelectorFromString(@"_close")] && [WKWebView instancesRespondToSelector:NSSelectorFromString(@"_isClosed")], "this macOS can't close a page, or say that it's closed");
+		WKWebView *held, *restarted, *left;
+		@autoreleasepool {
+			ArcModStreamView *closing = [[ArcModStreamView alloc] initWithContents:tab frame:NSMakeRect(0, 0, 100, 100)];
+			restarted = closing.web;
+			(void)[closing stop];
+			held = closing.web;
+			Require(Ended(restarted) && !Ended(held), "restarting has to end the old page and only that one");
+			[closing teardown];
+			left = [[ArcModStreamView alloc] initWithContents:tab frame:NSMakeRect(0, 0, 100, 100)].web;
+		}
+		Require(Ended(held), "a closed tab's page goes on running while something else holds it");
+		Require(Ended(left), "the page of a tab that goes away without being torn down goes on running");
+		puts("Safari streaming: a page ends with its tab, also when something else still holds it.");
 
 		ArcModStreamView *noisy = [[ArcModStreamView alloc] initWithContents:tab frame:NSMakeRect(0, 0, 100, 100)];
 		ArcModDialogCountOf(noisy.web).stopped = YES;
