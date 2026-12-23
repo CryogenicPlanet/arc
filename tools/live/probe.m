@@ -342,6 +342,8 @@ static id engineApplication;
 static NSString *newProfile;
 static NSNumber *safariStoreExists, *safariLogins; // nil: not looked yet
 static NSString *safariPut; // how setting the last cookie went
+static __weak id safariPage;                      // the page that last ran a script, held only by the app
+static BOOL safariPageAnswered;
 static NSArray *safariCookies;                    // each cookie's name, and its age in seconds
 static NSInteger clearings = -1;                  // what the engine said it cleared since "listen"
 static NSDictionary *safariData(NSDictionary *request) API_AVAILABLE(macos(14.0)) {
@@ -547,8 +549,21 @@ static NSDictionary *answer(NSDictionary *request) {
       [queue addObjectsFromArray:view.subviews];
     }
     if (!found.count) return @{@"ran": @NO};
+    safariPage = found.firstObject;
     ((void (*)(id, SEL, NSString *, id))objc_msgSend)(found.firstObject, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), request[@"script"], nil);
     return @{@"ran": @YES};
+  }
+  // The page that last ran one, also when its tab is gone: whether it makes sound, and whether it answered the last time
+  // this was asked.
+  if ([action isEqual:@"webkitPage"]) {
+    id page = safariPage;
+    NSNumber *answered = @(safariPageAnswered);
+    safariPageAnswered = NO;
+    BOOL playing = page && ((BOOL (*)(id, SEL))objc_msgSend)(page, NSSelectorFromString(@"_isPlayingAudio"));
+    ((void (*)(id, SEL, NSString *, id))objc_msgSend)(page, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), @"'running'", ^(id value, NSError *error) {
+      safariPageAnswered = [value isEqual:@"running"];
+    });
+    return @{@"playing": @(playing), @"answered": answered};
   }
   if ([action isEqual:@"views"]) {
     NSMutableArray *views = [NSMutableArray new];
