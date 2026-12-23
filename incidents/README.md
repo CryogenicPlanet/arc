@@ -69,4 +69,6 @@ Incidents before 2026-12-22 are all SEV-2, because we only had that one level.
 
 Copy [TEMPLATE.md](TEMPLATE.md) to `YYYY-MM-DD-what-broke.md`, fill it in, and add a row to the table above. Write it for someone who uses ArcMod and has never seen its code. If it takes more than two or three minutes to read, cut it.
 
+Structural fixes should answer everything on the page: why it happened, why nobody noticed sooner, why the cause took so long to find, and why it hit as many people as it did.
+
 An incident isn't closed until a test fails without the fix and passes with it. Leave out names, and anything about what someone was browsing.
