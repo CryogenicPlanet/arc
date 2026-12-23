@@ -25,6 +25,11 @@ const tabs = async (): Promise<readonly Tab[]> => {
   return value.split(/[\r\n]+/).filter((line) => line !== "").map((line) => { const [id = "", place = "", url = ""] = line.split("\t"); return { id, place, url }; });
 };
 const press = async (item: string, menu = "bar"): Promise<boolean> => { const answer = await probe({ do: "press", item, menu }, 8); return answer?.pressed === true || answer?.pressed === 1; };
+// Some items are never shown and only a key starts them, one of Arc's or one a person picks in Settings.
+const pressKeyOnly = async (command: string): Promise<string | undefined> => {
+  const answer = await probe({ do: "pressKeyOnly", command }, 8);
+  return answer === undefined ? "no answer" : answer.error === undefined ? undefined : `${command} ${String(answer.error)}`;
+};
 const littleWindows = async (): Promise<number> => (await windows()).filter((window) => window.class === "Arc.LittleBrowserWindow").length;
 
 // A person can select this tab, follow a link in it, find text in it and copy from it.
@@ -183,6 +188,7 @@ type Route = { readonly entry: string; readonly press: (context: Context) => Pro
 type Feature = { readonly name: string; readonly from: TabPlace; readonly change: Change; readonly routes: readonly Route[] };
 
 const byMenu = (entry: string, path: string, menu = "bar"): Route => ({ entry, press: async () => await press(path, menu) ? undefined : `${path} is greyed out or missing` });
+const byKeyOnly = (entry: string, command: string): Route => ({ entry, press: () => pressKeyOnly(command) });
 const byScript = (entry: string, source: string | ((context: Context) => string)): Route => ({ entry, press: async (context) => { const { error } = await script(typeof source === "string" ? source : source(context)); return error === "" ? undefined : `AppleScript: ${error}`; } });
 const bySidebar = (entry: string, item: string): Route => ({ entry, press: async (context) => {
   const reply = await probe({ do: "menuOf", window: "Arc.BrowserWindow", text: context.name, item }, 8);
@@ -244,7 +250,7 @@ export const features: readonly Feature[] = [
   { name: "Copy URL", from: normal, change: () => undefined, routes: [
     byMenu("menu bar: Copy URL", "Edit > Copy URL"), bySidebar("context menu: Tab.CopyType.url", "Copy Link")] },
   { name: "Duplicate tab", from: normal, change: (before, after) => more(before.tabs, after.tabs) === 1 ? undefined : `${before.tabs.length} tabs became ${after.tabs.length}`, routes: [
-    byMenu("menu bar: Duplicate", "Tabs > Duplicate"), bySidebar("context menu: Tab.duplicate", "Duplicate")] },
+    byKeyOnly("menu bar: Duplicate", "duplicate:"), bySidebar("context menu: Tab.duplicate", "Duplicate")] },
   { name: "Archive tab", from: normal, change: (before, after) => more(before.tabs, after.tabs) === -1 ? undefined : `${before.tabs.length} tabs became ${after.tabs.length}`, routes: [
     byMenu("menu bar: Archive Tab", "File > Archive Tab"), bySidebar("context menu: SidebarContextMenuItemAction.archive", "Archive Tab"), byScript("AppleScript: close tab", "tell active tab of front window to close")] },
   { name: "Pin tab", from: normal, change: (before, after) => after.tabs.filter((tab) => tab.place === "pinned").length === before.tabs.filter((tab) => tab.place === "pinned").length + 1 ? undefined : "it isn't pinned", routes: [
