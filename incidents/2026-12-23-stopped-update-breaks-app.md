@@ -35,6 +35,7 @@ It isn't a SEV-1 because nothing is lost, and running the update again brings Ar
 ## Immediate fixes
 
 - **Done, in the next version:** the old app is only moved aside. It's deleted once the new one is in its place. If that fails, the old one comes back.
+- **What's left:** a forced kill or a power cut in exactly the moment between moving the old app aside and putting the new one in its place still leaves no ArcMod there. The old app is then beside it under a hidden name, and the new one is still in the source's `build` folder. Running the update again puts ArcMod back.
 
 An update always runs the updater you already have. So this helps from the first update you make after you get the next version.
 
@@ -47,7 +48,7 @@ An update always runs the updater you already have. So this helps from the first
 
 ### Notice it sooner
 
-- **Running:** we run both updaters for real before this release, with a stand-in for GitHub: finished, cancelled, and with a failed download.
+- **Done, for this release:** we ran both updaters for real, with a stand-in for GitHub: finished, cancelled, and with a failed download.
 - **Planned:** make that run part of the project, and require it for every release that changes an updater.
 
 ### Find the cause faster
@@ -56,16 +57,16 @@ Nothing to change. The test pointed straight at the step.
 
 ### Do less harm
 
-- **Done, in the next version:** the next update puts back an app that a stopped one had moved aside, and removes what it left behind.
+- **Done, in the next version:** the next update first puts back an app that a stopped one had moved aside, and removes what it left behind. Our first version of this did that too late: the update finished, but with Arc's own engine in place of ArcMod's. We found that before the release.
 
 We can't fix the updater people already have. That's why the workaround is on this page.
 
 ## Details
 
-**The code:** `swapInStagedApp` in `tools/build-paths.ts`, from `318fde0` (2026-10-24). `bun tools/build-mod.ts` uses it too. Fixed in `9cf5510` with `replaceApp`.
+**The code:** `swapInStagedApp` in `tools/build-paths.ts`, from `318fde0` (2026-10-24). `bun tools/build-mod.ts` uses it too. Fixed in `9cf5510` with `replaceApp`, and in `2564f82` with `putBack`.
 
-**How we tested:** with copies of a real app, stopped 0 to 60 ms after the first file was gone, four times with Ctrl-C's signal and four times with a forced kill. With the fix, there was a complete app every time. Replacing across two disks also works, and a full disk leaves the old app alone.
+**How we tested:** with copies of a real app, stopped 0 to 60 ms after the first file was gone, four times with Ctrl-C's signal and four times with a forced kill. With the fix, those tries left a complete app every time. In a later run of the whole update, one forced kill hit the moment between the two moves and left no app in its place. The finished new one was still complete. We then set up that state on purpose and ran the update again: it left a complete new app, on ArcMod's own engine, that opened and quit normally. Replacing across two disks also works, and a full disk leaves the old app alone.
 
 **If the update chooses Arc's engine:** that happens when the file that names the engine was deleted too. Then run `bun tools/build-mod.ts --engine release` instead. For v0.2.5 and older, add `--untested`. We haven't tried this on a broken app.
 
-**Not proven yet:** that running the update again repairs a broken app. The code says so, and the test for it is waiting to run.
+**Running the update again repairs a broken app:** tested with a v0.2.5 that had lost its main program and its signature, but still had the file that names its engine. The update left a complete app that opened and quit normally.
