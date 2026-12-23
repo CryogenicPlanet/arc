@@ -323,7 +323,7 @@ const allOpen = async (parts: readonly string[]): Promise<string | undefined> =>
 // macOS often starts an app without the link it was started for, whatever the app (seen on 2026-12-22 with one that has
 // nothing of ours in it), so a start only counts if the event arrived. Returns why there's nothing to look at.
 const notDelivered = "macOS started ArcMod without delivering the link or file";
-const startWith = async (opening: readonly string[], restore: boolean, prepare: () => Promise<void>, tries = 2): Promise<string | undefined> => {
+const startWith = async (opening: readonly string[], restore: boolean, prepare: () => Promise<void>, tries = 4): Promise<string | undefined> => {
   await start({ restore });
   await prepare();
   if (!await quit()) return "it didn't quit";
@@ -343,8 +343,9 @@ export const startedByLink: Group = { name: "links that start ArcMod", run: asyn
     { name: "a link starts ArcMod, and macOS doesn't bring the window back", opening: [link("starts-2")], parts: ["starts-2"], restore: false },
     { name: "a link starts ArcMod after every window was closed", opening: [link("starts-3")], parts: ["starts-3"], restore: true, windowless: true },
     { name: "a file starts ArcMod", opening: [file], parts: ["starts.html"], restore: true },
-    { name: "two links at once start ArcMod", opening: [link("starts-4"), link("starts-5")], parts: ["starts-4", "starts-5"], restore: true },
+    { name: "two links at once start ArcMod", opening: [link("starts-4"), link("starts-5").replace("127.0.0.1", "localhost")], parts: ["starts-4", "starts-5"], restore: true },
   ];
+  // Two sites: Arc itself reuses a Little Arc for the same one.
   for (const one of cases) {
     const wrong = await startWith(one.opening, one.restore, async () => {
       (await openTab(link("before"))).close();
@@ -361,8 +362,11 @@ export const startedByLink: Group = { name: "links that start ArcMod", run: asyn
       last.close();
       if (!works) return "a link in its page does nothing";
       if (one.windowless === true) return undefined;
-      // The tab from before has to be there still, and work.
-      const before = (await tabs()).find((tab) => tab.url.includes("/menu?before"));
+      // The tab from before has to be there still, and work. With no window brought back, Arc opens the link in Little Arc
+      // alone, with its own engine too, and the sidebar is back in the next ordinary window.
+      if (await browserWindows() === 0) await press("File > New Window");
+      if (await waitFor(async () => await browserWindows() > 0 ? true : undefined, 8) === undefined) return "File > New Window opened nothing";
+      const before = await waitFor(async () => (await tabs()).find((tab) => tab.url.includes("/menu?before")), 8);
       return before === undefined ? "the tab from before is gone" : await tabWorks(before, false);
     }));
   }

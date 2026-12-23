@@ -33,7 +33,7 @@ Arc's own engine quits in some of them: an extension's pop-up, private, or sign-
 | An extension's pop-up and web sign-in windows are drawn by Chrome | They have a size and no sidebar, which Arc's windows don't offer. Arc's engine quits when an extension opens one |
 | Quitting with unsaved Developer Tools edits doesn't ask | Arc's engine doesn't ask either |
 | When a tool answers a page's question straight over DevTools, the question stays open on the window | The page gets the answer, but ArcMod can't quit until someone closes the question. Arc's own engine and v0.2.5 do the same (2026-12-23). With the real buttons it closes and quitting works. Playwright through `tools/tab-proxy.ts` never brings these questions up |
-| Three files opened at once: you only see the last one | Until the One Little Arc fix. The others keep running where you can't see them, in every version so far: [what happened](../incidents/2026-12-22-little-arc-hidden-pages.md). The check is "three files opened at once are all open" |
+| Several files or links opened at once: you only see the last one | Until the One Little Arc fix. The others keep running where you can't see them, in every version so far: [what happened](../incidents/2026-12-22-little-arc-hidden-pages.md). The checks are "three files opened at once are all open" and "two links at once start ArcMod". With One Little Arc off, both pass |
 
 ## At each Chromium update
 
@@ -41,6 +41,10 @@ Search again for `BrowserView::GetBrowserViewForBrowser`, `BrowserElementsViews:
 
 ## Smaller things closed without an incident
 
+- **A link starts ArcMod, and the tabs from before seem gone** (2026-12-23): they aren't. If macOS doesn't bring the windows
+  back, only Little Arc opens. Arc's own engine does the same, and the sidebar is back in the next ordinary window. The
+  check used to look for the tabs without opening one. macOS passes the link on in about one start in four on the test
+  Mac, so these checks are often "not tested".
 - **A page in Safari's engine that outlived its profile** (2026-12-23): found by our own tests, never reported. Leave a
   Netflix or Spotify tab for another tab, come back, and delete its profile: the page went on running and playing sound
   with no window, until ArcMod quit. Closing the tab the ordinary way was never affected. Fixed in `c68d58f`. Not tested:
