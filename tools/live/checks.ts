@@ -1182,16 +1182,30 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (after?.profiles.includes(profile) !== true) return "the profile is gone although the person stayed on the page";
     return after.login ? undefined : "the profile is still there, but its logins are gone";
   }));
-  // Its tab in Safari's engine is still open, so the store is in use. The login has to go at once. WebKit may keep the
+  // Whether the profile's page in Safari's engine makes sound, and whether it still runs. Asked twice, since the page's
+  // answer comes later.
+  const itsPage = async (): Promise<{ readonly playing: boolean; readonly runs: boolean }> => {
+    await probe({ do: "webkitPage" });
+    await Bun.sleep(500);
+    const now = await probe({ do: "webkitPage" });
+    return { playing: now?.playing === true || now?.playing === 1, runs: now?.answered === true || now?.answered === 1 };
+  };
+  // Its tab in Safari's engine is still open and plays a tone. The login and the page have to go at once. WebKit may keep the
   // emptied folder for as long as something holds the store: then the next launch removes it, and the result says so.
   const removal = { how: "" };
-  const deletion = await watch("deleting a profile deletes its logins in Safari's engine, also with a page open there", async () => {
+  const deletion = await watch("deleting a profile deletes its logins in Safari's engine and ends its page there", async () => {
     if (made?.old !== undefined) return undefined;
     if (profile === undefined || known.store === "") return "the test has no profile with logins";
     if ((await logins())?.login !== true || !loginOnDisk()) return "the logins were gone before the profile was deleted";
+    await probe({ do: "webkit", script: "window.tone=new AudioContext();(()=>{const o=tone.createOscillator(),g=tone.createGain();g.gain.value=0.005;o.connect(g).connect(tone.destination);o.start()})()" });
+    if (await waitFor(async () => { const page = await itsPage(); return page.playing && page.runs ? true : undefined; }, 10) === undefined) return "the page's tone didn't start, so this checked nothing";
     if (!await deleteProfile()) return "the engine refused to delete the profile";
     if (await waitFor(async () => (await logins(true))?.profiles.includes(profile) === false ? true : undefined, 15) === undefined) return "the profile wasn't deleted";
     if (await waitFor(() => loginOnDisk() ? undefined : true, 10) === undefined) return "the login can still be read on disk";
+    // Its tab was left and came back above. Something in the app then still holds the page, which once went on playing with
+    // no window.
+    const left = await waitFor(async () => { const page = await itsPage(); return page.playing || page.runs ? undefined : true; }, 10) === true ? undefined : await itsPage();
+    if (left !== undefined) return `the deleted profile's page goes on ${left.playing ? "playing sound" : "running"} with no window`;
     // ArcMod tries for 25 s.
     if (await waitFor(() => existsSync(storeFolder()) ? undefined : true, 30) === true) {
       removal.how = "its folder was gone at once";
