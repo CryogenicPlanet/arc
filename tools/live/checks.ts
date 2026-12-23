@@ -1554,23 +1554,26 @@ const copying: Group = { name: "Edit > Copy", run: async (site, report) => {
   // Arc puts the quote and the page's address on the clipboard, then asks its server for a short arc.net link to replace
   // them with. That server is blocked, so they have to stay.
   await steadily(report, await watch("Copy URL as Quote copies the selected text and the page's own address", async () => {
-    const page = await openTab(`${site.url}/next`);
-    await page.evaluate("(()=>{const text=document.createElement('p');text.textContent='quoted words';document.body.append(text);getSelection().selectAllChildren(text);return String(getSelection())})()");
-    page.close();
+    const page = await openTab(`${site.url}/menu`);
     await probe({ do: "focus", window: "Arc.BrowserWindow", type: "page" });
-    const items = ((await probe({ do: "menuBar" }))?.items ?? []) as readonly MenuItem[];
-    const item = items.find((candidate) => candidate.path.endsWith("Copy URL as Quote"));
-    if (item === undefined) return "the item isn't in the menu";
+    // Selected with the mouse: Arc isn't told about a selection that a page's script makes, whichever engine it runs on.
+    const [left, right, y] = await page.evaluate("(()=>{const b=selection.getBoundingClientRect();return [b.left+1,b.right-1,b.y+b.height/2]})()") as readonly [number, number, number];
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: left, y, button: "left", clickCount: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: right, y, button: "left", buttons: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: right, y, button: "left", clickCount: 1 });
+    const words = String(await page.evaluate("String(getSelection())"));
+    page.close();
+    if (words === "") return "the check couldn't select text";
+    const item = async (): Promise<MenuItem | undefined> => (((await probe({ do: "menuBar" }))?.items ?? []) as readonly MenuItem[]).find((candidate) => candidate.path.endsWith("Copy URL as Quote"));
+    const ready = await waitFor(async () => { const found = await item(); return found?.enabled === true ? found : undefined; }, 6);
+    if (ready === undefined) return await item() === undefined ? "the item isn't in the menu" : "it's greyed out";
     await probe({ do: "clipboard" });
-    const pressed = (await probe({ do: "press", item: item.path }))?.pressed;
-    if (pressed !== true && pressed !== 1) return "it's greyed out";
-    const text = async (): Promise<string | undefined> => { const copied = (await probe({ do: "clipboard" }))?.text; return typeof copied === "string" && copied !== "" ? copied : undefined; };
-    const copied = await waitFor(text, 5);
-    if (copied === undefined) return "it copied nothing";
-    if (!copied.startsWith(`"quoted words"\n\n${page.target.url}`)) return `it copied ${JSON.stringify(copied.slice(0, 120))}`;
-    // Reading empties the clipboard, so anything there now is a link that replaced the text.
-    const replaced = await waitFor(text, 4);
-    return replaced === undefined ? undefined : `it then replaced that with ${JSON.stringify(replaced.slice(0, 120))}`;
+    const pressed = (await probe({ do: "press", item: ready.path }))?.pressed;
+    if (pressed !== true && pressed !== 1) return "the check couldn't press it";
+    // Long enough for Arc to have replaced the text with a link, if it could.
+    await Bun.sleep(6000);
+    const copied = String((await probe({ do: "clipboard" }))?.text ?? "");
+    return copied.startsWith(`"${words}"\n\n${page.target.url}`) ? undefined : `after 6 s the clipboard has ${JSON.stringify(copied.slice(0, 200))}`;
   }), async () => {});
   await start();
   await steadily(report, await watch("Edit > Copy in Developer Tools in its own window", async () => {

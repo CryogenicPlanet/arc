@@ -165,14 +165,17 @@ that fails without it.
   and checks that an ordinary page still opens. It's part of the normal run, so that run needs the internet now; without
   it, the check fails and says so. To see it fail, start it without `googleUpdates`.
 
-Two reports turned out wrong when checked against the code. Each has a live check now, not run yet, that would show it:
+Two reports turned out wrong when checked against the code. Each has a live check now. The first one passes; the second
+hasn't run yet:
 
 - **"Copy URL as Quote copies an arc.net link": it doesn't.** The command writes `"quote"`, an empty line and the page's
   own address with a text fragment to the clipboard first (0x1003e1a70, 0x1003e1c78). Then it asks Arc's server for a
   short link (0x1003e1cec), and only an answer would replace the clipboard (0x1003e230c). That server is blocked, so the
   error path (0x1003e24c4) leaves it alone. The arc.net address at 0x1003e2554 is only the preview picture in the command
   bar's tooltip. With nothing selected the command does nothing. Check: "Copy URL as Quote copies the selected text and
-  the page's own address" (`Edit > Copy`).
+  the page's own address" (`Edit > Copy`). It passes (2026-12-22, engine 4C4C449C): 6 s after the command, the clipboard
+  still has the quote, the empty line and the page's own address. The check has to select the text with the mouse, as a
+  person does. With a selection made by a script in the page, the command does nothing, on Arc's engine too.
 - **"Clicking the Dock icon does nothing when the only window is minimized": AppKit brings it back.** Arc's handler
   always returns YES (0x1002300ec), and then `-[NSApplication _handleAEReopen:]` restores a minimized window if no other
   window is open. That fails only when some other ordinary window is visible. Check: "clicking the Dock icon brings back a
