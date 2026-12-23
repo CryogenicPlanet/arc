@@ -350,7 +350,8 @@ const menuBar: Group = { name: "menu bar", run: async (site, report) => {
 // Arc isn't told about a selection that a page's script makes, whichever engine it runs on.
 export const selectWithMouse = async (page: Page): Promise<string> => {
   await probe({ do: "focus", window: "Arc.BrowserWindow", type: "page" });
-  const [left, right, y] = await page.evaluate("(()=>{const b=selection.getBoundingClientRect();return [b.left+1,b.right-1,b.y+b.height/2]})()") as readonly [number, number, number];
+  // Pressing on text that is already selected would drag it.
+  const [left, right, y] = await page.evaluate("(()=>{getSelection().removeAllRanges();const b=selection.getBoundingClientRect();return [b.left+1,b.right-1,b.y+b.height/2]})()") as readonly [number, number, number];
   await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: left, y, button: "left", clickCount: 1 });
   await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: right, y, button: "left", buttons: 1 });
   await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: right, y, button: "left", clickCount: 1 });
