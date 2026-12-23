@@ -1305,11 +1305,22 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
     if (await open() !== 1) return `${await open()} windows after the restart`;
     return appSaid(/launch: nothing to restore/) === undefined ? undefined : "ArcMod took a restart for a launch with nothing to restore";
   }));
-  const viaLink = await start({ link: `${site.url}/color/20c0c0`, settings: { openExternalLinksInLittleBrowserEnabled: false, ArcModLittleArcLinksDefaulted: true } })
-    .then(() => undefined, (error: unknown) => `it didn't start: ${String(error)}`);
-  await Bun.sleep(4000);
-  report(await watch("opening a link starts the app with one window", async () => {
-    if (viaLink !== undefined) return viaLink;
+  // On the second Mac, macOS often starts an app without giving it the link, also an app that isn't ArcMod. Then there's
+  // nothing to look at, so it tries again, and says "not tested" instead of passing or failing.
+  const byLink = async (triesLeft: number): Promise<{ readonly arrived: boolean; readonly problem?: string }> => {
+    const problem = await start({ link: `${site.url}/color/20c0c0`, settings: { openExternalLinksInLittleBrowserEnabled: false, ArcModLittleArcLinksDefaulted: true } })
+      .then(() => undefined, (error: unknown) => `it didn't start: ${String(error)}`);
+    if (problem !== undefined) return { arrived: true, problem };
+    await Bun.sleep(4000);
+    // With a link, macOS says that it isn't a plain launch.
+    if (appSaid(/launch: still waiting \(not a plain launch/) !== undefined || (await targets()).some((target) => target.url.endsWith("/color/20c0c0"))) return { arrived: true };
+    return triesLeft > 1 ? await byLink(triesLeft - 1) : { arrived: false };
+  };
+  const viaLink = await byLink(4);
+  const oneWindow = "opening a link starts the app with one window";
+  if (!viaLink.arrived) console.log(`  --   ${oneWindow} — not tested: macOS started ArcMod 4 times without giving it the link`);
+  else report(await watch(oneWindow, async () => {
+    if (viaLink.problem !== undefined) return viaLink.problem;
     if (appSaid(/launch: nothing to restore/) !== undefined) return "ArcMod didn't notice that a link started it";
     const open = (await windows()).filter((window) => /^Arc\.(Little)?BrowserWindow$/.test(window.class)).length;
     if (open !== 1) return `${open} windows are open`;
