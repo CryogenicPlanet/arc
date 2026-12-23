@@ -232,16 +232,36 @@ static BOOL clickButton(NSView *view, NSString *title) {
   return NO;
 }
 
+// SwiftUI's elements don't answer every one of these questions.
+static NSString *controlText(id element, SEL question) {
+  id answer = [element respondsToSelector:question] ? ((id (*)(id, SEL))objc_msgSend)(element, question) : nil;
+  return [answer description] ?: @"";
+}
+
 static BOOL pressButton(id element, NSString *title, int depth) {
-  if (!element || depth > 40) return NO;
-  NSString *role = [element respondsToSelector:@selector(accessibilityRole)] ? [element accessibilityRole] : nil;
-  if ([role isEqual:NSAccessibilityButtonRole]) {
-    NSString *name = [element accessibilityTitle] ?: [element accessibilityLabel];
-    if ([name isEqual:title]) return [element accessibilityPerformPress];
+  if (!element || depth > 45) return NO;
+  if ([@[NSAccessibilityButtonRole, NSAccessibilityCheckBoxRole, NSAccessibilityRadioButtonRole] containsObject:controlText(element, @selector(accessibilityRole))]) {
+    NSString *name = controlText(element, @selector(accessibilityTitle));
+    if (!name.length) name = controlText(element, @selector(accessibilityLabel));
+    // After this answer: the press may open or close a window.
+    if ([name isEqual:title] && [element respondsToSelector:@selector(accessibilityPerformPress)]) { dispatch_async(dispatch_get_main_queue(), ^{ [element accessibilityPerformPress]; }); return YES; }
   }
-  if (![element respondsToSelector:@selector(accessibilityChildren)]) return NO;
-  for (id child in [element accessibilityChildren] ?: @[]) if (pressButton(child, title, depth + 1)) return YES;
+  NSArray *children = [element respondsToSelector:@selector(accessibilityChildren)] ? [element accessibilityChildren] : nil;
+  for (id child in [children isKindOfClass:NSArray.class] ? children : @[]) if (pressButton(child, title, depth + 1)) return YES;
   return NO;
+}
+
+// What a window offers through accessibility: buttons, fields, pop-ups and texts, with where they are.
+static void listControls(id element, NSMutableArray *found, int depth) {
+  if (!element || depth > 45 || found.count > 400) return;
+  if ([element isKindOfClass:NSView.class] && ((NSView *)element).hiddenOrHasHiddenAncestor) return;
+  NSString *role = controlText(element, @selector(accessibilityRole));
+  if ([@[NSAccessibilityButtonRole, NSAccessibilityTextFieldRole, NSAccessibilityPopUpButtonRole, NSAccessibilityStaticTextRole, NSAccessibilityRadioButtonRole, NSAccessibilityCheckBoxRole, NSAccessibilityMenuButtonRole] containsObject:role]) {
+    [found addObject:@{@"role": role, @"class": NSStringFromClass([element class]), @"title": controlText(element, @selector(accessibilityTitle)), @"label": controlText(element, @selector(accessibilityLabel)),
+      @"value": controlText(element, @selector(accessibilityValue)), @"enabled": @(![element respondsToSelector:@selector(isAccessibilityEnabled)] || [element isAccessibilityEnabled])}];
+  }
+  NSArray *children = [element respondsToSelector:@selector(accessibilityChildren)] ? [element accessibilityChildren] : nil;
+  for (id child in [children isKindOfClass:NSArray.class] ? children : @[]) listControls(child, found, depth + 1);
 }
 
 // Pages the app gave its browser windows, and copies made by copyDuringChange.
@@ -373,6 +393,35 @@ static void addTexts(NSView *view, NSMutableArray *texts) {
 }
 
 #include "engine-probe.m"
+
+static NSWindow *browserWindow(void) {
+  for (NSWindow *window in NSApp.orderedWindows) if (window.visible && [NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) return window;
+  return nil;
+}
+
+// A click at a place in the window. Arc reads the keys held during it from NSEvent, not from the click, so they are set
+// there for a second. No key is really pressed.
+static NSEventModifierFlags heldKeys;
+static NSEventModifierFlags heldModifiers(id self, SEL command) { return heldKeys; }
+static void clickAt(NSWindow *window, NSPoint at, BOOL right, NSEventModifierFlags keys) {
+  NSEvent *(^mouse)(NSEventType, float) = ^(NSEventType type, float pressure) {
+    return [NSEvent mouseEventWithType:type location:at modifierFlags:keys timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:pressure];
+  };
+  Method flags = class_getClassMethod(NSEvent.class, @selector(modifierFlags));
+  static IMP original;
+  if (!original) original = method_getImplementation(flags);
+  heldKeys = keys;
+  if (keys) method_setImplementation(flags, (IMP)heldModifiers);
+  // Through the app's queue, so NSApp.currentEvent is this click.
+  [NSApp postEvent:mouse(right ? NSEventTypeRightMouseDown : NSEventTypeLeftMouseDown, 1) atStart:NO];
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 8), dispatch_get_main_queue(), ^{ [NSApp postEvent:mouse(right ? NSEventTypeRightMouseUp : NSEventTypeLeftMouseUp, 0) atStart:NO]; });
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ method_setImplementation(flags, original); });
+}
+static NSView *navigationButton(NSString *name) {
+  NSView *bar = shownView(browserWindow().contentView.superview, ^BOOL(NSView *view) { return [NSStringFromClass(view.class) isEqual:@"Arc.BrowserNavigationButtons"]; });
+  Ivar ivar = bar ? class_getInstanceVariable(bar.class, [NSString stringWithFormat:@"$__lazy_storage_$_%@", name].UTF8String) : NULL;
+  return ivar ? object_getIvar(bar, ivar) : nil;
+}
 
 static NSDictionary *answer(NSDictionary *request) {
   NSString *action = request[@"do"];
@@ -575,7 +624,9 @@ static NSDictionary *answer(NSDictionary *request) {
     // Run inside the app, so it needs no permission to control another app.
     NSDictionary *error;
     NSAppleEventDescriptor *value = [[[NSAppleScript alloc] initWithSource:request[@"source"]] executeAndReturnError:&error];
-    return @{@"value": value.stringValue ?: @"", @"error": error[NSAppleScriptErrorMessage] ?: @""};
+    NSMutableArray *list = [NSMutableArray new];
+    for (NSInteger i = 1; i <= value.numberOfItems; i++) [list addObject:[value descriptorAtIndex:i].stringValue ?: @""];
+    return @{@"value": value.stringValue ?: @"", @"list": list, @"error": error[NSAppleScriptErrorMessage] ?: @""};
   }
   if ([action isEqual:@"button"]) {
     for (NSWindow *window in NSApp.windows.copy)
@@ -593,7 +644,56 @@ static NSDictionary *answer(NSDictionary *request) {
     }
     return @{@"folder": folder ?: @""};
   }
+  // Every window but the browser's own, or with `window` the ones of that class: what's in it.
+  if ([action isEqual:@"controls"]) {
+    NSMutableArray *all = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) {
+      NSString *name = NSStringFromClass(window.class);
+      if (!window.visible || (request[@"window"] ? ![name isEqual:request[@"window"]] : [name isEqual:@"Arc.BrowserWindow"])) continue;
+      NSMutableArray *found = [NSMutableArray new];
+      listControls(window, found, 0);
+      [all addObject:@{@"window": name, @"title": window.title ?: @"", @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"controls": found}];
+    }
+    return @{@"windows": all};
+  }
+  // Puts text in the field with the keyboard, as an input method does. No keystrokes.
+  if ([action isEqual:@"type"]) {
+    if (!focusWindow(request[@"window"] ?: @"question")) return @{@"typed": @NO};
+    id field = textField(focusedWindow);
+    [focusedWindow makeFirstResponder:field];
+    id editor = focusedWindow.firstResponder;
+    if (![editor isKindOfClass:NSTextView.class]) return @{@"typed": @NO, @"keyboard": NSStringFromClass([editor class]) ?: @""};
+    [(NSTextView *)editor selectAll:nil];
+    [(NSTextView *)editor insertText:request[@"text"] replacementRange:[(NSTextView *)editor selectedRange]];
+    return @{@"typed": @YES, @"text": ((NSTextView *)editor).string};
+  }
   if ([action isEqual:@"misplace"]) return giveToWrongBrowser([request[@"pages"] integerValue], [request[@"to"] isEqual:@"other profile"]);
+  // Clicks one of the buttons beside the traffic lights, holding Command if asked.
+  if ([action isEqual:@"navigationButton"]) {
+    NSView *button = navigationButton(request[@"name"]);
+    if (!button.window || button.hiddenOrHasHiddenAncestor) return @{@"clicked": @NO};
+    clickAt(button.window, [button convertPoint:NSMakePoint(NSMidX(button.bounds), NSMidY(button.bounds)) toView:nil], NO, [request[@"command"] boolValue] ? NSEventModifierFlagCommand : 0);
+    return @{@"clicked": @YES};
+  }
+  // The middles of what could be a tab in the sidebar, which is 330 points wide at most: texts, and views as high as a tab.
+  if ([action isEqual:@"sidebar"]) {
+    NSMutableArray *places = [NSMutableArray new], *views = [NSMutableArray arrayWithObject:browserWindow().contentView ?: [NSView new]];
+    while (views.count) {
+      NSView *view = views.firstObject;
+      [views removeObjectAtIndex:0];
+      if (view.hiddenOrHasHiddenAncestor) continue;
+      NSRect area = [view convertRect:view.bounds toView:nil];
+      NSString *text = [view isKindOfClass:NSTextField.class] ? ((NSTextField *)view).stringValue : @"";
+      if (NSMinX(area) >= 0 && NSMaxX(area) < 330 && (text.length || (area.size.width > 30 && area.size.height > 30 && area.size.height < 80)))
+        [places addObject:@{@"x": @(NSMidX(area)), @"y": @(NSMidY(area)), @"text": text}];
+      [views addObjectsFromArray:view.subviews];
+    }
+    return @{@"places": places};
+  }
+  if ([action isEqual:@"rightClick"]) {
+    clickAt(browserWindow(), NSMakePoint([request[@"x"] doubleValue], [request[@"y"] doubleValue]), YES, 0);
+    return @{};
+  }
   if ([action isEqual:@"copyDuringChange"]) return copyDuringChange(request[@"address"]);
   if ([action isEqual:@"browserState"]) return @{@"page": browserState(pageWithAddress(request[@"address"])), @"copy": browserState(copies.lastObject)};
   if ([action isEqual:@"focus"]) {
