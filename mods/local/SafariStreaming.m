@@ -14,7 +14,7 @@
 // Other sites move there when the engine reports that their protected media didn't get its license. How failures are told
 // apart, the services below and bringing the cookies along come from Cra (MIT, see THIRD_PARTY_NOTICES.md).
 //
-// Arc Engine can also play FairPlay in the tab itself (Settings → ArcMod, off by default). Then its sites (Netflix and Spotify)
+// Arc Engine can also play FairPlay in the tab itself (Settings → ArcMod, on by default). Then its sites (Netflix and Spotify)
 // stay in Chromium, and the WKWebView only comes if that fails.
 
 NSString *const ArcModChromiumStreamingKey = @"ArcModChromiumStreaming";
@@ -189,10 +189,15 @@ BOOL ArcModFairPlayAvailable(void) {
 	return ArcModSafariStreamingAvailable() && [NSClassFromString(@"ArcWebContents") respondsToSelector:NSSelectorFromString(@"arcmodPlaysFairPlay:")];
 }
 
-BOOL ArcModFairPlayOn(void) {
-	// A preview build is made to try it.
-	id value = [NSUserDefaults.standardUserDefaults objectForKey:ArcModFairPlayKey];
-	return value ? [value boolValue] : ArcModIsPreviewBuild();
+BOOL ArcModFairPlayOn(void) { return [NSUserDefaults.standardUserDefaults boolForKey:ArcModFairPlayKey]; }
+
+// On, except for someone who had switched off Safari's engine before, or taken one of these sites off its list: they chose
+// Chromium as it was. Decided once, at the first launch that knows the setting, so later changes to those two don't move it.
+void ArcModSettleFairPlay(void) {
+	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+	if ([defaults objectForKey:ArcModFairPlayKey]) return;
+	[defaults setBool:![defaults boolForKey:ArcModChromiumStreamingKey] &&
+		[[NSSet setWithArray:ArcModFirstSites()] isSubsetOfSet:[NSSet setWithArray:ArcModSafariStreamingSites()]] forKey:ArcModFairPlayKey];
 }
 
 // Whether FairPlay failed on this site in this tab: the whole site, so help.netflix.com counts too.
@@ -1033,6 +1038,7 @@ static void ArcModShowStreaming(id contents, NSURL *url) {
 	}
 }
 
+// The sites where someone chose "Not Now", in this session.
 static NSMutableSet<NSString *> *ArcModOfferedSites(void) {
 	static NSMutableSet *sites;
 	if (!sites) sites = [NSMutableSet new];
@@ -1067,12 +1073,14 @@ static void ArcModOfferSafari(id contents, NSURL *url) {
 	NSString *site = ArcModStreamingSiteFrom(url.host);
 	NSView *page = ArcModSend(contents, @"nativeView");
 	if (!site || [ArcModOfferedSites() containsObject:site]) return;
-	if (![page isKindOfClass:NSView.class] || !page.window || page.window.attachedSheet) {
-		// A tab in the background: once it's shown (ArcModFocusPage).
+	static NSMutableSet<NSString *> *asking;
+	if (!asking) asking = [NSMutableSet new];
+	if ([asking containsObject:site] || ![page isKindOfClass:NSView.class] || !page.window || page.window.attachedSheet) {
+		// A tab in the background, or another one of the site while the question is open: once it's shown (ArcModFocusPage).
 		objc_setAssociatedObject(contents, kUnofferedKey, url, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 		return;
 	}
-	[ArcModOfferedSites() addObject:site];
+	[asking addObject:site];
 	NSAlert *alert = [NSAlert new];
 	alert.messageText = [NSString stringWithFormat:@"%@ can't play its protected media here", site];
 	BOOL fairPlay = ArcModEnginePlays(url);
@@ -1083,11 +1091,18 @@ static void ArcModOfferSafari(id contents, NSURL *url) {
 	[alert addButtonWithTitle:@"Not Now"];
 	__weak id weakContents = contents;
 	[alert beginSheetModalForWindow:page.window completionHandler:^(NSModalResponse response) {
+		[asking removeObject:site];
+		// Only this is an answer for the site's other tabs too. With FairPlay, the move is only for this one.
+		if (response == NSAlertSecondButtonReturn) [ArcModOfferedSites() addObject:site];
 		id tab = weakContents;
 		if (response != NSAlertFirstButtonReturn || !tab) return;
 		NSURL *now = ArcModSend(tab, @"url");
-		if (!fairPlay) ArcModMoveToSafari(tab, site);
-		else if ([now isKindOfClass:NSURL.class] && ArcModEnginePlays(now)) ArcModFairPlayGaveOut(tab, now);
+		if (!fairPlay) {
+			ArcModMoveToSafari(tab, site);
+		} else if ([now isKindOfClass:NSURL.class] && ArcModEnginePlays(now)) {
+			if (!ArcModIsStreamingURL(now)) ArcModMoveToSafari(tab, ArcModServiceOf(now) ?: site); // it was off the list
+			ArcModFairPlayGaveOut(tab, now);
+		}
 	}];
 }
 
@@ -1108,8 +1123,9 @@ static void ArcModProtectedMediaReported(id contents, BOOL played, NSDictionary 
 	if (!ArcModSafariStreamingOn() || ArcModOverlay(contents) || ![url isKindOfClass:NSURL.class] || ArcModPlaysInSafari(contents, url)) return;
 	if ([keySystem hasPrefix:@"com.apple.fps"]) {
 		if (played || !ArcModEnginePlays(url)) return;
-		// Sessions closed without an answer: a refusal the player kept to itself, or someone skipping. Ask.
-		if ([details[@"gaveUp"] boolValue]) ArcModOfferSafari(contents, url);
+		// Sessions closed without an answer: a refusal the player kept to itself, or someone skipping. Ask, and also for a site
+		// that someone took off the list.
+		if ([details[@"gaveUp"] boolValue] || !ArcModIsStreamingURL(url)) ArcModOfferSafari(contents, url);
 		else ArcModFairPlayGaveOut(contents, url);
 		return;
 	}

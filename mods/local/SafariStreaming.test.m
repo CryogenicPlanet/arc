@@ -116,6 +116,32 @@ int main(void) {
 		ArcModSetNoCopyBefore(@"Profile 2", nil);
 		Require(ArcModMayCopy(@"Profile 2", undated), "after \"All time\" a new sign-in in Chromium has to come along again");
 
+		// What a first launch decides, given the choices made before it.
+		BOOL (^firstLaunch)(NSArray *, BOOL) = ^(NSArray *sites, BOOL safariOff) {
+			[defaults removeObjectForKey:ArcModFairPlayKey];
+			[defaults setObject:sites forKey:ArcModSafariStreamingSitesKey];
+			[defaults setBool:safariOff forKey:ArcModChromiumStreamingKey];
+			ArcModSettleFairPlay();
+			return ArcModFairPlayOn();
+		};
+		Require(firstLaunch(nil, NO), "Netflix and Spotify have to play in the tab unless someone chose otherwise");
+		Require(firstLaunch(@[@"netflix.com", @"spotify.com", @"example.com"], NO), "adding a site isn't a choice against it");
+		Require(!firstLaunch(@[@"spotify.com"], NO), "someone who took Netflix off the list would get it anyway");
+		[defaults removeObjectForKey:ArcModSafariStreamingSitesKey];
+		ArcModSettleFairPlay();
+		Require(!ArcModFairPlayOn(), "putting a site back mustn't turn it on");
+		Require(!firstLaunch(nil, YES), "someone who had switched off Safari's engine would get it anyway");
+		Require(firstLaunch(nil, NO), "a new install has to start with it on");
+		[defaults setBool:YES forKey:ArcModChromiumStreamingKey];
+		[defaults setObject:@[] forKey:ArcModSafariStreamingSitesKey];
+		ArcModSettleFairPlay();
+		Require(ArcModFairPlayOn(), "a later change to Safari's engine turned it off");
+		[defaults setBool:NO forKey:ArcModFairPlayKey];
+		ArcModSettleFairPlay();
+		Require(!ArcModFairPlayOn(), "the switch can't turn it off");
+		for (NSString *key in @[ArcModFairPlayKey, ArcModChromiumStreamingKey, ArcModSafariStreamingSitesKey]) [defaults removeObjectForKey:key];
+		puts("Safari streaming: Netflix and Spotify play in the tab unless someone chose otherwise.");
+
 		NSSet *had = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @1], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
 		NSSet *has = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @9], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
 		Require([ArcModSitesThatLost(had, has) isEqual:[NSSet setWithObject:@".netflix.com"]], "a page whose site lost nothing starts over, or a cookie that the page set again at once isn't noticed");

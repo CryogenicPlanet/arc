@@ -720,6 +720,12 @@ static NSDictionary *answer(NSDictionary *request) {
     if (@available(macOS 14.0, *)) return safariData(request);
     return @{@"old": @YES};
   }
+  // Whether the engine plays this address's protected media in the tab itself.
+  if ([action isEqual:@"playsInTab"]) {
+    Class engine = NSClassFromString(@"ArcWebContents");
+    SEL plays = NSSelectorFromString(@"arcmodPlaysFairPlay:");
+    return @{@"plays": [engine respondsToSelector:plays] && ((BOOL (*)(id, SEL, NSURL *))objc_msgSend)(engine, plays, [NSURL URLWithString:request[@"url"]]) ? @YES : @NO};
+  }
   // What the sheet on a window says.
   if ([action isEqual:@"sheet"]) {
     NSMutableArray *texts = [NSMutableArray new];

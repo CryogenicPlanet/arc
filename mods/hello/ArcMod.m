@@ -1321,7 +1321,7 @@ static NSView *ArcModBuildSettingsPane(void) {
 			ArcModSettingsRow(@"Play Netflix and Spotify in the tab itself (beta)", !ArcModFairPlayAvailable()
 				? @"Needs macOS 14 and Arc Engine."
 				: @"Apple's protection plays inside the normal tab, with your extensions. Both sites see Safari there, so they may ask you to sign in again. Takes effect when you reopen ArcMod.",
-				ArcModSettingsSwitch(ArcModFairPlayOn(), @selector(setFairPlay:), ArcModFairPlayAvailable())),
+				ArcModSettingsSwitch(ArcModFairPlayOn() && ArcModFairPlayAvailable(), @selector(setFairPlay:), ArcModFairPlayAvailable())),
 			ArcModSettingsRow(@"Sites", [ArcModSafariStreamingSites() componentsJoinedByString:@", "],
 				ArcModSettingsButton(@"Edit…", @selector(editStreamingSites:), ArcModSafariStreamingAvailable())),
 		]),
@@ -1876,6 +1876,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModNoteNewInstall();
 	ArcModEnsureKeychainProfile();
 	ArcModApplyLittleArcSetting();
+	ArcModSettleFairPlay();
 	ArcModAddLaunchSwitches();
 	ArcModInstallSettingsPane();
 	ArcModInstallTidyTabs();

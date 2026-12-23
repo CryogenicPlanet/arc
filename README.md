@@ -118,15 +118,23 @@ ArcMod's own settings are in **Settings → ArcMod**:
 | **Group Today tabs with AI** | Turns on [Tidy Tabs](#tidy-tabs). |
 | **Shorten titles when you pin a tab** | Turns on Tidy Tab Titles. |
 | **Play Netflix and Spotify with Safari's engine** | See [Netflix and Spotify](#netflix-and-spotify). |
-| **Play Netflix and Spotify in the tab itself (beta)** | Plays them with Apple's FairPlay in a normal tab. Off by default. See [Netflix and Spotify](#netflix-and-spotify). |
+| **Play Netflix and Spotify in the tab itself (beta)** | Plays them with Apple's FairPlay in a normal tab. On by default, from macOS 14 on. See [Netflix and Spotify](#netflix-and-spotify). |
 | **Sites** | The sites that play in Safari's engine. |
 | **Agent browser tools** | Lets coding agents use [ArcMod's agent tools](#agent-browser-tools). |
 
 ## Netflix and Spotify
 
 Protected video and music play in ArcMod: Max and Prime Video play like in any browser. Netflix and Spotify license
-their DRM only to browsers that Google has signed, which Arc Engine isn't, so ArcMod plays those two in Safari's engine
-with Apple's FairPlay, inside the tab.
+their DRM only to browsers that Google has signed, which Arc Engine isn't, so ArcMod plays those two with Apple's FairPlay
+instead.
+
+On macOS 14 and later they play in a normal tab, with your extensions. Netflix and Spotify, and no other site, then see
+Safari, so they may ask you to sign in again. If one of them refuses to play there, the tab switches to Safari's engine or
+offers to. To always use Safari's engine, turn off **Settings → ArcMod → Play Netflix and Spotify in the tab itself (beta)**
+and reopen ArcMod. If you had already turned off Safari's engine, or removed one of the two from **Sites**, it stays off until you
+turn it on.
+
+In Safari's engine, which also plays them on macOS 13:
 
 - **It's still your tab.** It keeps its place in the sidebar. Reload, back, forward and mute work on it, and a link to
   another site goes back to the usual engine.
@@ -134,15 +142,10 @@ with Apple's FairPlay, inside the tab.
   elsewhere and ask you to sign in once more. After that, Safari's engine keeps its own login for the site.
 - **Your extensions don't run there.**
 - **Spotify's "Normalize volume" has no effect**, as in Safari itself, so some songs are louder than others. That's the same
-  in the tab itself (below).
+  in a normal tab.
 - **Other services move when they have to.** If Disney+, Hulu, Crunchyroll or another known service can't play and never
   has in ArcMod, it moves to Safari's engine by itself. Otherwise ArcMod asks first. You can change the list in
   **Settings → ArcMod → Sites**.
-
-**Settings → ArcMod → Play Netflix and Spotify in the tab itself (beta)** plays both in the usual engine instead, with
-your extensions. It needs macOS 14 and takes effect when you reopen ArcMod. Netflix and Spotify, and no other site, then
-see Safari, so they may ask you to sign in again. If one of them refuses to play there, the tab switches to Safari's engine
-or offers to.
 
 On Arc's own engine, which Google signed for The Browser Company, everything plays in the usual engine.
 

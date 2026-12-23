@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { connect } from "../playwright-arcmod";
 import type { Json as Message } from "../tab-proxy";
-import { addSpace, appSaid, attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
+import { addSpace, appSaid, arcsOwnEngine, attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, engineId, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
 import { callbackGroups } from "./callback-checks";
 import { devToolsGroups } from "./devtools-checks";
 import { engineGroups } from "./engine-checks";
@@ -1400,6 +1400,17 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
 
 // FairPlay plays in a window of the engine's far off the screen. Nothing may take it for one of the app's windows.
 const playerWindow: Group = { name: "FairPlay's player window", run: async (site, report) => {
+  // Asks the engine; opens neither site. Before macOS 14 the engine never does it, and Arc's own never does.
+  const inTab = async (host: string): Promise<boolean | undefined> => { const plays = (await probe({ do: "playsInTab", url: `https://${host}/` }))?.plays; return typeof plays === "boolean" || typeof plays === "number" ? Boolean(plays) : undefined; };
+  const able = Number(output(["sw_vers", "-productVersion"]).split(".")[0]) >= 14 && engineId() !== arcsOwnEngine;
+  await start();
+  report(await watch("Netflix and Spotify play in the tab itself without a setting, and no other site does", async () => {
+    const hosts = [["www.netflix.com", able], ["open.spotify.com", able], ["example.com", false]] as const;
+    for (const [host, wanted] of hosts) if (await inTab(host) !== wanted) return `${host} ${wanted ? "doesn't play" : "plays"} in the tab`;
+    return undefined;
+  }));
+  await start({ settings: { ArcModFairPlay: false } });
+  report(await watch("the setting keeps Netflix and Spotify out of the tab", async () => await inTab("www.netflix.com") !== false || await inTab("open.spotify.com") !== false ? "one still plays in the tab" : undefined));
   await start({ args: ["--enable-features=ArcFairPlay:test_site/127.0.0.1"] });
   await steadily(report, await watch("FairPlay's player window: the Dock icon brings a minimized window back, and opens one when all are closed", async () => {
     const page = await openTab(`${site.url}/color/20c040`);
