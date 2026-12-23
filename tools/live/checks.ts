@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
-import { appSaid, attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
+import { addSpace, appSaid, attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
 import { engineGroups } from "./engine-checks";
 import type { Result } from "./results";
 import type { Window } from "./harness";
@@ -1327,6 +1327,39 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
     const saved = output(["defaults", "read", bundleId, "transientFeatureFlagOverrides"]);
     if (!saved.includes("use-session-restoration=false")) return `ArcMod's own flags aren't saved: ${saved}`;
     return saved.includes("tried-once") ? "the flag is still saved after a restart" : undefined;
+  }));
+  // Arc asks the engine to load every profile at launch, and stops if one isn't loaded. Up to v0.2.4 the engine loaded only
+  // the profile used last and the ones with a window at the last quit, so ArcMod quit at every launch from then on (SEV-1,
+  // 2026-12-22).
+  const newProfile = async (): Promise<string | undefined> => {
+    await start();
+    await probe({ do: "makeProfile", name: "Testing" });
+    return await waitFor(async () => { const folder = (await probe({ do: "makeProfile" }))?.folder; return typeof folder === "string" && folder !== "" ? folder : undefined; }, 15);
+  };
+  const startAgain = async (): Promise<string | undefined> => await start({ keepData: true }).then(() => undefined, (error: unknown) => `it didn't start again: ${String(error)}`);
+  const unused = await newProfile();
+  const brokenUnused = unused === undefined ? "the test couldn't make a profile" : !await quit() ? "it didn't quit" : await startAgain();
+  report(await watch("ArcMod starts again with a second profile that no Space uses", async () => brokenUnused));
+  const profile = await newProfile();
+  await tell("close front window");
+  const windowGone = await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? undefined : true, 5);
+  const quitWithout = await quit();
+  if (profile !== undefined && quitWithout) addSpace(profile);
+  const brokenWithout = profile === undefined ? "the test couldn't make a profile" : windowGone === undefined ? "the window didn't close" : !quitWithout ? "it didn't quit" : await startAgain();
+  report(await watch("ArcMod starts again after quitting without a window, with a Space that uses a second profile", async () => {
+    if (brokenWithout !== undefined) return brokenWithout;
+    const cookies = async (space: number, set: string): Promise<string> => {
+      await tell(`tell front window to tell space ${space} to focus`);
+      await Bun.sleep(1300);
+      const page = await openTab(`${site.url}/next`);
+      const before = String(await page.evaluate("document.cookie"));
+      await page.evaluate(`document.cookie='${set}=1;max-age=3600';1`);
+      page.close();
+      return before;
+    };
+    const [first, work, again] = [await cookies(1, "first"), await cookies(2, "work"), await cookies(1, "first")];
+    if (first !== "" || work !== "" || again !== "first=1") return `the Spaces share a profile, or lost it: their cookies are "${first}", "${work}" and "${again}"`;
+    return undefined;
   }));
   await pinEverywhere(`${site.url}/pinned`, { spread: true, restore: true });
   for (const tab of [1, 2, 3, 4, 5, 6]) {

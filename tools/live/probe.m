@@ -530,6 +530,17 @@ static NSDictionary *answer(NSDictionary *request) {
       if (window.visible && [window.title isEqual:request[@"window"]] && (pressButton(window, request[@"title"], 0) || clickButton(window.contentView, request[@"title"]))) return @{@"pressed": @YES};
     return @{@"pressed": @NO};
   }
+  // Makes a Chromium profile with the call that Arc makes. The engine doesn't look at the object it's sent to.
+  if ([action isEqual:@"makeProfile"]) {
+    static NSString *folder;
+    SEL create = NSSelectorFromString(@"createBrowserContext:isHidden:type:completion:error:");
+    id application = [NSClassFromString(@"ArcBrowserApplication") alloc];
+    if (request[@"name"] && [application respondsToSelector:create]) {
+      folder = nil;
+      ((BOOL (*)(id, SEL, NSString *, BOOL, NSUInteger, void (^)(id), NSError **))objc_msgSend)(application, create, request[@"name"], NO, 0, ^(id context) { folder = [[context valueForKey:@"id"] valueForKey:@"directoryBasename"]; }, NULL);
+    }
+    return @{@"folder": folder ?: @""};
+  }
   if ([action isEqual:@"misplace"]) return giveToWrongBrowser([request[@"pages"] integerValue], [request[@"to"] isEqual:@"other profile"]);
   if ([action isEqual:@"copyDuringChange"]) return copyDuringChange(request[@"address"]);
   if ([action isEqual:@"browserState"]) return @{@"page": browserState(pageWithAddress(request[@"address"])), @"copy": browserState(copies.lastObject)};
