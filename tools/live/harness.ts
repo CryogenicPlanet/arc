@@ -351,6 +351,25 @@ export const useProfile = async (name: string): Promise<void> => {
   writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")))));
   await start({ keepData: true });
 };
+// Gives a fresh test profile a second, empty space with this name, then starts again with it.
+export const addSpace = async (title: string): Promise<void> => {
+  await start();
+  await quit();
+  const file = join(data, "StorableSidebar.json");
+  const [space, pinned, unpinned] = ["LIVE-TEST-SPACE", "LIVE-TEST-PINNED", "LIVE-TEST-UNPINNED"] as const;
+  const container = (id: string): Record<string, unknown> => ({ id, parentID: null, childrenIds: [], title: null, isUnread: false, createdAt: 0, data: { itemContainer: { containerType: { spaceItems: { _0: space } } } } });
+  const change = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(change);
+    if (!isRecord(value)) return value;
+    const { spaces, items } = value;
+    // Incognito windows have a space of their own, without pinned tabs.
+    if (!Array.isArray(spaces) || !Array.isArray(items) || !JSON.stringify(spaces).includes('"pinned"')) return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, change(inner)]));
+    const added = { id: space, title, containerIDs: ["pinned", pinned, "unpinned", unpinned], newContainerIDs: [{ pinned: {} }, pinned, { unpinned: { _0: { shared: {} } } }, unpinned], profile: { default: true }, customInfo: {} };
+    return { ...value, spaces: [...(spaces as readonly unknown[]), space, added], items: [...(items as readonly unknown[]), pinned, container(pinned), unpinned, container(unpinned)] };
+  };
+  writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")))));
+  await start({ keepData: true });
+};
 // Opens an address the way another app does, which Arc shows in a Little Arc window.
 // By path: a Mac that keeps other copies of the test build (same bundle id) may hand the link to one of those.
 export const openFromOutside = (url: string): void => { output(["open", "-g", "-a", app, url]); };

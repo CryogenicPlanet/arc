@@ -54,6 +54,7 @@ static IMP watchMethod(NSString *owner, NSString *selector, const char *types, I
   [callbackProblems addObject:[NSString stringWithFormat:@"%@ %@ is %@", owner, selector, found]];
   return NULL;
 }
+#include "devtools-probe.m"
 static void listenToCallbacks(void) {
   if (callbackLog) return;
   callbackLog = [NSMutableArray new];
@@ -65,6 +66,7 @@ static void listenToCallbacks(void) {
   copiedLink = (void *)watchMethod(app, @"webContents:onCopyLinkToContextMenu:", "v32@0:8@16@24", (IMP)noteCopiedLink);
   inspectMode = (void *)watchMethod(app, @"webContentsDevTools:inspectModeDidChange:", "v32@0:8@16Q24", (IMP)noteInspectMode);
   canGo = (void *)watchMethod(@"ChromeRenderWidgetHostViewMacDelegate", @"canNavigateInDirection:onWindow:", "B28@0:8i16@20", (IMP)noteCanGo);
+  listenToDevTools();
   // System Settings has a switch for swiping between pages; the test Mac may have it off.
   method_setImplementation(class_getClassMethod(NSEvent.class, @selector(isSwipeTrackingFromScrollEventsEnabled)), (IMP)swipesOn);
 }
@@ -187,9 +189,12 @@ static NSDictionary *callbackAnswer(NSDictionary *request) {
     return @{@"calls": seen, @"problems": callbackProblems, @"swiping": @(swiping)};
   }
   if ([action isEqual:@"pageViews"]) {
-    NSMutableArray *found = [NSMutableArray new];
-    for (NSView *view in pageViews(request)) [found addObject:NSStringFromRect([view convertRect:view.bounds toView:nil])];
-    return @{@"views": found};
+    NSMutableArray *found = [NSMutableArray new], *owners = [NSMutableArray new];
+    for (NSView *view in pageViews(request)) {
+      [found addObject:NSStringFromRect([view convertRect:view.bounds toView:nil])];
+      [owners addObject:@(view.window.windowNumber)];
+    }
+    return @{@"views": found, @"windows": owners};
   }
   if ([action isEqual:@"swipe"]) {
     NSView *page = swipedPage(request);

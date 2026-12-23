@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { appSaid, attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
 import { callbackGroups } from "./callback-checks";
+import { devToolsGroups } from "./devtools-checks";
 import type { Result } from "./results";
 import type { Window } from "./harness";
 
@@ -647,6 +648,10 @@ const ask = async (background: Page, code: string): Promise<{ readonly answer: s
   const extra = Math.max(0, Date.now() - began - planned);
   const answer = isRecord(reply.result) && reply.result.value !== undefined ? String(reply.result.value) : `no answer (${JSON.stringify(reply.error ?? reply.exceptionDetails ?? reply.result ?? "nothing came back")})`;
   return { answer, extra };
+};
+export const askTestExtension = async (code: string): Promise<string> => {
+  const background = await worker();
+  try { return (await ask(background, code)).answer; } finally { background.close(); }
 };
 // What Chromium changes by itself while a tab is open has to reach the app, and mustn't take away what it already has.
 const tabState: Group = { name: "what a tab shows", run: async (site, report) => {
@@ -1974,7 +1979,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, safeBrowsing, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick })];
+export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, safeBrowsing, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension })];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {
