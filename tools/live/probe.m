@@ -292,6 +292,7 @@ static NSDictionary *browserState(id page) {
 // The engine doesn't look at the object these are sent to.
 static NSString *newProfile;
 static NSNumber *safariStoreExists, *safariLogins; // nil: not looked yet
+static NSString *safariPut; // how setting the last cookie went
 static NSArray *safariCookies;                    // each cookie's name, and its age in seconds
 static NSInteger clearings = -1;                  // what the engine said it cleared since "listen"
 static NSDictionary *safariData(NSDictionary *request) API_AVAILABLE(macos(14.0)) {
@@ -319,28 +320,31 @@ static NSDictionary *safariData(NSDictionary *request) API_AVAILABLE(macos(14.0)
     NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:@{NSHTTPCookieDomain: @"127.0.0.1", NSHTTPCookiePath: @"/", NSHTTPCookieName: request[@"name"], NSHTTPCookieValue: @"1",
       NSHTTPCookieExpires: [NSDate dateWithTimeIntervalSinceNow:86400], @"Created": @(CFAbsoluteTimeGetCurrent() - [request[@"age"] doubleValue])}];
     WKWebsiteDataStore *data = [WKWebsiteDataStore dataStoreForIdentifier:[[NSUUID alloc] initWithUUIDString:request[@"store"]]];
-    [data.httpCookieStore setCookie:cookie completionHandler:^{ (void)data; }];
+    safariPut = cookie ? @"WebKit hasn't answered" : @"it isn't a valid cookie";
+    if (cookie) [data.httpCookieStore setCookie:cookie completionHandler:^{ (void)data; safariPut = @"done"; }];
   }
   if ([step isEqual:@"look"]) {
     safariStoreExists = safariLogins = nil;
     safariCookies = nil;
     NSUUID *store = [[NSUUID alloc] initWithUUIDString:request[@"store"]];
     [WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *identifiers) {
-      safariStoreExists = @(store && [identifiers containsObject:store]);
-      // Asking for a store makes it, so only for one that's there.
-      if (!safariStoreExists.boolValue && !request[@"make"]) { safariCookies = @[]; safariLogins = @0; return; }
+      safariStoreExists = store && [identifiers containsObject:store] ? @YES : @NO; // @(a && b) would be the number 1
+      // Asking for a store makes it, so only for one that's there. WebKit also can't delete one that somebody has open, so
+      // not at all with `leave`.
+      if (request[@"leave"] || (!safariStoreExists.boolValue && !request[@"make"])) { safariCookies = @[]; safariLogins = @0; return; }
       WKWebsiteDataStore *data = [WKWebsiteDataStore dataStoreForIdentifier:store];
-      [data.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+      // Asked for its records first: until something starts a store's network process, WebKit says it has no cookies.
+      [data fetchDataRecordsOfTypes:[NSSet setWithObject:WKWebsiteDataTypeCookies] completionHandler:^(NSArray<WKWebsiteDataRecord *> *records) { (void)records; [data.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
         (void)data;
         NSMutableArray *found = [NSMutableArray new];
         for (NSHTTPCookie *cookie in cookies) [found addObject:@{@"name": cookie.name, @"age": @(CFAbsoluteTimeGetCurrent() - [cookie.properties[@"Created"] doubleValue])}];
         safariCookies = found;
         safariLogins = @([[cookies valueForKey:@"name"] containsObject:@"login"]);
-      }];
+      }]; }];
     }];
   }
   NSArray *profiles = ((NSArray *(*)(id, SEL))objc_msgSend)(application, NSSelectorFromString(@"availableBrowserContextAttributes"));
-  return @{@"profile": newProfile ?: @"", @"profiles": [profiles valueForKey:@"directoryBasename"] ?: @[], @"exists": safariStoreExists ?: NSNull.null, @"login": safariLogins ?: NSNull.null, @"cookies": safariCookies ?: @[], @"clearings": @(clearings)};
+  return @{@"profile": newProfile ?: @"", @"profiles": [profiles valueForKey:@"directoryBasename"] ?: @[], @"exists": safariStoreExists ?: NSNull.null, @"login": safariLogins ?: NSNull.null, @"cookies": safariCookies ?: @[], @"clearings": @(clearings), @"put": safariPut ?: @""};
 }
 
 static void addTexts(NSView *view, NSMutableArray *texts) {

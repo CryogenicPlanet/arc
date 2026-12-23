@@ -357,6 +357,10 @@ export const useProfile = async (name: string): Promise<void> => {
       : key === "topAppsContainerIDs" && Array.isArray(inner) ? inner.map((entry: unknown) => isDefault(entry) ? profile : entry) : change(inner)]));
   };
   writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")))));
+  // As if the profile had a window at the last quit. "restarts" checks a start without one.
+  const stateFile = join(userData, "Local State");
+  const state: unknown = JSON.parse(readFileSync(stateFile, "utf8"));
+  if (isRecord(state) && isRecord(state.profile)) writeFileSync(stateFile, JSON.stringify({ ...state, profile: { ...state.profile, last_active_profiles: ["Default", name] } }));
   await start({ keepData: true });
 };
 // Adds a Space called "Work" that uses this Chromium profile, as Arc saves one. Only while the app isn't running.

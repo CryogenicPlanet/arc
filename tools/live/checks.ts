@@ -1010,8 +1010,9 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
   const moved = profile === undefined ? undefined : await useProfile(profile).then(() => undefined, (error: unknown) => `ArcMod didn't start with its space in the new profile: ${String(error)}`);
   const storeOf = (name: string): string | undefined => new RegExp(`"?${name}"? = "?([0-9A-F-]{36})`).exec(output(["defaults", "read", bundleId, "ArcModSafariStreamingStores"]))?.[1];
   const known = { store: "" };
-  const logins = async (): Promise<Logins | undefined> => {
-    await probe({ do: "safariData", step: "look", store: known.store });
+  // `leave`: doesn't open the store, which would keep ArcMod from deleting it.
+  const logins = async (leave = false): Promise<Logins | undefined> => {
+    await probe({ do: "safariData", step: "look", store: known.store, ...(leave ? { leave } : {}) });
     return await waitFor(async () => {
       const now = await probe({ do: "safariData", step: "state" });
       return now !== undefined && typeof now.exists === "boolean" && now.login !== null && Array.isArray(now.profiles) ? { exists: now.exists, login: now.login === true || now.login === 1, profiles: now.profiles } : undefined;
@@ -1049,8 +1050,8 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (profile === undefined || known.store === "") return "the test has no profile with logins";
     if ((await logins())?.login !== true) return "the logins were gone before the profile was deleted";
     if (!await deleteProfile()) return "the engine refused to delete the profile";
-    if (await waitFor(async () => (await logins())?.profiles.includes(profile) === false ? true : undefined, 15) === undefined) return "the profile wasn't deleted";
-    return await waitFor(async () => (await logins())?.exists === false ? true : undefined, 45) === true ? undefined : "the profile's logins are still on disk";
+    if (await waitFor(async () => (await logins(true))?.profiles.includes(profile) === false ? true : undefined, 15) === undefined) return "the profile wasn't deleted";
+    return await waitFor(async () => (await logins(true))?.exists === false ? true : undefined, 45) === true ? undefined : "the profile's logins are still on disk";
   }));
   // Chromium's own page for it knew nothing of Safari's engine. Needs an Arc Engine that reports it, so after v0.2.4.
   const stores = { first: crypto.randomUUID().toUpperCase(), second: crypto.randomUUID().toUpperCase() };
@@ -1063,7 +1064,12 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     await start({ keepData: true });
     await probe({ do: "safariData", step: "listen" });
   }
-  const put = async (store: string, name: string, age = 0): Promise<void> => { await probe({ do: "safariData", step: "put", store, name, age }); };
+  // What went wrong, if anything.
+  const put = async (store: string, name: string, age = 0): Promise<string | undefined> => {
+    await probe({ do: "safariData", step: "put", store, name, age });
+    const said = async (): Promise<unknown> => (await probe({ do: "safariData", step: "state" }))?.put;
+    return await waitFor(async () => await said() === "done" ? true : undefined, 5) === true ? undefined : `the test couldn't set the cookie "${name}": ${String(await said())}`;
+  };
   type Kept = { readonly name: string; readonly age: number };
   const cookiesIn = async (store: string): Promise<readonly Kept[]> => {
     await probe({ do: "safariData", step: "look", store, make: true });
@@ -1074,6 +1080,7 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
   };
   const names = async (store: string): Promise<string> => (await cookiesIn(store)).map((cookie) => cookie.name).toSorted().join(" ");
   const becomes = async (store: string, wanted: string): Promise<boolean> => await waitFor(async () => await names(store) === wanted ? true : undefined, 10) === true;
+  const lacks = async (store: string, wanted: string): Promise<string | undefined> => await becomes(store, wanted) ? undefined : `the test set cookies, but WebKit lists "${await names(store)}", not "${wanted}"`;
   const reports = async (): Promise<number> => Number((await probe({ do: "safariData", step: "state" }))?.clearings);
   // What the page's Delete button does, with the kinds of data and the time range from its menu.
   const lastHour = 0, allTime = 4;
@@ -1093,10 +1100,8 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
   };
   report(await watch("Delete browsing data also deletes a profile's logins in Safari's engine, and only what was chosen", async () => {
     if (made?.old !== undefined) return undefined;
-    await put(stores.first, "recent");
-    await put(stores.first, "older", 7200);
-    await put(stores.second, "other");
-    if (!await becomes(stores.first, "older recent") || !await becomes(stores.second, "other")) return "the test couldn't put logins there";
+    const unset = await put(stores.first, "recent") ?? await put(stores.first, "older", 7200) ?? await put(stores.second, "other") ?? await lacks(stores.first, "older recent") ?? await lacks(stores.second, "other");
+    if (unset !== undefined) return unset;
     const age = (await cookiesIn(stores.first)).find((cookie) => cookie.name === "older")?.age ?? 0;
     if (age < 7000) return `the test couldn't make a cookie from two hours ago (it's ${Math.round(age)} s old), so this checked nothing`;
     for (const kind of ["browsing_history", "cache"] as const) {
@@ -1115,8 +1120,8 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
   }));
   report(await watch("a sign-in deleted from Safari's engine doesn't come back from Chromium", async () => {
     if (made?.old !== undefined) return undefined;
-    await put(stores.first, "login");
-    if (!await becomes(stores.first, "login")) return "the test couldn't put a login there";
+    const unset = await put(stores.first, "login") ?? await lacks(stores.first, "login");
+    if (unset !== undefined) return unset;
     const page = await openTab(`${site.url}/menu?stays`);
     await page.evaluate("document.cookie='stale=1;max-age=3600';1");
     page.close();
@@ -1131,8 +1136,8 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
   report(await watch("Delete browsing data starts a page in Safari's engine over if its site lost something, and only then", async () => {
     if (made?.old !== undefined) return undefined;
     const select = async (): Promise<void> => { await tell('tell front window to tell (first tab whose URL contains "&cleared") to select'); };
-    await put(stores.first, "older", 7200);
-    if (!await becomes(stores.first, "older")) return "the test couldn't put a login there";
+    const unset = await put(stores.first, "older", 7200) ?? await lacks(stores.first, "older");
+    if (unset !== undefined) return unset;
     if (!await safariPage("&cleared")) return "no Safari view over the tab";
     await probe({ do: "webkit", script: paint("'#20c040'") });
     if (!await onScreen("20c040", 0.5)) return "the test couldn't mark the page";
@@ -1154,8 +1159,9 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
   }));
   report(await watch("logins that were being deleted when ArcMod quit are gone at the next launch", async () => {
     if (made?.old !== undefined) return undefined;
-    await put(stores.second, "unfinished");
-    if (!await waitFor(async () => (await names(stores.second)).includes("unfinished") ? true : undefined, 10)) return "the test couldn't put a login there";
+    const unset = await put(stores.second, "unfinished");
+    if (unset !== undefined) return unset;
+    if (!await waitFor(async () => (await names(stores.second)).includes("unfinished") ? true : undefined, 10)) return `the test set a cookie, but WebKit lists "${await names(stores.second)}"`;
     await quit();
     const [since, asked] = [3_600_000, 0].map((ago) => `${new Date(Date.now() - ago).toISOString().slice(0, 19)}Z`);
     output(["defaults", "write", bundleId, "ArcModSafariStreamingClearing", `<array><dict><key>profile</key><string>Profile 1</string><key>siteData</key><true/><key>cache</key><false/><key>since</key><date>${since}</date><key>asked</key><date>${asked}</date></dict></array>`]);
