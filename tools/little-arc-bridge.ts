@@ -5,24 +5,26 @@
 //
 // Arc's yes means "add the link to that window", as a new item in a sidebar Little Arc never shows, so the page before
 // it would keep running with no way back to it. Where a link replaces a page, the second site below takes the way Arc
-// already has for a link in another profile: close that Little Arc, then open one for the link. The third site is the
-// call that makes the session for a new Little Arc, where the dylib can say where the window goes.
+// already has for a link in another profile: close that Little Arc, then open one for the link. The third site is where
+// those two steps are handed over, so the dylib can leave out the first when the page has something to lose. The fourth
+// is where Arc puts a new Little Arc 30 points off another one.
 //
-// All three branch to code in the zero padding at the end of the __TEXT segment (after __eh_frame). It finds the
+// All four branch to code in the zero padding at the end of the __TEXT segment (after __eh_frame). It finds the
 // dylib's functions with dlsym; without them, Arc's own behavior stays.
 export const littleArcDecisionSite = 0x102a7cc08n;
 export const littleArcReplaceSite = 0x102a7b68cn;
-export const littleArcSessionSite = 0x102a7b424n;
+export const littleArcCloseSite = 0x102a7b9fcn;
+export const littleArcFrameSite = 0x1002c20ecn;
 export const littleArcBridgeAddress = 0x104153c00n;
 export const littleArcDecisionName = "ArcModLittleArcForRequest";
 export const littleArcReplaceName = "ArcModLittleArcReplaces";
-export const littleArcPlaceName = "ArcModPlaceLittleArc";
+export const littleArcCloseName = "ArcModLittleArcCloses";
+export const littleArcFrameName = "ArcModLittleArcFrame";
 
 const DLSYM_STUB = 0x1035ad624n;
 const SESSION_TYPE = 0x10227b774n; // LittleBrowserSession's metadata accessor
-const ENTRY_POINT_TYPE = 0x102275b50n; // LittleBrowserEntryPoint's
-const DEFAULT_SIZE = 0x10227dd04n; // the address of a Little Arc's first size
-const MAKE_SESSION = 0x102a7d260n;
+const MERGE_EFFECTS = 0x102a1fc9cn;
+const OFFSET_RECT = 0x1035ac214n; // CGRectOffset's stub
 const WINDOW_STATE_TYPE = 0x102264844n; // PersistedLittleBrowserState's, which the destroy helper takes
 const DESTROY = 0x100008314n;
 const DECISION_END = 0x102a7cbe0n; // returns w8
@@ -32,7 +34,8 @@ const KEEP_PATH = 0x102a7b6e0n;
 // The sites' original bytes, with enough around them to recognize the code.
 export const littleArcDecisionOriginal = Buffer.from("7403168bb60358f8e80316aa8be3df97", "hex");
 export const littleArcReplaceOriginal = Buffer.from("1f040071fb0314aaf40317aaa1020054", "hex");
-export const littleArcSessionOriginal = Buffer.from("68d240f9f80308aae0031caa7cae40f98f070094", "hex");
+export const littleArcCloseOriginal = Buffer.from("e00316aa532e569768b240f9e00317aaa890fe97", "hex");
+export const littleArcFrameOriginal = Buffer.from("e00314aab0e8cb9404d0671e05d0771e4aa8cb94", "hex");
 
 const branch = (from: bigint, to: bigint, link = false): number => {
   const delta = to - from;
@@ -51,14 +54,17 @@ const adrpAdd = (register: number, pc: bigint, target: bigint): readonly number[
 const B_NE = 0x54000001;
 const B_HI = 0x54000008;
 const CBZ_X0 = 0xb4000000;
+const CBZ_X9 = 0xb4000009;
 const CBNZ_X0 = 0xb5000000;
 
 const at = (index: number): bigint => littleArcBridgeAddress + BigInt(index * 4);
 const REPLACE_START = 23;
-const PLACE_START = 36;
-const DECISION_NAME = 60;
-const REPLACE_NAME = 68;
-const PLACE_NAME = 76;
+const CLOSE_START = 34;
+const FRAME_START = 50;
+const DECISION_NAME = 68;
+const REPLACE_NAME = 76;
+const CLOSE_NAME = 84;
+const FRAME_NAME = 92;
 const adrX1 = (from: number, to: number): number => near(0x10000001, from, to);
 
 const instructions: readonly number[] = [
@@ -92,53 +98,67 @@ const instructions: readonly number[] = [
   adrX1(25, REPLACE_NAME),
   0x92800020, // mov x0, #-2
   branch(at(27), DLSYM_STUB, true),
-  near(CBZ_X0, 28, 34),
-  0xaa0003e9, // mov x9, x0
-  0xaa1803e0, // mov x0, x24 (the window's LittleBrowser.State)
-  0xf940d261, // ldr x1, [x19, #0x1a0] (the session made for the link)
-  0xd63f0120, // blr x9
-  near(CBNZ_X0, 33, 24),
-  branch(at(34), KEEP_PATH),
+  near(CBZ_X0, 28, 32),
+  0xd63f0000, // blr x0
+  near(CBNZ_X0, 30, 24),
   0xd503201f, // nop
-  // Arc's call, with its x0, x8 and x20 as they were; then where the window goes. The caller keeps the session's address.
+  branch(at(32), KEEP_PATH),
+  0xd503201f, // nop
+  // Arc's call, with x0 (the array of the two steps) and x8 (where the result goes) as they were. x24 is the array's first
+  // element, [x19+0x168] the distance to the next, and [x19+0x3c0] the ID of the window to close.
+  0xa9be7bfd, // stp x29, x30, [sp, #-0x20]!
+  0x910003fd, // mov x29, sp
+  0xa90123e0, // stp x0, x8, [sp, #0x10]
+  adrX1(37, CLOSE_NAME),
+  0x92800020, // mov x0, #-2
+  branch(at(39), DLSYM_STUB, true),
+  near(CBZ_X0, 40, 47),
+  0xaa0003e9, // mov x9, x0
+  0xf9400be0, // ldr x0, [sp, #0x10]
+  0xaa1803e1, // mov x1, x24
+  0xf940b662, // ldr x2, [x19, #0x168]
+  0x910f0263, // add x3, x19, #0x3c0
+  0xd63f0120, // blr x9
+  0xa94123e0, // ldp x0, x8, [sp, #0x10]
+  0xa8c27bfd, // ldp x29, x30, [sp], #0x20
+  branch(at(49), MERGE_EFFECTS), // returns to Arc's code
+  // Arc's call, then the dylib's answer for the frame it gave (d0-d3). x23 is the new window, x20 the other one.
   0xa9bd7bfd, // stp x29, x30, [sp, #-0x30]!
   0x910003fd, // mov x29, sp
-  branch(at(38), MAKE_SESSION, true),
-  adrX1(39, PLACE_NAME),
+  branch(at(52), OFFSET_RECT, true),
+  0x6d0107e0, // stp d0, d1, [sp, #0x10]
+  0x6d020fe2, // stp d2, d3, [sp, #0x20]
+  adrX1(55, FRAME_NAME),
   0x92800020, // mov x0, #-2
-  branch(at(41), DLSYM_STUB, true),
-  near(CBZ_X0, 42, 56),
-  0xf9000be0, // str x0, [sp, #0x10]
-  0xd2800000, // mov x0, #0
-  branch(at(45), SESSION_TYPE, true),
-  0xf9000fe0, // str x0, [sp, #0x18]
-  0xd2800000, // mov x0, #0
-  branch(at(48), ENTRY_POINT_TYPE, true),
-  0xf90013e0, // str x0, [sp, #0x20]
-  branch(at(50), DEFAULT_SIZE, true),
-  0xaa0003e3, // mov x3, x0
-  0xf940d260, // ldr x0, [x19, #0x1a0]
-  0xa94107e9, // ldp x9, x1, [sp, #0x10]
-  0xf94013e2, // ldr x2, [sp, #0x20]
+  branch(at(57), DLSYM_STUB, true),
+  0xaa0003e9, // mov x9, x0
+  0x6d4107e0, // ldp d0, d1, [sp, #0x10]
+  0x6d420fe2, // ldp d2, d3, [sp, #0x20]
+  near(CBZ_X9, 61, 65),
+  0xaa1703e0, // mov x0, x23
+  0xaa1403e1, // mov x1, x20
   0xd63f0120, // blr x9
   0xa8c37bfd, // ldp x29, x30, [sp], #0x30
   0xd65f03c0, // ret
-  0xd503201f, 0xd503201f, // nop
+  0xd503201f, // nop
 ];
 if (instructions.length !== DECISION_NAME) throw new Error("Little Arc bridge layout changed");
-if ([littleArcDecisionName, littleArcReplaceName, littleArcPlaceName].some((name) => name.length >= 32)) throw new Error("Little Arc function name too long");
+if ([littleArcDecisionName, littleArcReplaceName, littleArcCloseName, littleArcFrameName].some((name) => name.length >= 32)) throw new Error("Little Arc function name too long");
 
-export const littleArcBridge = Buffer.alloc((PLACE_NAME + 8) * 4);
+export const littleArcBridge = Buffer.alloc((FRAME_NAME + 8) * 4);
 instructions.forEach((instruction, i) => littleArcBridge.writeUInt32LE(instruction, i * 4));
 littleArcBridge.write(littleArcDecisionName, DECISION_NAME * 4, "ascii");
 littleArcBridge.write(littleArcReplaceName, REPLACE_NAME * 4, "ascii");
-littleArcBridge.write(littleArcPlaceName, PLACE_NAME * 4, "ascii");
+littleArcBridge.write(littleArcCloseName, CLOSE_NAME * 4, "ascii");
+littleArcBridge.write(littleArcFrameName, FRAME_NAME * 4, "ascii");
 
 export const littleArcDecisionReplacement = Buffer.from(littleArcDecisionOriginal);
 littleArcDecisionReplacement.writeUInt32LE(branch(littleArcDecisionSite, littleArcBridgeAddress), 0);
 // This site's fingerprint starts three instructions before the branch.
 export const littleArcReplaceReplacement = Buffer.from(littleArcReplaceOriginal);
 littleArcReplaceReplacement.writeUInt32LE(branch(littleArcReplaceSite, at(REPLACE_START)), 12);
-// And four before this call.
-export const littleArcSessionReplacement = Buffer.from(littleArcSessionOriginal);
-littleArcSessionReplacement.writeUInt32LE(branch(littleArcSessionSite, at(PLACE_START), true), 16);
+// And four before these calls.
+export const littleArcCloseReplacement = Buffer.from(littleArcCloseOriginal);
+littleArcCloseReplacement.writeUInt32LE(branch(littleArcCloseSite, at(CLOSE_START), true), 16);
+export const littleArcFrameReplacement = Buffer.from(littleArcFrameOriginal);
+littleArcFrameReplacement.writeUInt32LE(branch(littleArcFrameSite, at(FRAME_START), true), 16);

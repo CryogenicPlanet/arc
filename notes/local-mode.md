@@ -29,11 +29,13 @@ is a required dylib load, so a missing module cannot silently produce a partiall
   their original validation and state checks.
 - The requested `ARC MOD` marker is anchored at the bottom of the native sidebar.
   The user accepted the current marker but wants future UI changes to match Arc's style.
-- One Little Arc (Settings → ArcMod, on by default): a link that opens in Little Arc replaces the page there. Arc closes
-  that window its own way and opens one for the link, as it already does when a link needs another profile. Links and
-  files opened together each get a window. New Little Arc shows the one that's open. Main windows and sites' pop-ups are
-  never replaced, and neither is a page by a link clicked on it. With the setting off, and in agent builds, Arc decides:
-  a Little Arc for each link, unless one already shows that link.
+- One Little Arc (Settings → ArcMod, on by default): a link that opens in Little Arc takes the place of the page there,
+  but only when that page has nothing to lose. Arc closes that window its own way and opens one for the link, as it
+  already does when a link needs another profile. A page with typed text, a call or a running download stays, and so does
+  one where you answered "Leave site?" with Cancel: the link then gets a window of its own, as it does when ArcMod can't
+  tell. Links and files opened together each get a window. New Little Arc opens its own, as in Arc. Main windows and
+  sites' pop-ups are never replaced, and neither is a page by a link clicked on it. With the setting off, and in agent
+  builds, Arc decides: a Little Arc for each link, unless one already shows that link.
 
   How Arc works, read from the code: `0x102a7ad68` opens a Little Arc. It asks each open window whether it can take the
   link (`0x102a7c84c`). Arc's yes needs the same address the window was opened with, on a page still on that host. It
@@ -41,18 +43,40 @@ is a required dylib load, so a missing module cannot silently produce a partiall
   Nothing closes the item before it. If the window has another profile, it is closed (`windowShouldClose`) and a new one
   opened (`0x102a7b780`).
 
-  Three patches, all to a bridge at `0x104153c00`, in the zero padding at the end of `__TEXT` (after `__eh_frame`,
-  inside the file-backed, signed, executable segment). The bridge finds three functions of the dylib with `dlsym`; without
+  Four patches, all to a bridge at `0x104153c00`, in the zero padding at the end of `__TEXT` (after `__eh_frame`,
+  inside the file-backed, signed, executable segment). The bridge finds four functions of the dylib with `dlsym`; without
   them, Arc's own code goes on.
   - `0x102a7cc08`, after Arc's checks that the window is a Little Arc and not a pop-up (entry point 7):
     `ArcModLittleArcForRequest` answers no, yes, or "as Arc does". It gets the session's type, whose field offsets it
     reads, the window's entry point and the link's. The site follows a call and a `tbz`, so caller-saved registers are
     free; x22 is reloaded by the next instruction.
   - `0x102a7b68c`, where Arc has the window that said yes: `ArcModLittleArcReplaces` sends it down the path for another
-    profile. It writes the old window's size and center into the new session's `preferredFrame`, which is how Arc places a
-    Little Arc. Without it, the new one opens around the pointer.
-  - `0x102a7b424`, the call that makes that session: `ArcModPlaceLittleArc` moves each further link of a group 24 points
-    right and down from the one before, inside the screen's visible area.
+    profile. That path makes an array of two effects: `windowShouldClose` for the old window, and the new window.
+  - `0x102a7b9fc`, the call that merges those two: `ArcModLittleArcCloses` gets the array and the old window's ID. When the
+    page has something to lose, it swaps the two and sets the array's count to 1, so only the new window is left. Arc
+    destroys both elements afterwards, as before.
+  - `0x1002c20ec`, the call that puts a new Little Arc 30 points right and down from another one: `ArcModLittleArcFrame`
+    gets the frame Arc chose. A replacement gets the old window's frame. For links that come together Arc's answer is
+    wrong: it asks before the others have a place, while they are still as big as the screen. Seen with the setting off
+    too (2026-12-23, our engine): the second and third came up nearly full screen, in the same place.
+
+  What the engine has to answer (not built yet): `+[ArcWebContents arcmodReasonsToKeepPagesInWindow:(NSWindow *)]`, on the
+  main thread, without waiting. It returns nil when it can't tell, which includes finding no page in the window, a page
+  without a performance manager node, and an engine without the method (Arc's own). ArcMod then keeps the page. Otherwise
+  it returns an NSNumber: 0 for nothing to lose, or these bits, over every page whose `nativeView` is in the window:
+
+  | Bit | Meaning | Where Chromium 159 knows it |
+  | --- | --- | --- |
+  | 1 | Text typed or a form changed since the page loaded, in any frame | `PageNode::HadUserEdits()` or `HadFormInteraction()`, both; tab discarding uses these |
+  | 2 | Camera or microphone in use | `MediaStreamCaptureIndicator::IsCapturingUserMedia` |
+  | 4 | The page shares a tab, a window or the screen | `IsCapturingTab`, `IsCapturingWindow`, `IsCapturingDisplay` |
+  | 8 | The page itself is shared or cast | `IsBeingMirrored` |
+  | 16 | A download this page started is running or paused | `DownloadManager::GetAllDownloads`, `DownloadItemUtils::GetWebContents` |
+  | 32 | A page here was opened from another that is in no window | `GetFirstWebContentsInLiveOriginalOpenerChain` |
+
+  Bit 32 is for a `target=_blank` link in Little Arc: Arc shows the new page in the same window and keeps the one it came
+  from, unseen, so its text or call would go too. The engine had no such method on 2026-12-23. A call that uses neither
+  camera nor microphone (listening only) isn't covered, and neither is text a site keeps without an edit command.
 
   Which links belong together: Arc handles them one after another, files from one event in one call and links in one
   event each, so only their timing says it. A link within a second of the one before belongs with it, and a Little Arc
@@ -73,7 +97,8 @@ accepts the ArcMod or validation executable under `build/`.
 | `0x102a75744` | Destroy the temporary optional session, then enter local window creation |
 | `0x102a7cc08` | Ask the dylib which Little Arc takes a link, after Arc's type and pop-up checks |
 | `0x102a7b68c` | Close and replace that Little Arc when the dylib says so |
-| `0x102a7b424` | After Arc makes a new Little Arc's session, let the dylib place links that came together |
+| `0x102a7b9fc` | Leave out closing the old Little Arc when its page has something to lose |
+| `0x1002c20ec` | Let the dylib correct where a new Little Arc goes when another is open |
 | `0x1001af800` | After optional-session cleanup, enter local external URL routing |
 | `0x100078fac` | Address bar: always take the branch for a tab outside a split view, so there is no Share Split View button |
 | `0x1000f59e4` | Menu of a split view's pane: don't add the separator and Share Split View |

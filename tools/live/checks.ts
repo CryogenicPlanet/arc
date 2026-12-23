@@ -1718,22 +1718,25 @@ const littleArc: Group = { name: "One Little Arc", run: async (site, report) => 
     const { shown, hidden } = await look();
     return shown.join(", ") === "second" && hidden.length === 0 ? undefined : `on screen: ${shown.join(", ")}; not: ${hidden.join(", ")}`;
   }));
-  report(await watch("a link in Little Arc that opens a new page leaves the page it's on", async () => {
+  // Arc shows the new page in the same Little Arc and keeps the one it came from, with the setting on or off.
+  await start();
+  report(await watch("a link in Little Arc that opens a new page doesn't close the page it's on", async () => {
+    const first = await settle("opener");
+    if (first !== undefined) return first;
     const page = (await pages())[0];
     if (page === undefined) return "Little Arc's page is gone";
-    await probe({ do: "focus", window: "Arc.LittleBrowserWindow" });
     const opener = await attach(page.webSocketDebuggerUrl);
     await opener.send("Runtime.evaluate", { expression: `{const a=document.createElement('a');a.href=${JSON.stringify(link("blank"))};a.target='_blank';document.body.append(a);a.click()}`, userGesture: true });
     opener.close();
     if (await waitFor(async () => (await look()).shown.includes("blank") ? true : undefined, 8) === undefined) return "it didn't open";
     await Bun.sleep(2000);
-    const { shown, hidden } = await look();
-    const blank = (await pages()).find((target) => nameOf(target) === "blank");
-    if (blank !== undefined) await closeTab(blank);
-    await Bun.sleep(1500);
-    return hidden.length > 0 || shown.join(", ") !== "blank, second" ? `on screen: ${shown.join(", ")}; not: ${hidden.join(", ")}` : undefined;
+    return (await pages()).some((target) => nameOf(target) === "opener") ? undefined : "the page it came from is gone";
   }));
+
+  await start();
   report(await watch("a site's pop-up from Little Arc leaves its page open", async () => {
+    const first = await settle("second");
+    if (first !== undefined) return first;
     const page = (await pages())[0];
     if (page === undefined) return "Little Arc's page is gone";
     const opener = await attach(page.webSocketDebuggerUrl);
@@ -1743,6 +1746,23 @@ const littleArc: Group = { name: "One Little Arc", run: async (site, report) => 
     await Bun.sleep(2000);
     const { shown } = await look();
     return shown.join(", ") === "popup, second" ? undefined : `on screen: ${shown.join(", ")}`;
+  }));
+
+  await start();
+  report(await watch("a page you typed in keeps its Little Arc, and the next link gets its own", async () => {
+    const first = await settle("typed");
+    if (first !== undefined) return first;
+    const target = (await pages())[0];
+    if (target === undefined) return "Little Arc's page is gone";
+    const page = await attach(target.webSocketDebuggerUrl);
+    await page.evaluate("{const i=document.createElement('input');document.body.append(i);i.focus()}");
+    await page.send("Input.insertText", { text: "not sent yet" });
+    await Bun.sleep(1000);
+    open(link("next"));
+    const wrong = await only("typed", "next") ?? await apart();
+    const text = wrong === undefined ? await page.evaluate("document.querySelector('input').value") : "";
+    page.close();
+    return wrong ?? (text === "not sent yet" ? undefined : `the page has "${String(text)}"`);
   }));
 
   // Asks the pages themselves, not the windows: each counts and plays a very quiet tone.

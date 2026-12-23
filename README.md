@@ -115,7 +115,7 @@ ArcMod's own settings are in **Settings → ArcMod**:
 | **Use ArcMod's app icon** | Switches between ArcMod's icon and the one chosen in **Settings → Icon**. |
 | **Show the MOD badge on Arc's icons** | Marks Arc's icons so you can tell ArcMod from Arc. |
 | **App name** | Renames the app in the menu bar, Dock and Finder, for example back to "Arc". Applies at the next launch. |
-| **One Little Arc** | Makes a link replace the page in Little Arc. Turn it off for Arc's behavior: a Little Arc for each link. |
+| **One Little Arc** | Makes a link replace the page in Little Arc, unless you could lose something there, like typed text or a call. Turn it off for Arc's behavior: a Little Arc for each link. |
 | **Group Today tabs with AI** | Turns on [Tidy Tabs](#tidy-tabs). |
 | **Shorten titles when you pin a tab** | Turns on Tidy Tab Titles. |
 | **Play Netflix and Spotify with Safari's engine** | See [Netflix and Spotify](#netflix-and-spotify). |

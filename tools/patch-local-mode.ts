@@ -9,7 +9,7 @@ import { shortcutBridge, shortcutBridgeOffset } from "./shortcut-bridge";
 import { localCloseBridge, localCloseBridgeOffset } from "./local-close-bridge";
 import { finalApp, stagedApp } from "./build-paths";
 import { savedIconsBridge, savedIconsBridgeAddress, savedIconsOriginal, savedIconsReplacement, savedIconsSite } from "./saved-icons-bridge";
-import { littleArcBridge, littleArcBridgeAddress, littleArcDecisionOriginal, littleArcDecisionReplacement, littleArcDecisionSite, littleArcReplaceOriginal, littleArcReplaceReplacement, littleArcReplaceSite, littleArcSessionOriginal, littleArcSessionReplacement, littleArcSessionSite } from "./little-arc-bridge";
+import { littleArcBridge, littleArcBridgeAddress, littleArcDecisionOriginal, littleArcDecisionReplacement, littleArcDecisionSite, littleArcReplaceOriginal, littleArcReplaceReplacement, littleArcReplaceSite, littleArcCloseOriginal, littleArcCloseReplacement, littleArcCloseSite, littleArcFrameOriginal, littleArcFrameReplacement, littleArcFrameSite } from "./little-arc-bridge";
 
 type Patch = { readonly address: bigint; readonly original: Buffer; readonly replacement: Buffer };
 const onboarding = Buffer.from("f44fbea9fd7b01a9fd430091f40300aaf30308aadbf7fc9700010036000080d23125fd97081480b9886a68381f010071e8079f1a020000142800805268020039fd7b41a9f44fc2a8c0035fd6", "hex");
@@ -178,7 +178,8 @@ const patches: readonly Patch[] = [
   { address: windowAddress, original: Buffer.from("000080d2678f8697f40300aa08805ff8081940f9e00316aa21008052e20314aa00013fd61f04007101070054", "hex"), replacement: localWindow },
   { address: littleArcDecisionSite, original: littleArcDecisionOriginal, replacement: littleArcDecisionReplacement },
   { address: littleArcReplaceSite - 12n, original: littleArcReplaceOriginal, replacement: littleArcReplaceReplacement },
-  { address: littleArcSessionSite - 16n, original: littleArcSessionOriginal, replacement: littleArcSessionReplacement },
+  { address: littleArcCloseSite - 16n, original: littleArcCloseOriginal, replacement: littleArcCloseReplacement },
+  { address: littleArcFrameSite - 16n, original: littleArcFrameOriginal, replacement: littleArcFrameReplacement },
   { address: littleArcBridgeAddress, original: Buffer.alloc(littleArcBridge.length), replacement: littleArcBridge },
   { address: savedIconsSite, original: savedIconsOriginal, replacement: savedIconsReplacement },
   { address: savedIconsBridgeAddress, original: Buffer.alloc(savedIconsBridge.length), replacement: savedIconsBridge },

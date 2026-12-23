@@ -5,7 +5,7 @@ import { patchLocalMode } from "./patch-local-mode";
 import { hostResolverRules } from "./service-policy";
 import { shortcutBridge, shortcutBridgeOffset, shortcutBridgeSymbol } from "./shortcut-bridge";
 import { localCloseBridge, localCloseBridgeOffset } from "./local-close-bridge";
-import { littleArcBridge, littleArcBridgeAddress, littleArcDecisionName, littleArcPlaceName, littleArcReplaceName } from "./little-arc-bridge";
+import { littleArcBridge, littleArcBridgeAddress, littleArcCloseName, littleArcDecisionName, littleArcFrameName, littleArcReplaceName } from "./little-arc-bridge";
 import { savedIconsBridge, savedIconsBridgeAddress } from "./saved-icons-bridge";
 
 const littleArcBridgeOffset = Number(littleArcBridgeAddress - 0x100000000n);
@@ -24,8 +24,8 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
     expect(Bun.hash(original)).toBe(originalDigest);
     const changed: number[] = [];
     original.forEach((byte, i) => { if (byte !== patched[i]) changed.push(i); });
-    expect(changed.length).toBe(649);
-    expect(changed.every((i) => i === 0x186b3ec || (i >= 0x11b52c && i < 0x11b530) || i === 0x11b564 || i === 0x1af800 || i === 0x31cb04 || (i >= 0x313cd0 && i < 0x313cd4) || (i >= shortcutBridgeOffset && i < shortcutBridgeOffset + shortcutBridge.length) || (i >= localCloseBridgeOffset && i < localCloseBridgeOffset + localCloseBridge.length) || (i >= 0x2a3ade8 && i < 0x2a3adec) || (i >= 0x2ab2f48 && i < 0x2ab2f4c) || (i >= 0x2a75744 && i < 0x2a75770) || (i >= 0x2a7cc08 && i < 0x2a7cc0c) || (i >= 0x2a7b68c && i < 0x2a7b690) || (i >= 0x2a7b424 && i < 0x2a7b428) || (i >= littleArcBridgeOffset && i < littleArcBridgeOffset + littleArcBridge.length) || (i >= 0x2dd24ac && i < 0x2dd24b0) || (i >= 0x23113c && i < 0x231140) || (i >= savedIconsBridgeOffset && i < savedIconsBridgeOffset + savedIconsBridge.length) || (i >= 0xdab528 && i < 0xdab52c) || i === 0x143426c || (i >= 0x1f5f79c && i < 0x1f5f7a4) || (i >= 0x1eee7f0 && i < 0x1eee7f4) || (i >= 0x29ce544 && i < 0x29ce548) || (i >= 0x1dd7c6c && i < 0x1dd7c70) || (i >= 0x290c870 && i < 0x290c874) || (i >= 0x2a98a78 && i < 0x2a98a7c) || (i >= 0xf81a9c && i < 0xf81aa0) || (i >= 0xfcc078 && i < 0xfcc07c) || sharing.some((at) => i >= at && i < at + 4))).toBe(true);
+    expect(changed.length).toBe(705);
+    expect(changed.every((i) => i === 0x186b3ec || (i >= 0x11b52c && i < 0x11b530) || i === 0x11b564 || i === 0x1af800 || i === 0x31cb04 || (i >= 0x313cd0 && i < 0x313cd4) || (i >= shortcutBridgeOffset && i < shortcutBridgeOffset + shortcutBridge.length) || (i >= localCloseBridgeOffset && i < localCloseBridgeOffset + localCloseBridge.length) || (i >= 0x2a3ade8 && i < 0x2a3adec) || (i >= 0x2ab2f48 && i < 0x2ab2f4c) || (i >= 0x2a75744 && i < 0x2a75770) || (i >= 0x2a7cc08 && i < 0x2a7cc0c) || (i >= 0x2a7b68c && i < 0x2a7b690) || (i >= 0x2a7b9fc && i < 0x2a7ba00) || (i >= 0x2c20ec && i < 0x2c20f0) || (i >= littleArcBridgeOffset && i < littleArcBridgeOffset + littleArcBridge.length) || (i >= 0x2dd24ac && i < 0x2dd24b0) || (i >= 0x23113c && i < 0x231140) || (i >= savedIconsBridgeOffset && i < savedIconsBridgeOffset + savedIconsBridge.length) || (i >= 0xdab528 && i < 0xdab52c) || i === 0x143426c || (i >= 0x1f5f79c && i < 0x1f5f7a4) || (i >= 0x1eee7f0 && i < 0x1eee7f4) || (i >= 0x29ce544 && i < 0x29ce548) || (i >= 0x1dd7c6c && i < 0x1dd7c70) || (i >= 0x290c870 && i < 0x290c874) || (i >= 0x2a98a78 && i < 0x2a98a7c) || (i >= 0xf81a9c && i < 0xf81aa0) || (i >= 0xfcc078 && i < 0xfcc07c) || sharing.some((at) => i >= at && i < at + 4))).toBe(true);
     // The new call must destroy the optional session, and the branch must reach local bootstrap.
     const target = (offset: number): number => {
       const immediate = patched.readUInt32LE(offset) & 0x3ffffff;
@@ -61,21 +61,21 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
     expect(target(0x2a7b68c)).toBe(littleArcBridgeOffset + 23 * 4);
     expect(target(littleArcBridgeOffset + 24 * 4)).toBe(0x2a7b690);
     expect(target(littleArcBridgeOffset + 27 * 4)).toBe(0x35ad624);
-    expect(target(littleArcBridgeOffset + 34 * 4)).toBe(0x2a7b6e0);
-    expect(patched.readUInt32LE(0x2a7b424) >>> 26).toBe(0x25); // still a call
-    expect(target(0x2a7b424)).toBe(littleArcBridgeOffset + 36 * 4);
-    expect(target(littleArcBridgeOffset + 38 * 4)).toBe(0x2a7d260); // the call it was
-    expect([41, 45, 48, 50].map((index) => target(littleArcBridgeOffset + index * 4))).toEqual([0x35ad624, 0x227b774, 0x2275b50, 0x227dd04]);
+    expect(target(littleArcBridgeOffset + 32 * 4)).toBe(0x2a7b6e0);
+    // Two calls of Arc's go through the bridge and still happen: the merge of the steps, and CGRectOffset.
+    expect([0x2a7b9fc, 0x2c20ec].map((site) => patched.readUInt32LE(site) >>> 26)).toEqual([0x25, 0x25]);
+    expect([0x2a7b9fc, 0x2c20ec].map(target)).toEqual([littleArcBridgeOffset + 34 * 4, littleArcBridgeOffset + 50 * 4]);
+    expect([39, 49, 52, 57].map((index) => target(littleArcBridgeOffset + index * 4))).toEqual([0x35ad624, 0x2a1fc9c, 0x35ac214, 0x35ad624]);
     // Conditional branches and adr: signed 19-bit distances in instructions.
     const near = (index: number): number => index + ((patched.readInt32LE(littleArcBridgeOffset + index * 4) << 8) >> 13);
-    expect([4, 14, 23, 28, 33, 42].map(near)).toEqual([22, 22, 25, 34, 24, 56]);
+    expect([4, 14, 23, 28, 30, 40, 61].map(near)).toEqual([22, 22, 25, 32, 24, 47, 65]);
     const named = (index: number): string => {
       const start = littleArcBridgeOffset + near(index) * 4;
       return patched.toString("ascii", start, patched.indexOf(0, start));
     };
-    expect([named(1), named(25), named(39)]).toEqual([littleArcDecisionName, littleArcReplaceName, littleArcPlaceName]);
+    expect([1, 25, 37, 55].map(named)).toEqual([littleArcDecisionName, littleArcReplaceName, littleArcCloseName, littleArcFrameName]);
     const mod = readFileSync(join(import.meta.dir, "../mods/hello/ArcMod.m"), "utf8");
-    for (const name of [littleArcDecisionName, littleArcReplaceName, littleArcPlaceName]) expect(mod).toMatch(new RegExp(`visibility\\("default"\\), used\\)\\) (long|void) ${name}\\(`));
+    for (const name of [littleArcDecisionName, littleArcReplaceName, littleArcCloseName, littleArcFrameName]) expect(mod).toMatch(new RegExp(`visibility\\("default"\\), used\\)\\) (long|void|NSRect) ${name}\\(`));
     expect(original.subarray(littleArcBridgeOffset, littleArcBridgeOffset + littleArcBridge.length).every((byte) => byte === 0)).toBe(true);
     // In __TEXT's file-backed padding: after the last section (__eh_frame ends 0x41526d8), before the segment's end.
     expect(littleArcBridgeOffset).toBeGreaterThanOrEqual(0x41526d8);
