@@ -220,7 +220,7 @@ Some things stay possible, because Claude couldn't work on your sites without th
   such as Zoom are ignored, but a page can get around that. Without asking you, it can start a new message in your mail
   app, and open any app you chose **Always open** for on that site. It can also make ArcMod ask on your window whether to
   open an app. If you see that question and didn't click such a link yourself, choose **Cancel**. Later versions refuse
-  this, unless you've just clicked in that tab yourself.
+  this unless you've just clicked in that tab yourself, except in a page that Claude opens in a new window.
 - **Claude can upload any file from the folder you started it in,** including hidden ones such as `.env`. It can't upload
   files from anywhere else. If you started it in your home folder, it can't upload any of those files.
 
