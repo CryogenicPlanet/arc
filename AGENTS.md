@@ -51,5 +51,6 @@
   keeping its layout and the "Updated" date): add new ones; when you fix one, tick it and strike
   it through with the fixing commits so it stays as history. Comment only for big updates, and
   don't keep separate status lists in docs. Record findings, evidence and
-  validation limits in `notes/`. Passing binary tests
+  validation limits in `notes/`. Every crash or broken feature gets its own short page in
+  `incidents/`; `incidents/README.md` says how to write one. Passing binary tests
   does not prove every shortcut works; separate source checks from live results.

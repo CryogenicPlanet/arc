@@ -1,0 +1,45 @@
+# Live test runs
+
+What the live tests (`tools/live/`) last covered. For what broke and why, see [incidents](../incidents/README.md).
+
+## Full runs
+
+| Date | Version | Engine | App changes | Passed | Failed |
+|---|---|---|---|---|---|
+| 2026-12-22 | v0.2.4 | `4C4C4447-5555-3144-A158-86B20768851E` | `b10b3ea1c67e2203` | 616 | 0 |
+| 2026-12-16 | everyday app, 22:47 | `4C4C448C-5555-3144-A16A-428E631FC51D` | `4c57ecc74aa2a61a` | 449 | 0 |
+| 2026-12-16 | everyday app, 18:52 | `4C4C44AF-5555-3144-A1D0-CC7EA26F508D` | not recorded | 443 | 0 |
+
+The Google sign-in check passed too in the first two.
+
+The v0.2.4 run before this one had 3 failures, because a test extension answered after the 6 s limit on a busy Mac. An engine without the fixes was just as late. The limit is 20 s now.
+
+## What they don't cover
+
+- Bluetooth and serial ports, because macOS asks a person first.
+- Hidden buttons on Chromium's own pages.
+- Anything that needs a real account.
+- An infobar that is already showing when an extension moves its tab.
+- Reopening a private window from an extension right after the last one closed.
+
+The tests need an unlocked Mac, because they look at the windows.
+
+Arc's own engine quits in some of them: an extension's pop-up, private, or sign-in window, `chrome://app-settings`, and `chrome://tab-search.top-chrome`.
+
+## Known, and left as it is
+
+| What | Why |
+|---|---|
+| An extension's pop-up and web sign-in windows are drawn by Chrome | They have a size and no sidebar, which Arc's windows don't offer. Arc's engine quits when an extension opens one |
+| Quitting with unsaved Developer Tools edits doesn't ask | Arc's engine doesn't ask either |
+
+## At each Chromium update
+
+Search again for `BrowserView::GetBrowserViewForBrowser`, `BrowserElementsViews::From`, `SidePanelUI::From`, `GetActiveTab()->`, and `NotFatalUntil::M<new version>`. The last one turns warnings into crashes.
+
+## Smaller things closed without an incident
+
+- **Scrolling in incognito** (2026-12-17): reported, never reproduced. A long local page scrolled the same in both kinds of window. Real sites and a hand on a trackpad weren't tested.
+- **Archive Tab after selecting a background tab** (2026-12-21): works, and has a check.
+- **Agents followed your selected tab** (2026-12-21): Computer Use drives Arc's window, so it shares your selection. ArcMod's agent tools and Playwright address each page directly, and have a check.
+- **Camera, microphone, and thumbnails** (2026-12-21): the engine reports the first camera and microphone states, and takes a tab's thumbnail when its window is covered, as Arc's does.

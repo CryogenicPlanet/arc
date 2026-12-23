@@ -180,6 +180,7 @@ const freePort = async (): Promise<void> => {
   process.kill(Number(pid), "SIGKILL");
   if (await waitFor(() => portOwner() === "" ? true : undefined, 10) === undefined) throw new Error(`an earlier test app (${pid}) still holds port ${port}`);
 };
+const running: { pid: number | undefined } = { pid: undefined }; // the test app that start() last started
 export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean>>; readonly link?: string; readonly googleUpdates?: boolean } = {}, tries = 3): Promise<void> => {
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
@@ -208,17 +209,22 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   // Without the port, as the everyday app runs: only a window to wait for, and the checks can't use the page protocol.
   if (options.debuggingPort === false) {
     if (await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 25) === undefined) throw new Error("the test build didn't open a window");
+    running.pid = processId();
     await Bun.sleep(1500);
     await probe({ do: "focus" });
     return;
   }
   // A window restored with only pinned tabs has no loaded page yet, so this asks for the port, not for pages.
   const answers = async (): Promise<boolean> => await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) }).then((reply) => reply.ok, () => false);
-  const ready = await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") && await answers() ? true : undefined, 25);
+  const opened = Date.now();
+  const gone = (): boolean => Date.now() > opened + 3000 && processId() === undefined;
+  const ready = await waitFor<boolean>(async () => gone() ? false : (await windows()).some((window) => window.class === "Arc.BrowserWindow") && await answers() ? true : undefined, 25);
+  if (ready === false) throw new Error(`the browser quit while it was starting${lastError()}`);
   // Right after an earlier test app was killed, the next one sometimes can't open the port. That says nothing about the
   // browser, so try again. No window while the port is open is a real failure.
   if (ready === undefined && tries > 1 && processId() !== undefined && portOwner() === "") return await start(options, tries - 1);
   if (ready === undefined) throw new Error(`the test build didn't open a window (${processId() === undefined ? "it isn't running" : `it has ${(await windows()).length} windows and ${(await targets()).length} pages`})`);
+  running.pid = processId();
   await Bun.sleep(1500);
   await probe({ do: "focus" });
   const browser = await browserPage();
@@ -258,17 +264,19 @@ export const closeTab = async (target: Target): Promise<void> => { await fetch(`
 
 // Chromium's own words. Optimized engines leave them out, so use an ordinary build to read them.
 const lastError = (): string => {
-  const line = existsSync(appLog) ? readFileSync(appLog, "utf8").split("\n").findLast((text) => /:FATAL:|[Cc]heck failed|NOTREACHED/.test(text)) : undefined;
+  const line = existsSync(appLog) ? readFileSync(appLog, "utf8").split("\n").findLast((text) => /:FATAL:|[Cc]heck failed|NOTREACHED|Fatal error:/.test(text)) : undefined;
   return line === undefined ? "" : `: ${line.slice(0, 220)}`;
 };
 // Runs one step and says whether the browser survived it. `check` looks at the result and returns what is wrong, if anything.
 export const watch = async (name: string, step: () => Promise<string | undefined>): Promise<Result> => {
-  const pid = processId();
   const reports = reportCount();
   const wrong = await step().catch((error: unknown) => `the check itself failed: ${error instanceof Error ? error.message : String(error)}`);
   await Bun.sleep(300);
-  if (processId() !== pid) return { name, outcome: "crash", detail: `the browser quit${lastError()}` };
-  if (await probe({ do: "windows" }, 8) === undefined) return { name, outcome: processId() === pid ? "stuck" : "crash", detail: "the app stopped answering" };
+  // Also if it was gone before the step, as after a launch that failed. A step may start it again itself.
+  const alive = (): boolean => running.pid !== undefined && processId() === running.pid;
+  const quitted: Result = { name, outcome: "crash", detail: `the browser quit${lastError()}${wrong === undefined ? "" : `; ${wrong}`}` };
+  if (!alive()) return quitted;
+  if (await probe({ do: "windows" }, 8) === undefined) return alive() ? { name, outcome: "stuck", detail: "the app stopped answering" } : quitted;
   if (reportCount() > reports) return { name, outcome: "report", detail: `kept running, but Chromium reported an error${lastError()}${wrong === undefined ? "" : `; ${wrong}`}` };
   return wrong === undefined ? { name, outcome: "pass", detail: "" } : { name, outcome: "wrong", detail: wrong };
 };
@@ -352,7 +360,7 @@ export const useProfile = async (name: string): Promise<void> => {
   await start({ keepData: true });
 };
 // Gives a fresh test profile a second, empty space with this name, then starts again with it.
-export const addSpace = async (title: string): Promise<void> => {
+export const addEmptySpace = async (title: string): Promise<void> => {
   await start();
   await quit();
   const file = join(data, "StorableSidebar.json");
@@ -369,6 +377,30 @@ export const addSpace = async (title: string): Promise<void> => {
   };
   writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")))));
   await start({ keepData: true });
+};
+// Adds a Space called "Work" that uses this Chromium profile, as Arc saves one. Only while the app isn't running.
+export const addSpace = (profileName: string): void => {
+  const file = join(data, "StorableSidebar.json");
+  const profile = { custom: { _0: { machineID: output(["defaults", "read", bundleId, "machineID"]), directoryBasename: profileName } } };
+  const [space, pinned, unpinned, favorites] = [1, 2, 3, 4].map(() => crypto.randomUUID().toUpperCase());
+  const container = (id: string | undefined, containerType: Json): readonly Json[] => [id ?? "", { id: id ?? "", childrenIds: [], data: { itemContainer: { containerType } }, isUnread: false, createdAt: 0, parentID: null, title: null, originatingDevice: crypto.randomUUID().toUpperCase() }];
+  const own = {
+    id: space, title: "Work", profile, customInfo: { iconType: { icon: "planet" } }, containerIDs: ["unpinned", unpinned, "pinned", pinned],
+    newContainerIDs: [{ pinned: {} }, pinned, { unpinned: { _0: { shared: {} } } }, unpinned],
+  };
+  const change = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(change);
+    if (!isRecord(value)) return value;
+    const { items, spaces, topAppsContainerIDs: tops } = value;
+    if (!Array.isArray(items) || !Array.isArray(spaces) || !Array.isArray(tops)) return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, change(inner)]));
+    return {
+      ...value, spaces: [...spaces, space, own], topAppsContainerIDs: [...tops, profile, favorites],
+      items: [...items, ...[pinned, unpinned].flatMap((id) => container(id, { spaceItems: { _0: space ?? "" } })), ...container(favorites, { topApps: { _0: profile } })],
+    };
+  };
+  const sidebar: unknown = JSON.parse(readFileSync(file, "utf8"));
+  // Only what this Mac shows; the rest of the file is for Arc's sync.
+  writeFileSync(file, JSON.stringify(isRecord(sidebar) ? { ...sidebar, sidebar: change(sidebar.sidebar) } : sidebar));
 };
 // Opens an address the way another app does, which Arc shows in a Little Arc window.
 // By path: a Mac that keeps other copies of the test build (same bundle id) may hand the link to one of those.

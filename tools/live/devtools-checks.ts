@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Group } from "./checks";
 import type { Result } from "./results";
-import { addSpace, attach, closeTab, openFromOutside, openTab, probe, quit, start, targets, tell, userData, waitFor, watch, windows, type Page, type Target } from "./harness";
+import { addEmptySpace, attach, closeTab, openFromOutside, openTab, probe, quit, start, targets, tell, userData, waitFor, watch, windows, type Page, type Target } from "./harness";
 
 type Shown = Page & { readonly target: Target };
 type Helpers = {
@@ -471,7 +471,7 @@ export const devToolsGroups = ({ withPlaces, selectTab, shownPage, rightClick, a
       const everywhere = await boxes("Arc.BrowserWindow");
       return everywhere.length === 4 && everywhere.some((box) => near(box.width, 400)) && (await engineTargets(frontendPage)).length === 1 ? undefined : `the windows show ${print(everywhere)}`;
     }));
-    await addSpace("Second");
+    await addEmptySpace("Second");
     report(await watch("DevTools and its device mode are still there after a look at another space", async () => {
       const mark = await opened(site.url);
       const id = await tell("tell front window to get id of active tab");
