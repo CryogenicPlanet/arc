@@ -909,25 +909,44 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     await closeTab(page.target);
     return asked !== "entered" ? `the page was told: ${String(asked)}` : !full ? "the window isn't full screen" : !filled ? "the video doesn't fill the screen" : left === undefined ? "the window stayed full screen" : undefined;
   }), start);
-  // Netflix and Spotify play in Safari's engine over the tab (mods/local/SafariStreaming.m). The test page stands in for them.
-  await start({ settings: { ArcModStreamingTestSite: true } });
-  report(await watch("Netflix and Spotify open in Safari's engine inside the tab, and leave it for other sites", async () => {
-    const safari = async (): Promise<boolean> => ((await probe({ do: "views", match: "WKWebView" }))?.views as { width: number; height: number }[] | undefined ?? [])
-      .some((view) => view.width > 300 && view.height > 300);
-    const away = encodeURIComponent(`http://localhost:${new URL(site.url).port}/color/20c040`);
-    await tell(`tell front window to make new tab with properties {URL:"${site.url}/color/20c0a0?stream&safari=a020c0&to=${away}"}`);
-    if (await waitFor(async () => await safari() ? true : undefined, 15) === undefined) return "no Safari view over the tab";
-    // Safari's engine gets its own color, so this sees which engine is on top.
-    if (!await onScreen("a020c0", 0.5)) return "the Safari view isn't on top of the tab";
-    await probe({ do: "webkit", script: "document.getElementById('a').click()" });
-    if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after a link to another site";
-    if (!await onScreen("20c040", 0.5)) return "the other site doesn't show after the link";
-    await tell(`set URL of active tab of front window to "${site.url}/color/20c0a0?stream&safari=a020c0"`);
-    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 15) === undefined) return "the Safari view didn't come back for the site";
-    await tell(`set URL of active tab of front window to "${site.url}/color/20c040"`);
-    if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after the tab went to another site";
-    return await onScreen("20c040", 0.5) ? undefined : "the other site doesn't show after the Safari view left";
-  }));
+  // DRM video (Netflix, Spotify and others) needs Chromium's Widevine module, which only Google-branded builds have
+  // unless the engine is built with enable_widevine. Chromium downloads the module itself; the build has to list it.
+  await steadily(report, await watch("protected video: the Widevine module is part of the engine", async () => {
+    const page = await openTab("chrome://components");
+    const listed = await waitFor(async () => String(await page.evaluate("document.body.innerText")).includes("Widevine Content Decryption Module") ? true : undefined, 8);
+    page.close();
+    await closeTab(page.target);
+    return listed === true ? undefined : "chrome://components doesn't list the Widevine module, so DRM video can't play";
+  }), start);
+  await steadily(report, await watch("picture in picture", async () => {
+    const page = await openTab(`${site.url}/film`);
+    await pageClick(page);
+    const asked = await page.evaluate("v.play().then(()=>v.requestPictureInPicture()).then(()=>'entered',String)");
+    const picture = await waitFor(async () => (await shows("e02080")).find((seen) => !seen.window.includes("Arc.BrowserWindow") && seen.part >= 0.6), 8);
+    await page.evaluate("document.exitPictureInPicture().catch(()=>0)");
+    page.close();
+    await closeTab(page.target);
+    return asked !== "entered" ? `the page was told: ${String(asked)}` : picture === undefined ? "no window is filled with the video" : undefined;
+  }), start);
+  await steadily(report, await watch("Little Arc, then move the page to the sidebar", async () => {
+    openFromOutside(`${site.url}/color/20c0c0`);
+    if (!await onScreen("20c0c0", 0.4, "LittleBrowserWindow")) return "Little Arc doesn't show the page";
+    const sent = await probe({ do: "send", window: "Arc.LittleBrowserWindow", command: "openInCurrentSpace:" });
+    if (sent?.sent !== true && sent?.sent !== 1) return "Little Arc has no \"open in space\" command";
+    return await onScreen("20c0c0", 0.3, "Arc.BrowserWindow") ? undefined : "the page isn't in the main window";
+  }), start);
+  await start();
+  await steadily(report, await watch("close the last window, then click the Dock icon", async () => {
+    await tell("close front window");
+    await Bun.sleep(4000);
+    if ((await windows()).some((window) => window.class === "Arc.BrowserWindow")) return "the window didn't close";
+    await tell("reopen");
+    const back = await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 8);
+    return back === true ? undefined : "no window opened";
+  }), start);
+} };
+
+const protectedMedia: Group = { name: "protected media", run: async (site, report) => {
   await start();
   const offer = async (seconds: number): Promise<Window | undefined> =>
     await waitFor(async () => (await windows()).find((window) => /Alert|Sheet/.test(window.class) && window.title === ""), seconds);
@@ -939,16 +958,6 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     page.close();
     return outcome === "done" ? undefined : `the ${mode} page didn't finish: ${outcome ?? "no answer"}`;
   };
-  report(await watch("protected media that plays, is skipped or isn't used by a player gets no offer of Safari's engine", async () => {
-    for (const mode of ["plays", "skip", "unused", "qualities"]) {
-      const broken = await drm(mode);
-      if (broken !== undefined) return broken;
-      if (await offer(5) !== undefined) return `the ${mode} page was offered Safari's engine`;
-    }
-    const embed = await drm("refuse", "embed");
-    if (embed !== undefined) return embed;
-    return await offer(8) === undefined ? undefined : "a page was offered Safari's engine because an embed from another site failed";
-  }));
   report(await watch("a site whose protected media is refused is offered Safari's engine, and stays there", async () => {
     const broken = await drm("refuse");
     if (broken !== undefined) return broken;
@@ -958,6 +967,17 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (!await onScreen("a020c0", 0.5)) return "the page isn't in Safari's engine after accepting";
     const kept = record();
     return /layer = safari/.test(kept) && /why = picked/.test(kept) ? undefined : `the answer wasn't kept: ${kept}`;
+  }));
+  await start();
+  report(await watch("protected media that plays, is skipped or isn't used by a player gets no offer of Safari's engine", async () => {
+    for (const mode of ["plays", "skip", "unused", "qualities"]) {
+      const broken = await drm(mode);
+      if (broken !== undefined) return broken;
+      if (await offer(5) !== undefined) return `the ${mode} page was offered Safari's engine`;
+    }
+    const embed = await drm("refuse", "embed");
+    if (embed !== undefined) return embed;
+    return await offer(8) === undefined ? undefined : "a page was offered Safari's engine because an embed from another site failed";
   }));
   await start();
   report(await watch("a site whose player gives up on its licenses is offered Safari's engine", async () =>
@@ -994,6 +1014,19 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     return kept === "nothing" ? undefined : `it was saved: ${kept}`;
   }));
   await start({ settings: { ArcModStreamingTestService: true } });
+  report(await watch("a choice in Settings replaces where an incognito tab had moved", async () => {
+    await probe({ do: "press", item: "File > New Incognito Window" });
+    await Bun.sleep(2500);
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/drm?mode=refuse"}`);
+    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 25) === undefined) return "the page didn't move to Safari's engine";
+    await probe({ do: "pick way", service: "127.0.0.1", way: 1 });
+    const shown = async (): Promise<boolean> => ((await probe({ do: "views", match: "ArcModStreamView" }))?.views as unknown[] | undefined ?? []).length > 0;
+    if (await waitFor(async () => await shown() ? undefined : true, 6) === undefined) return "it stayed in Safari's engine after the normal tab was picked";
+    // The normal tab is refused again. What someone picked is only left when they say so.
+    if (await offer(15) === undefined) return "no offer after the license was refused again";
+    return await shown() ? "it moved back by itself" : undefined;
+  }));
+  await start({ settings: { ArcModStreamingTestService: true } });
   // A slow connection or an ended sign-in looks the same.
   report(await watch("a streaming service that just gets no license asks, and doesn't move by itself", async () =>
     await drm("silent") ?? (await offer(18) === undefined ? "no offer" : await onScreen("a020c0", 0.5) ? "it moved without asking" : undefined)));
@@ -1004,42 +1037,25 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (await offer(8) === undefined) return "no offer";
     return /layer = safari/.test(record()) ? "it moved without asking" : undefined;
   }));
-  await start();
-  // DRM video (Netflix, Spotify and others) needs Chromium's Widevine module, which only Google-branded builds have
-  // unless the engine is built with enable_widevine. Chromium downloads the module itself; the build has to list it.
-  await steadily(report, await watch("protected video: the Widevine module is part of the engine", async () => {
-    const page = await openTab("chrome://components");
-    const listed = await waitFor(async () => String(await page.evaluate("document.body.innerText")).includes("Widevine Content Decryption Module") ? true : undefined, 8);
-    page.close();
-    await closeTab(page.target);
-    return listed === true ? undefined : "chrome://components doesn't list the Widevine module, so DRM video can't play";
-  }), start);
-  await steadily(report, await watch("picture in picture", async () => {
-    const page = await openTab(`${site.url}/film`);
-    await pageClick(page);
-    const asked = await page.evaluate("v.play().then(()=>v.requestPictureInPicture()).then(()=>'entered',String)");
-    const picture = await waitFor(async () => (await shows("e02080")).find((seen) => !seen.window.includes("Arc.BrowserWindow") && seen.part >= 0.6), 8);
-    await page.evaluate("document.exitPictureInPicture().catch(()=>0)");
-    page.close();
-    await closeTab(page.target);
-    return asked !== "entered" ? `the page was told: ${String(asked)}` : picture === undefined ? "no window is filled with the video" : undefined;
-  }), start);
-  await steadily(report, await watch("Little Arc, then move the page to the sidebar", async () => {
-    openFromOutside(`${site.url}/color/20c0c0`);
-    if (!await onScreen("20c0c0", 0.4, "LittleBrowserWindow")) return "Little Arc doesn't show the page";
-    const sent = await probe({ do: "send", window: "Arc.LittleBrowserWindow", command: "openInCurrentSpace:" });
-    if (sent?.sent !== true && sent?.sent !== 1) return "Little Arc has no \"open in space\" command";
-    return await onScreen("20c0c0", 0.3, "Arc.BrowserWindow") ? undefined : "the page isn't in the main window";
-  }), start);
-  await start();
-  await steadily(report, await watch("close the last window, then click the Dock icon", async () => {
-    await tell("close front window");
-    await Bun.sleep(4000);
-    if ((await windows()).some((window) => window.class === "Arc.BrowserWindow")) return "the window didn't close";
-    await tell("reopen");
-    const back = await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 8);
-    return back === true ? undefined : "no window opened";
-  }), start);
+  // Netflix and Spotify play in Safari's engine over the tab (mods/local/SafariStreaming.m). The test page stands in for them.
+  await start({ settings: { ArcModStreamingTestSite: true } });
+  report(await watch("Netflix and Spotify open in Safari's engine inside the tab, and leave it for other sites", async () => {
+    const safari = async (): Promise<boolean> => ((await probe({ do: "views", match: "WKWebView" }))?.views as { width: number; height: number }[] | undefined ?? [])
+      .some((view) => view.width > 300 && view.height > 300);
+    const away = encodeURIComponent(`http://localhost:${new URL(site.url).port}/color/20c040`);
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/color/20c0a0?stream&safari=a020c0&to=${away}"}`);
+    if (await waitFor(async () => await safari() ? true : undefined, 15) === undefined) return "no Safari view over the tab";
+    // Safari's engine gets its own color, so this sees which engine is on top.
+    if (!await onScreen("a020c0", 0.5)) return "the Safari view isn't on top of the tab";
+    await probe({ do: "webkit", script: "document.getElementById('a').click()" });
+    if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after a link to another site";
+    if (!await onScreen("20c040", 0.5)) return "the other site doesn't show after the link";
+    await tell(`set URL of active tab of front window to "${site.url}/color/20c0a0?stream&safari=a020c0"`);
+    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 15) === undefined) return "the Safari view didn't come back for the site";
+    await tell(`set URL of active tab of front window to "${site.url}/color/20c040"`);
+    if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after the tab went to another site";
+    return await onScreen("20c040", 0.5) ? undefined : "the other site doesn't show after the Safari view left";
+  }));
 } };
 
 // FairPlay plays in a window of the engine's far off the screen. Nothing may take it for one of the app's windows.
@@ -1714,7 +1730,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, copying, screens, playerWindow, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions];
+export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, copying, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

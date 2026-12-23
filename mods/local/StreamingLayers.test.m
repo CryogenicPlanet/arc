@@ -102,6 +102,22 @@ int main(void) {
 		[defaults removeObjectForKey:kOldKeptKey];
 		expect([with(defaults, @"1") stateOf:@"hulu.com" fairPlay:NO safari:YES].why == ArcModLayerBuiltIn, @"a reset in an older version counts too");
 
+		// A part of Netflix or Spotify is the service.
+		[layers reset];
+		[layers pick:ArcModLayerTab for:@"open.spotify.com"];
+		expect([layers stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerTab && [[layers recordFor:@"open.spotify.com"] isEqual:@"spotify.com"] && layers.services.count == 2, @"open.spotify.com is saved as spotify.com");
+		expect([ArcModSavedName(@"notspotify.com") isEqual:@"notspotify.com"] && [ArcModSavedName(@"play.hbomax.com") isEqual:@"play.hbomax.com"], @"other names stay");
+		[layers reset];
+		[defaults setObject:@[@"netflix.com"] forKey:kOldSafariKey];
+		[defaults setObject:@[@"spotify.com", @"open.spotify.com"] forKey:kOldKeptKey];
+		layers = with(defaults, @"1");
+		expect([layers stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerTab && ![[layers services] containsObject:@"open.spotify.com"], @"also from the old lists");
+		[layers reset];
+		[defaults setObject:@[@"netflix.com", @"spotify.com", @"open.spotify.com"] forKey:kOldSafariKey];
+		layers = with(defaults, @"1");
+		expect([layers stateOf:@"spotify.com" fairPlay:YES safari:YES].why == ArcModLayerBuiltIn && layers.services.count == 2, @"where being on the list for Safari's engine is nothing special");
+		[layers reset];
+
 		// The closest record.
 		[layers pick:ArcModLayerSafari for:@"apple.com"];
 		[layers pick:ArcModLayerTab for:@"play.hbomax.com"];

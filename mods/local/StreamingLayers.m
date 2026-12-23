@@ -15,6 +15,19 @@ static NSString *const kOldSafariKey = @"ArcModSafariStreamingSites", *const kOl
 
 // They refuse Arc Engine's Widevine, so they never start with it by themselves.
 static NSArray<NSString *> *ArcModBuiltIn(void) { return @[@"netflix.com", @"spotify.com"]; }
+NSString *ArcModSavedName(NSString *site) {
+	for (NSString *service in ArcModBuiltIn())
+		if ([site.lowercaseString hasSuffix:[@"." stringByAppendingString:service]]) return service;
+	return site;
+}
+
+static NSArray<NSString *> *ArcModSavedNames(id sites) {
+	NSMutableArray *names = [NSMutableArray new];
+	for (id site in [sites isKindOfClass:NSArray.class] ? sites : @[])
+		if ([site isKindOfClass:NSString.class]) [names addObject:ArcModSavedName(site)];
+	return names;
+}
+
 static NSDictionary<NSString *, NSNumber *> *ArcModLayerNames(void) {
 	return @{@"tab": @(ArcModLayerTab), @"fairplay": @(ArcModLayerFairPlay), @"safari": @(ArcModLayerSafari)};
 }
@@ -76,10 +89,10 @@ ArcModLayer ArcModLayerAfter(ArcModLayer layer, NSSet<NSNumber *> *tried, BOOL f
 // What the old lists say about a site: Safari's engine, the normal tab, or nothing. For the built-in ones, being on the
 // list for Safari's engine is nothing special, and an old list without one says that it was taken off.
 static ArcModLayer ArcModOldChoice(NSDictionary *lists, NSString *site) {
-	NSArray *safari = lists[@"safari"], *kept = lists[@"kept"];
+	NSArray *safari = ArcModSavedNames(lists[@"safari"]), *kept = ArcModSavedNames(lists[@"kept"]);
 	BOOL builtIn = [ArcModBuiltIn() containsObject:site];
 	if ([safari containsObject:site]) return builtIn ? ArcModLayerNone : ArcModLayerSafari;
-	return [kept containsObject:site] || (builtIn && safari) ? ArcModLayerTab : ArcModLayerNone;
+	return [kept containsObject:site] || (builtIn && lists[@"safari"]) ? ArcModLayerTab : ArcModLayerNone;
 }
 
 - (NSDictionary<NSString *, NSArray<NSString *> *> *)oldLists {
@@ -89,8 +102,9 @@ static ArcModLayer ArcModOldChoice(NSDictionary *lists, NSString *site) {
 	return lists;
 }
 
-// At start. What someone changed in an older version since this one last wrote the lists is a choice. The first time that
-// is everything on them: a site someone added and one that ArcMod moved there look the same.
+// At start. What changed on the lists in an older version, since this one last wrote them, counts as a choice. That includes
+// a site that the older version moved there by itself, because the lists don't say who put it there. The first time, it's
+// everything on them.
 - (void)takeOver {
 	id saved = [_defaults objectForKey:kSeenKey];
 	NSDictionary *seen = [saved isKindOfClass:NSDictionary.class] ? saved : nil, *now = [self oldLists];
@@ -100,7 +114,7 @@ static ArcModLayer ArcModOldChoice(NSDictionary *lists, NSString *site) {
 	NSMutableSet *sites = [NSMutableSet setWithArray:ArcModBuiltIn()];
 	for (NSDictionary *lists in @[seen ?: @{}, now])
 		for (NSString *list in @[@"safari", @"kept"])
-			if ([lists[list] isKindOfClass:NSArray.class]) [sites addObjectsFromArray:lists[list]];
+			[sites addObjectsFromArray:ArcModSavedNames(lists[list])];
 	for (NSString *site in sites) {
 		ArcModLayer choice = ArcModOldChoice(now, site);
 		if (choice != ArcModOldChoice(seen ?: @{}, site)) [self save:site layer:choice why:ArcModLayerPicked];
@@ -143,6 +157,7 @@ static ArcModLayer ArcModOldChoice(NSDictionary *lists, NSString *site) {
 }
 
 - (void)pick:(ArcModLayer)layer for:(NSString *)service {
+	service = ArcModSavedName(service);
 	[self save:service layer:layer why:ArcModLayerPicked];
 	[self tellOlderVersions:layer for:service];
 }

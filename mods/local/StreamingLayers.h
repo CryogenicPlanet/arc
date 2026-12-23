@@ -20,6 +20,10 @@ typedef NS_ENUM(NSInteger, ArcModLayerWhy) {
 @property(nonatomic, readonly) ArcModLayerWhy why;
 @end
 
+// The name that a site is saved under. A part of Netflix or Spotify, as open.spotify.com, is the service itself: the engine
+// knows no smaller parts.
+NSString *ArcModSavedName(NSString *site);
+
 // What is saved for each service. The defaults are the app's; tests bring their own. `engine` names the running engine.
 @interface ArcModStreamingLayers : NSObject
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults engine:(NSString *)engine;

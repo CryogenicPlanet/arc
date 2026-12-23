@@ -503,6 +503,12 @@ static NSDictionary *answer(NSDictionary *request) {
       if (window.visible && [window.title isEqual:request[@"window"]] && (pressButton(window, request[@"title"], 0) || clickButton(window.contentView, request[@"title"]))) return @{@"pressed": @YES};
     return @{@"pressed": @NO};
   }
+  // The services that the engine can play with FairPlay, and those that the app has a row for.
+  if ([action isEqual:@"services"]) {
+    NSArray *(*engine)(void) = dlsym(RTLD_DEFAULT, "ArcModFairPlayServices");
+    id (*app)(void) = dlsym(RTLD_DEFAULT, "ArcModLayers");
+    return engine && app ? @{@"engine": engine(), @"app": [app() valueForKey:@"services"]} : @{};
+  }
   // What the menu of a service in Settings does: 0 automatic, 1 normal tab, 2 as Safari, 3 Safari's engine.
   if ([action isEqual:@"pick way"]) {
     void (*pick)(NSInteger, NSString *) = dlsym(RTLD_DEFAULT, "ArcModPickLayer");

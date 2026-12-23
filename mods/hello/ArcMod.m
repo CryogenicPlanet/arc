@@ -1257,7 +1257,7 @@ static NSView *ArcModStreamingRows(void) {
 	NSStackView *buttons = [NSStackView stackViewWithViews:@[ArcModSettingsButton(@"Add a Site…", @selector(addStreamingSite:), ArcModSafariStreamingAvailable()),
 		ArcModSettingsButton(@"Reset", @selector(resetStreamingSites:), ArcModSafariStreamingAvailable())]];
 	buttons.spacing = 6;
-	[rows addObject:ArcModSettingsRow(@"Other sites", @"They start in the normal tab. If one doesn't start playing, ArcMod asks before it uses Safari's engine; only a few known video and music services move by themselves. Reset removes the choices you made here.", buttons)];
+	[rows addObject:ArcModSettingsRow(@"Other sites", @"They start in the normal tab. If one doesn't start playing, ArcMod asks before it uses Safari's engine; only a few known video and music services move by themselves. Open tabs follow when you reload them. Reset removes the choices you made here.", buttons)];
 	return ArcModSettingsGroup(rows);
 }
 

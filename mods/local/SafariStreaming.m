@@ -30,6 +30,7 @@ static const void *kPendingKey = &kPendingKey;
 static const void *kIncognitoKey = &kIncognitoKey;
 static const void *kUnofferedKey = &kUnofferedKey;
 static const void *kVisitKey = &kVisitKey;
+static const void *kPlayedKey = &kPlayedKey;
 NSString *const ArcModFairPlayKey = @"ArcModFairPlay";
 
 // The engine's methods, as they were before ArcMod's hooks, so ArcMod's own calls don't come back through them.
@@ -213,6 +214,12 @@ static void ArcModForgetMoves(NSString *service) {
 static ArcModVisit *ArcModVisitOf(id contents, NSURL *url) {
 	ArcModVisit *visit = objc_getAssociatedObject(contents, kVisitKey);
 	return visit && [visit.service isEqualToString:ArcModRecordNameOf(url)] ? visit : nil;
+}
+
+// Protected media got a working key in this tab, on the site it shows.
+static BOOL ArcModHasPlayed(id contents, NSURL *url) {
+	NSString *site = objc_getAssociatedObject(contents, kPlayedKey);
+	return site && [site isEqualToString:ArcModRecordNameOf(url)];
 }
 
 static ArcModServiceState *ArcModStateOf(NSURL *url) {
@@ -660,6 +667,10 @@ NSString *ArcModLayerTitle(ArcModLayer layer) {
 	return layer == ArcModLayerTab ? @"Normal Tab" : layer == ArcModLayerFairPlay ? @"Normal Tab, as Safari" : layer == ArcModLayerSafari ? @"Safari's Engine" : @"Automatic";
 }
 
+static NSString *ArcModFailure(id contents, NSURL *url) {
+	return [NSString stringWithFormat:ArcModHasPlayed(contents, url) ? @"Something on %@ didn't play" : @"%@ didn't start playing", ArcModServiceTitle(ArcModRecordNameOf(url))];
+}
+
 // Starts over, as if the tab had just come to the site.
 static void ArcModTryAgain(id contents) {
 	NSURL *url = ArcModSend(contents, @"url");
@@ -687,7 +698,7 @@ static void ArcModNothingWorked(id contents, NSURL *url) {
 	if ([visit.tried containsObject:@(ArcModLayerSafari)]) [ways addObject:@"Safari's engine"];
 	NSString *list = ways.count < 2 ? ways.firstObject ?: @"this tab" : [NSString stringWithFormat:@"%@ and %@", [[ways subarrayWithRange:NSMakeRange(0, ways.count - 1)] componentsJoinedByString:@", "], ways.lastObject];
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = [NSString stringWithFormat:@"%@ didn't start playing", ArcModServiceTitle(visit.service)];
+	alert.messageText = ArcModFailure(contents, url);
 	alert.informativeText = [NSString stringWithFormat:@"ArcMod tried %@. The site itself, your account or your connection may be the reason, so it may work later.", list];
 	[alert addButtonWithTitle:@"Try Again"];
 	[alert addButtonWithTitle:@"OK"];
@@ -748,7 +759,7 @@ static void ArcModOfferNext(id contents, NSURL *url) {
 		return;
 	}
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = [NSString stringWithFormat:@"%@ didn't start playing", ArcModServiceTitle(site)];
+	alert.messageText = ArcModFailure(contents, url);
 	NSString *why = ArcModLayerOf(contents, url) == ArcModLayerFairPlay ? @"The connection or the site itself may be the reason. "
 		: @"The site may only play in browsers that Google has signed. ";
 	alert.informativeText = [NSString stringWithFormat:@"%@%@\n\nYou can change this in Settings → ArcMod.", why, next == ArcModLayerFairPlay
@@ -796,6 +807,7 @@ static void ArcModProtectedMediaReported(id contents, BOOL played, NSDictionary 
 	BOOL service = ArcModServiceOf(url) != nil;
 	ArcModServiceState *state = ArcModStateOf(url);
 	if (played) {
+		objc_setAssociatedObject(contents, kPlayedKey, ArcModRecordNameOf(url), OBJC_ASSOCIATION_COPY_NONATOMIC);
 		if (from == ArcModLayerTab && service && state.why == ArcModLayerBuiltIn && !ArcModIsIncognito(ArcModContextOf(contents)))
 			[ArcModLayers() learn:ArcModLayerTab why:ArcModLayerPlayed for:ArcModRecordNameOf(url)];
 		return;
@@ -816,7 +828,10 @@ static void ArcModProtectedMediaReported(id contents, BOOL played, NSDictionary 
 	if (!service || !(ArcModHostIs(host, @[service]) || (ArcModIsTestSite(page) && [host isEqualToString:page.host]))) return;
 	// A key that works, for this track or the next, takes the failure back.
 	NSInteger turn = ++self.turn;
-	if (![message.body isEqual:@"refused"]) return;
+	if (![message.body isEqual:@"refused"]) {
+		objc_setAssociatedObject(tab, kPlayedKey, service, OBJC_ASSOCIATION_COPY_NONATOMIC);
+		return;
+	}
 	__weak ArcModMediaReports *weakSelf = self;
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
 		ArcModMediaReports *reports = weakSelf;
@@ -888,6 +903,7 @@ static void ArcModStreamingLayersChanged(void) {
 }
 
 void ArcModPickLayer(ArcModLayer layer, NSString *service) {
+	service = ArcModSavedName(service);
 	[ArcModLayers() pick:layer for:service];
 	ArcModForgetMoves(service);
 	[ArcModOfferedSites() removeObject:service];
