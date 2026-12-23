@@ -82,6 +82,133 @@ person first), hidden buttons on Chromium's own pages, and anything that needs a
 | An extension's pop-up and web sign-in windows are drawn by Chrome | They have a size and no sidebar, which Arc's windows don't offer. Arc's own engine quits when an extension opens one |
 | Quitting with unsaved DevTools edits doesn't ask | Arc's engine doesn't ask either |
 
+## 2026-12-22: Edit > Paste and Match Style was off in web pages
+
+**Severity:** SEV-3: the page's own menu has the same command, and it works. Nobody reported it.
+
+**What happened:** Edit > Paste and Match Style is greyed out while a web page has the keyboard. With Arc's own engine it's on.
+Ordinary Paste works.
+
+**Detection:** the menu bar check on 2026-12-22 at 09:41, the first time it had to fail for a greyed-out item. The first release
+with it is v0.2.0 (2026-12-20), the first on Arc Engine: the engine's source has never had the name. v0.1.0 used Arc's
+engine. **Why our checks missed it:** the menu bar check asked for every item, and passed when an item was greyed out and nothing
+happened.
+
+**Impact (a guess):** anyone who uses this command in a web page. ⇧⌘V belongs to the same menu item, so it should do nothing
+either; the checks send no keystrokes, so that wasn't tried. Based on the checks and on reading both engines.
+**Workaround:** right-click the text field and choose Paste and Match Style. Tested on v0.2.4 with styled text: it arrives
+without its style.
+
+**5 whys**
+
+1. **Why was it off?** Arc's menu item sends `pasteAsPlainText:`, and nothing in our engine answers it. macOS greys out such an
+   item.
+2. **Why doesn't our engine answer it?** Chromium's name is `pasteAndMatchStyle:`. Arc's engine answers both, with the same
+   code. Ours had only Chromium's.
+3. **Why did nobody notice the second name?** Our list of what Arc's engine offers covers its 146 classes with names starting
+   with Arc. This command is on one of Chromium's own classes, the view that shows a page, which Arc had changed.
+4. **Why did no check find it?** The menu bar check recorded that it had asked for the item, not that the item was on.
+5. **Why was the check written like that?** Many items are rightly off with an ordinary page, and nobody had sorted those from
+   the ones that shouldn't be. So the check accepted them all.
+
+**Immediate fixes**
+
+- **Running** (Arc Engine, branch `next-fixes`): the page answers `pasteAsPlainText:` too, and does what it does for
+  `pasteAndMatchStyle:`. It passes its live check. Not in v0.2.4.
+
+**Structural fixes**
+
+- **Done** (`89469a6`): the menu bar check fails for a greyed-out item, unless the item is on a list with a reason. It reads
+  the menus with a page open, and a second check turns on the items that only need the page or tab to change.
+- **Done** (`89469a6`): "Paste and Match Style" in the live tests copies styled text, pastes it from the menu bar and from
+  the page's menu, and looks for the style. On v0.2.4 the menu bar one fails and the page's menu passes. Both pass with
+  Arc's engine and with the fixed one (engine `10238b33`).
+- **Done**: every command in Arc's menu file was compared with both engines. This is the only one that Arc's engine answers and
+  ours doesn't.
+
+### Greyed-out items
+
+Compared on 2026-12-22 on v0.2.4 and on Arc's own engine, both without an account, in nine situations: just started, a page,
+back and forward, text selected in a field, text selected in the page, after copying, zoomed in, after closing a tab, and a
+split view, and later with text selected with the mouse and with the find bar open. **Three items differ:** Paste and Match Style,
+and the two in the next review.
+
+**Rightly off, until something changes.** Each of these turned on in both engines when its need was met:
+
+| Items | Need |
+|---|---|
+| File > Restore Last Closed Tab; Archive > Clear Archive | a closed tab |
+| Archive > Go Back, Go Forward | a page to go to |
+| Edit > Find > Find Next, Find Previous | the find bar |
+| View > Zoom to Actual Size | a zoomed page |
+| View > Close this Split Pane, Separate Page from Split View, Expand Current Split | a split view |
+| Edit > Transformations > Make Upper Case, Make Lower Case, Capitalize; Substitutions > Smart Quotes, Smart Dashes, Text Replacement | text in a field |
+
+**Off or gone while an incognito window is in front,** the same 16 with Arc's own engine: File > New Profile; View > Collapse
+Pinned Tabs; Spaces > New Space, Edit Theme, Rename Space, Change Profile, Space 1; Tabs > Pin Tab, New Folder, Clear Today;
+Archive > View Archive; Extensions > Add Extension, Manage Extensions; Window > Open Library, View Downloads, View Media.
+
+**Rightly off by Arc's code.** Not turned on in a test:
+
+| Items | Need |
+|---|---|
+| Arc > Show All | another app that is hidden |
+| View > Stop Loading | a page that is loading |
+| Spaces > Next Space, Previous Space, Manage Spaces… | a second Space |
+| Tabs > Reset all tabs in this Space | a pinned tab that has left its page |
+| Edit > Find > Find and Replace, Jump to Selection; Substitutions > Smart Copy/Paste, Smart Links, Data Detectors; Spelling and Grammar > Check Grammar With Spelling, Correct Spelling Automatically; Format > Font > Bold, Italic | one of macOS's own text fields. They're on in Arc's command bar |
+| View > Appearance > "Websites, Easels, and Notes will use:" | nothing: it's a heading |
+| ArcMod > Rename App… | the everyday app |
+
+**Off without an Arc account.** These may be on in Arc for someone who is signed in, which we can't test: File > New Note,
+New Easel, Send to Dia; Window > View Easels & Notes, View Boosts.
+
+**Our fault:** Edit > Paste and Match Style, and, with text selected, Edit > Copy URL as Quote and, with the find bar open
+too, Edit > Find > Use Selection to Find (next review).
+
+## 2026-12-22: Arc never got the text selected in a page
+
+**Severity:** SEV-3: it affects two less-used menu items, and nobody reported it.
+
+**What happened:** with text selected in a page, Edit > Copy URL as Quote stays greyed out, and so does Edit > Find > Use
+Selection to Find when the find bar is open. With Arc's own engine they turn on. Without the find bar, Use Selection to Find is
+off with Arc's engine too.
+
+**Detection:** sorting the greyed-out items from the review above, on 2026-12-22 at 11:42. The first release with it is v0.2.0
+(2026-12-20), the first on Arc Engine; the code is older (engine `d94999ef`, 2026-10-23). **Why our checks missed it:** the
+menu bar check accepted greyed-out items. Even in our first comparison both engines looked the same, because a script had made the selection, and Arc
+isn't told about those. Earlier that day we had said that Copy URL as Quote works. That came from reading the code; nobody
+had pressed it.
+
+**Impact (a guess):** anyone who uses one of these two items, or their shortcuts, which belong to the same items. Not tested with keystrokes. Other
+parts of Arc that use the selected text may be affected; nobody has looked for them all. Based on the checks and the code.
+Copy URL as Quote needs no account: with Arc's engine and the fixed one it copies the quote and a link that points to the
+selected text, and that is still on the clipboard 12 seconds later.
+**Workaround:** for the search, copy the text, open Find and paste it. Not tested. There is none for Copy URL as Quote.
+
+**5 whys**
+
+1. **Why were they off?** Arc turns each one on only when the page's `selectedText` has something in it (`0x100321514`,
+   `0x10031ddfc`).
+2. **Why was it empty?** Our engine set it to nothing when a page was made, and never again.
+3. **Why did nobody finish it?** The property was there and gave a valid answer, so nothing looked unfinished: no crash, and no line in the
+   log, which only unwritten methods get.
+4. **Why did no check find it?** The same as above: the menu bar check couldn't fail for a greyed-out item.
+5. **Why did we believe it worked?** We took "Arc's code has a rule for it" as "it works", and wrote that down without trying it.
+
+**Immediate fixes**
+
+- **Running** (Arc Engine, branch `next-fixes`): the page's selected text is passed on to Arc whenever it changes. It passes its
+  live checks. Not in v0.2.4.
+
+**Structural fixes**
+
+- **Done** (`89469a6`): a live check selects text with the mouse and presses both items, and looks for the quote and
+  address on the clipboard and for the words in the find bar. Both pass with Arc's engine and with
+  the fixed one (engine `10238b33`), and both fail on v0.2.4. The whole menu bar group passes on the fixed one: 125 passed,
+  0 failed.
+- **Running:** a search of the engine for other values that are set once and never updated.
+
 ## 2026-12-22: arc:// addresses didn't open Chrome's built-in pages
 
 **Severity:** SEV-3. Handled as a SEV-2 at first, and lowered because the same pages open with chrome:// addresses.
@@ -129,7 +256,8 @@ were also shown as chrome://. Based on reading Arc's app. **Workaround:** type t
 
 **Severity:** SEV-2. Handled as a SEV-1 at first, because links had stopped working in the everyday ArcMod and nobody
 knew why or how far it went. Lowered once the trigger was known: it takes a split view opened from a favorite or
-pinned tab, it affects that one tab, and nothing is lost.
+pinned tab, it affects that one tab, and nothing is lost. Correction, later that day: Duplicate, and Command-click on Back or Forward, do the
+same in any tab. It stays a SEV-2: that's still one page at a time, and the page they start from keeps working.
 
 **What happened:** in one favorite, links to other sites, the page menu's New Tab and New Window, ⌘C, ⌘F and a video's
 full-screen button did nothing, with no error. Menu bar commands and every other tab worked.
@@ -140,7 +268,7 @@ shortcuts and full-screen requests to a page's window, so for that page they wen
 
 **Proven:** the steps (favorite > Open Link in Split View > another tab > back) break links and the page menu on engines v0.2.2
 and v0.2.4, and not on Arc's engine, one run each. Pinned tabs, also inside folders, break the same
-way. Normal tabs don't: Arc makes no copy for them. In the everyday app, that favorite's page was missing from Pages in
+way. Normal tabs don't after a split view: Arc makes no copy for them. In the everyday app, that favorite's page was missing from Pages in
 `chrome://inspect`, as a page without a window is.
 **Not proven:** that this is how the everyday app got there. The user "possibly" used split view on it. ⌘C, ⌘F and full
 screen weren't run on the reproduction; they follow from the code.
@@ -151,10 +279,12 @@ missed it:** the split view check starts from a normal tab, which Arc doesn't co
 then restarts the app.
 
 **Impact (a guess):** anyone on v0.2.0 to v0.2.3 who opens a link in split view from a favorite or pinned tab and then
-goes back to that tab. In it, links to other sites, the page menu's New Tab and New Window, shortcuts and full screen
-do nothing. Based on the reproduction, on reading the code, and on one report. **Workaround:** use a normal tab for
-that site. Other tabs and the menu bar kept working. Closing the broken tab's page and opening it again should help
-too, but hasn't been tested.
+goes back to that tab. Also anyone who chose Duplicate, or Command-clicked Back or Forward, in any tab, normal ones
+included: there it's the copy that breaks, in the new tab, and the page it was made from keeps working. In a broken page, links to other sites, the page menu's New Tab and New Window, shortcuts and full screen
+do nothing. Based on the reproduction, on reading the code, and on one report. **Workaround:** open that
+site in a new normal tab. Other tabs and the menu bar kept working. Tested on the old build, after a split view from a favorite, a
+pinned tab and a pinned tab in a folder: Refresh doesn't help. File > Close Tab and then opening
+the tab again repairs both kinds of pinned tab, but not a favorite. Quitting and reopening ArcMod hasn't been tested as a workaround.
 
 **5 whys**
 
@@ -192,10 +322,14 @@ too, but hasn't been tested.
   which keeps the last few steps and says where a click or scroll got lost. The first part, for scrolling, has run
   live: 9 of 12 checks passed in a run that was cut off, two of the rest had passed on the same build earlier, and the
   Peek check failed because the test opened an ordinary tab. Its report on a tab has never run live.
-- **Planned:** live checks for the other ways Arc asks for a copy. A one-time script tried them on the new engine, from a
-  favorite, a pinned tab and a normal tab: Duplicate in the sidebar menu, and Command-click on Back and on Forward, each
-  give a copy with a window, and its links open. Reload into a new tab and a page picked from the history menu are
-  untested, because the script couldn't reach them.
+- **Done** (`89469a6`): live checks for the other ways Arc asks for a copy: Duplicate in the sidebar menu, and
+  Command-click on Back and on Forward, each from a favorite, a pinned tab and a normal tab. All 9 fail on the old engine
+  and pass on the new one.
+- **Done** (`89469a6`): the check that each page on screen belongs to a window runs after each check, not once per
+  group, and fails when the app is gone. The full suite hasn't run with it yet.
+- **Done** (`89469a6`): live checks that a tab still works after its page opened a window, a link was Command-clicked,
+  an extension opened a tab, a download, Refresh, and Close Tab. They pass on the new engine. On the old one all but
+  Close Tab passed too, so they aren't checks for this bug.
 
 ### Checks
 
@@ -207,11 +341,13 @@ too, but hasn't been tested.
 | An incognito page stays out of an ordinary window | fails | passes |
 | A copy made while the tabs change goes next to its page | fails | passes |
 | A page that comes while a window asks whether it may close, and the close is cancelled | passes | passes |
-| After every group: each page on screen belongs to a window | fails | passes |
+| Duplicate, Command-click on Back, Command-click on Forward: a favorite, a pinned tab, a normal tab | all 9 fail | passes |
+| After each check (after each group in v0.2.4): each page on screen belongs to a window | fails | passes |
 
 **Not covered:** a shortcut the page doesn't use, such as ⌘F, because the checks send no keystrokes. **Untested:** a copy
 made by Reload into a new tab, one made by picking a page from the history menu, and a split view made by dragging a tab
-into the page: the probe can't do a real drag.
+into the page: the probe can't do a real drag. Add Split View in a favorite's or pinned tab's own menu does nothing, and that's the
+same with Arc's own engine. View > Add Split View works for them.
 
 ### Timeline (2026-12-22, PST)
 
