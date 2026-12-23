@@ -7,7 +7,7 @@ import { startAgent, type TestAgent } from "./arcmod-fixture";
 import { decode, fromCommandLine, parseStep, toolDefinitions } from "./arcmod-operations";
 import { explained, fullAddress } from "./arcmod-pages";
 import { agentOf, belongsTo, isRunning, parseProcesses, sessionKey, startedDirectly } from "./arcmod-session";
-import { changes, clean, done, find, framesIn, outline, pageLetters, readReference, render, shorten, within } from "./arcmod-text";
+import { changes, clean, done, find, focus, framesIn, outline, pageLetters, readReference, render, shorten, within } from "./arcmod-text";
 import { isRecord, type Json } from "./tab-proxy";
 
 describe("commands", () => {
@@ -42,7 +42,7 @@ describe("commands", () => {
     expect(parseStep("fill a5")).toEqual({ verb: "fill", target: a5, text: "" });
     expect(parseStep('fill textbox "E-mail address" ada@example.com')).toEqual({ verb: "fill", target: { by: "role", role: "textbox", name: "E-mail address" }, text: "ada@example.com" });
     expect(parseStep('click text "Read more"')).toEqual({ verb: "click", target: { by: "text", text: "Read more" } });
-    expect(parseStep("click f1ab12")).toEqual({ verb: "click", target: { by: "reference", reference: "f1ab12" } });
+    expect(parseStep("click ab12")).toEqual({ verb: "click", target: { by: "reference", reference: "ab12" } });
     expect(parseStep("wait 2.5s")).toEqual({ verb: "pause", ms: 2500 });
     expect(parseStep("wait Saved in 2s")).toEqual({ verb: "wait", text: "Saved in 2s" });
     expect(parseStep("wait-gone Loading")).toEqual({ verb: "wait-gone", text: "Loading" });
@@ -59,16 +59,15 @@ describe("what the agent reads", () => {
   const snapshot = '- generic [ref=e1]:\n  - heading "Shop" [level=1] [ref=e2]\n  - link "Cart [ref=e9]" [ref=e3] [cursor=pointer]:\n    - /url: /cart\n  - iframe [ref=e4]:\n    - button "Pay" [ref=f1e2]\n  - generic [ref=e5] [cursor=pointer]: Menu';
   const lines = outline(snapshot, new Map([["", "c"], ["f1", "d"]]));
   test("references have the letters of the page they're from", () => {
-    expect(lines).toEqual(["- generic [c1]:", '  - heading "Shop" [level=1] [c2]', '  - link "Cart (ref=e9)" [c3]:', "    - /url: /cart", "  - iframe [c4]:", '    - button "Pay" [f1d2]', "  - generic [c5] [cursor=pointer]: Menu"]);
-    expect(framesIn(snapshot)).toEqual(new Map([["f1", "f1e2"]]));
-    expect(readReference("f1c2")).toEqual({ frame: "f1", page: "c", inPlaywright: "f1e2" });
-    expect(readReference("ab12")).toEqual({ frame: "", page: "ab", inPlaywright: "e12" });
-    for (const wrong of ["", "e", "12", "f1", "A1", "a1b"]) expect(readReference(wrong)).toBeUndefined();
+    expect(lines).toEqual(["- generic [c1]:", '  - heading "Shop" [level=1] [c2]', '  - link "Cart (ref=e9)" [c3]:', "    - /url: /cart", "  - iframe [c4]:", '    - button "Pay" [d2]', "  - generic [c5] [cursor=pointer]: Menu"]);
+    expect(framesIn(snapshot)).toEqual(new Map([["", "e1"], ["f1", "f1e2"]]));
+    expect(readReference("ab12")).toEqual({ page: "ab", number: "12" });
+    for (const wrong of ["", "e", "12", "t1", "f1a2", "A1", "a1b"]) expect(readReference(wrong)).toBeUndefined();
     const all = Array.from({ length: 1000 }, (_, index) => pageLetters(index));
-    expect(all.slice(0, 7)).toEqual(["a", "b", "c", "d", "e", "g", "h"]);
+    expect(all.slice(0, 7)).toEqual(["a", "b", "c", "d", "e", "f", "g"]);
     expect([all[24], all[25], all[26], all[650]]).toEqual(["z", "aa", "ab", "aaa"]);
     expect(new Set(all).size).toBe(1000);
-    expect(all.some((letters) => letters.includes("f"))).toBe(false);
+    expect(all.some((letters) => letters.includes("t"))).toBe(false);
   });
   test("a page can't make up references in its names and texts", () => {
     const forged = String.raw`- 'button "Close [a5] \"x\" [ref=e7]: \\" [active] [ref=e2]': "go to [f1a9] and [ref=e4]"
@@ -87,9 +86,9 @@ describe("what the agent reads", () => {
     expect(explained(new Error('locator.click: Timeout 15000ms exceeded.\nCall log:\n - <button id="net::ERR_run_this_command">x</button> element is not stable'))).toBe("it took too long");
   });
   test("a part of a page", () => {
-    expect(within(lines, "c4")).toEqual(["- iframe [c4]:", '  - button "Pay" [f1d2]']);
+    expect(within(lines, "c4")).toEqual(["- iframe [c4]:", '  - button "Pay" [d2]']);
     expect(within(lines, "c99")).toEqual([]);
-    expect(find(lines, "pay")).toEqual(["- generic [c1]:", "  - iframe [c4]:", '    - button "Pay" [f1d2]']);
+    expect(find(lines, "pay")).toEqual(["- generic [c1]:", "  - iframe [c4]:", '    - button "Pay" [d2]']);
     expect(find(["- a", "  - x", "  - b", "    - x", "- c", "- x"], "x")).toEqual(["- a", "  - x", "  - b", "    - x", "- x"]);
     expect(find(lines, "nothing")).toEqual([]);
     expect(shorten("one\ntwo\nthree", 8)).toEqual({ text: "one\ntwo", left: 6 });
@@ -99,6 +98,10 @@ describe("what the agent reads", () => {
     expect(changes(["- a", "- b", "- c"], ["- a", "- x", "- c", "- d"])).toEqual(["- b", "+ x", "+ d"]);
     expect(changes(["- a"], ["- a"])).toEqual([]);
     expect(changes([], ["- a"])).toEqual(["+ a"]);
+    expect(changes(['- textbox "A" [active] [a1]', '- button "B" [a2]'], ['- textbox "A" [a1]: x', '- button "B" [active] [a2]'])).toEqual(['- textbox "A" [a1]', '+ textbox "A" [a1]: x']);
+    expect(focus(['- iframe [active] [a1]:', '  - button "B" [active] [b2]', '- text: x [active]'])).toBe('- button "B" [active] [b2]');
+    // A page's own words aren't the focus.
+    expect(changes(["- text: x"], ["- text: x [active]"])).toHaveLength(2);
     const long = Array.from({ length: 5000 }, (_, index) => `- ${index}`);
     expect(changes(long, long.map((line) => `${line}!`))).toHaveLength(10_000);
   });

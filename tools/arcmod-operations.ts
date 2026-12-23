@@ -105,7 +105,7 @@ export type Step =
   | { readonly verb: "scroll"; readonly to: Target | "up" | "down" };
 
 // a7 in the page itself, f2a7 in a frame. The letters stand for one loaded page of one tab.
-export const referencePattern = /^(f\d+)?([a-eg-z]{1,3})(\d+)$/;
+export const referencePattern = /^([a-su-z]{1,3})(\d+)$/;
 const quoted = /^"(?:[^"\\]|\\.)*"/;
 const unquote = (text: string): string => {
   if (quoted.exec(text)?.[0] !== text) return text;

@@ -62,9 +62,18 @@ work, `arcmod-text.ts` shapes what the agent reads and `arcmod-session.ts` finds
 - Two conversations of one Codex process are told apart by a number they pass along. One that lies about it on purpose
   can reach the other's holder. Subagents of one Claude Code session share its tabs.
 - If the holder itself is killed, its tabs stay open.
+- After `back`, a page can return just as it was, but the outline then leaves out what's in its frames.
+- An outline shows what's in a password field, if the page can see it. So can a script.
 - Codex's sandbox may stop commands from reaching the socket. Not tried. The MCP server runs outside the sandbox.
 - After `git pull`, a running holder keeps the old code until its session ends.
 - A program that runs detached (`nohup … &`, then the shell ends) has no agent above it, and is refused.
+
+## Tested
+
+2026-12-23, in a validation build with the engine of the coming release: the 8 checks of the live group "arcmod command",
+the 22 of "Playwright in your browser", which shares the start-up code, and about 35 commands by hand on a local page,
+example.com and Wikipedia. Not tried: Claude Code or Codex themselves, Codex's sandbox, a page that needs a login, and
+ArcMod quitting or crashing in the middle of a command.
 
 ## `here`: the person's own tab (designed, not built)
 

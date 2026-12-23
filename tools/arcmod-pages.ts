@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Script } from "node:vm";
 import { chromium, type BrowserContext, type ConnectOverCDPTransport, type ConsoleMessage, type Locator, type Page, type Request } from "playwright-core";
 import { parseStep, type Operation, type Step, type Target } from "./arcmod-operations";
-import { changes, done, failed, find, framesIn, outline, pageLetters, readReference, shorten, within, withoutReferences, type Answer } from "./arcmod-text";
+import { changes, done, failed, find, focus, framesIn, outline, pageLetters, readReference, shorten, within, withoutReferences, type Answer } from "./arcmod-text";
 import { ordinaryPage, isRecord, type Client, type Json, type TabProxy } from "./tab-proxy";
 
 export interface Pages {
@@ -23,7 +23,9 @@ export interface PagesOptions {
   readonly upload: (file: string) => { readonly copy: string } | string;
 }
 
-const actWithin = 15_000;
+// An element that can't be used yet, because it's disabled or covered, rarely changes after this.
+const actWithin = 5000;
+const waitWithin = 15_000;
 const loadWithin = 30_000;
 // How long a page may take to answer a question about itself.
 const answerWithin = 15_000;
@@ -39,9 +41,9 @@ const short = (text: string, most = 300): string => withoutReferences(text.lengt
 interface Tab {
   readonly name: string;
   readonly page: Page;
-  // The page it shows, as the agent last saw it: which load of the page ("") and of each frame ("f1"), the letters for
-  // each of those loads, and the outline.
-  shown: { readonly loads: ReadonlyMap<string, string>; readonly letters: ReadonlyMap<string, string>; readonly lines: readonly string[] } | undefined;
+  // The page it shows, as the agent last saw it: which load of it, the loads of all its frames and the letters for each
+  // of those, by Playwright's names for the frames, and the outline.
+  shown: { readonly load: string; readonly loads: ReadonlyMap<string, string>; readonly letters: ReadonlyMap<string, string>; readonly lines: readonly string[] } | undefined;
   // What the page's dialogs and the like were answered with, since the agent last heard.
   readonly notes: string[];
   // The work on it, one thing after another.
@@ -185,7 +187,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
   const lostTabs = (): string => gone.tabs === "" ? "" : ` The connection to ArcMod broke off, and with it went ${gone.tabs}.`;
   const tabOf = (reference: string): Tab | undefined => {
     const read = readReference(reference);
-    return read === undefined ? undefined : [...tabs.values()].find(({ shown }) => shown?.letters.get(read.frame) === read.page);
+    return read === undefined ? undefined : [...tabs.values()].find(({ shown }) => shown !== undefined && [...shown.letters.values()].includes(read.page));
   };
   const tabFor = (name: string | undefined, references: readonly string[] = []): Tab => {
     if (name !== undefined) return tabCalled(name);
@@ -223,12 +225,12 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
       return load === undefined ? [] : [[frame, String(load)] as const];
     }));
     if (await loaded() !== before) return undefined;
-    const loads = new Map([["", before] as const, ...frames.flat()]);
+    const loads = new Map(frames.flat());
     // The same frame of another page isn't the same one.
-    const known = tab.shown?.loads.get("") === before ? tab.shown : undefined;
+    const known = tab.shown?.load === before ? tab.shown : undefined;
     const letters = new Map([...loads].map(([frame, load]) => [frame, known?.loads.get(frame) === load ? known.letters.get(frame) ?? "" : pageLetters(counts.pages++)] as const));
     const lines = outline(snapshot, letters);
-    tab.shown = { loads, letters, lines };
+    tab.shown = { load: before, loads, letters, lines };
     return lines;
   };
   const about = async (tab: Tab): Promise<string> => `${short(await inTime(tab.page.title()).catch(() => ""))}\n${short(tab.page.url(), 1000)}`.trim();
@@ -240,7 +242,8 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
     const elsewhere = tabOf(target.reference);
     if (elsewhere !== undefined && elsewhere !== tab) throw new Problem(`${target.reference} is on ${elsewhere.name}, not on ${tab.name}. Use one do for each tab.`);
     if (reference === undefined || elsewhere === undefined) throw stale(target.reference);
-    const locator = tab.page.locator(`aria-ref=${reference.inPlaywright}`);
+    const [frame] = [...tab.shown?.letters ?? []].find(([, letters]) => letters === reference.page) ?? [];
+    const locator = tab.page.locator(`aria-ref=${frame ?? ""}e${reference.number}`);
     if (await inTime(locator.count().catch(() => 0)) !== 1) throw stale(target.reference);
     return locator;
   };
@@ -269,15 +272,16 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
       }
       case "press": await page.keyboard.press(step.key); return;
       case "goto": await load(page, checkedAddress(step.url)); return;
-      case "back": await page.goBack({ waitUntil: "domcontentloaded" }); return;
-      case "forward": await page.goForward({ waitUntil: "domcontentloaded" }); return;
+      // ArcMod can bring back a page as it was. That's no load, so waiting for one would never end.
+      case "back": await page.goBack({ waitUntil: "commit" }); return;
+      case "forward": await page.goForward({ waitUntil: "commit" }); return;
       case "reload": await page.reload({ waitUntil: "domcontentloaded" }); return;
       case "scroll":
         if (typeof step.to === "string") await inTime(page.evaluate(`window.scrollBy({ top: ${step.to === "down" ? "" : "-"}0.8 * innerHeight, behavior: "instant" })`));
         else await (await locate(tab, step.to)).scrollIntoViewIfNeeded();
         return;
-      case "wait": await page.getByText(step.text).filter({ visible: true }).first().waitFor(); return;
-      case "wait-gone": await page.getByText(step.text).filter({ visible: true }).first().waitFor({ state: "detached" }); return;
+      case "wait": await page.getByText(step.text).filter({ visible: true }).first().waitFor({ timeout: waitWithin }); return;
+      case "wait-gone": await page.getByText(step.text).filter({ visible: true }).first().waitFor({ state: "detached", timeout: waitWithin }); return;
       case "pause": await Promise.race([Bun.sleep(step.ms), new Promise((resolve) => { stop.addEventListener("abort", resolve, { once: true }); })]);
     }
   };
@@ -332,7 +336,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
         const code = asFunction(operation.code);
         const tab = tabFor(operation.tab);
         return await inTurn(tab, stop, async () => {
-          const result: unknown = await inTime(tab.page.evaluate(code), scriptWithin, stop).catch((error: unknown) => { if (error instanceof Problem) throw error; throw new Problem("The script failed", shorten(error instanceof Error ? error.message.replace(/^page\.evaluate: /, "") : String(error), 2000).text); });
+          const result: unknown = await inTime(tab.page.evaluate(code), scriptWithin, stop).catch((error: unknown) => { if (error instanceof Problem) throw error; throw new Problem("The script failed", shorten(error instanceof Error ? error.message.replace(/^(?:page\.)?evaluate: /, "").replaceAll(/\n +at .*/g, "") : String(error), 2000).text); });
           const { text, left } = shorten(result === undefined ? "undefined" : typeof result === "string" ? result : JSON.stringify(result, undefined, 1) ?? "", 4 * 12_000);
           return done(left === 0 ? `${tab.name} answered:` : `${tab.name} answered, cut short. ${left} more characters: return less.`, text);
         });
@@ -393,11 +397,13 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
     if (!tabs.has(tab.name)) return answer(`${says} The tab is closed now.`, problem?.detail);
     const lines = await look(tab);
     const opened = [...tabs.values()].filter(({ name }) => !known.has(name));
-    const isNew = before?.loads.get("") !== tab.shown?.loads.get("");
+    const isNew = before?.load !== tab.shown?.load;
     const difference = changes(before?.lines ?? [], lines);
-    const { text, left } = shorten((isNew ? lines : difference).join("\n"), mostChanges);
-    const summary = isNew ? " It shows another page now, so there are new references." : difference.length === 0 ? " Nothing changed in the outline." : " What changed:";
-    return answer(`${says}${summary}${opened.length === 0 ? "" : ` It opened ${opened.map(({ name }) => name).join(", ")}.`}${left === 0 ? "" : ` Cut short: ${left} more characters. Use read for the rest.`}`, [
+    const focused = focus(lines);
+    const moved = difference.length === 0 && focused !== undefined && focused !== focus(before?.lines ?? []);
+    const { text, left } = shorten((isNew ? lines : moved ? [focused] : difference).join("\n"), mostChanges);
+    const summary = isNew ? " It shows another page now, so there are new references." : moved ? " Only the focus moved, to:" : difference.length === 0 ? " Nothing changed in the outline." : " What changed:";
+    return answer(`${says}${opened.length === 0 ? "" : ` It opened ${opened.map(({ name }) => name).join(", ")}.`}${summary}${left === 0 ? "" : ` Cut short: ${left} more characters. Use read for the rest.`}`, [
       ...(problem?.detail === undefined ? [] : [problem.detail, ""]),
       ...tab.notes.splice(0),
       ...(isNew || tab.page.url() !== address ? [await about(tab)] : []),

@@ -36,22 +36,23 @@ export const shorten = (text: string, most: number): { readonly text: string; re
   return { text: kept, left: text.length - kept.length };
 };
 
-// The letters for the nth loaded page: a to z without f, which frames use, then aa, ab and so on.
-const letters = "abcdeghijklmnopqrstuvwxyz";
+// The letters for the nth loaded page: a to z without t, which tabs use, then aa, ab and so on.
+const letters = "abcdefghijklmnopqrsuvwxyz";
 export const pageLetters = (index: number): string => (index >= letters.length ? pageLetters(Math.floor(index / letters.length) - 1) : "") + (letters[index % letters.length] ?? "");
 
 // A page can call something "Close [a5]". What looks like a reference in its words gets other brackets.
 export const withoutReferences = (text: string): string => text.replaceAll(/\[((?:ref=)?(?:f\d+)?[a-z]{1,3}\d+)\]/gi, "($1)");
 // An element's line: its role, its name in quotes, what Playwright says about it in brackets, and its text. Only the
 // brackets are Playwright's; the name and the text are the page's.
-const elementLine = /^(\s*- '?[a-zA-Z]+)( "(?:[^"\\]|\\.)*")?((?: \[[a-z-]+(?:=[^\]"]*)?\])*)('?(?::.*)?)$/s;
+const elementLine = /^(\s*- '?[a-zA-Z]+)( "(?:[^"\\]|\\.)*")?((?: \[[a-z-]+\d*(?:=[^\]"]*)?\])*)('?(?::.*)?)$/s;
 const plainlyClickable = /^\s*- '?(?:link|button|tab|menuitem|option|checkbox|radio|switch|combobox)$/;
-// Playwright's outline, with its references renamed: [ref=f1e12] becomes [f1b12]. `letters` has those of the page itself
-// ("") and of each frame ("f1"). A frame without letters gets no references.
+// Playwright's outline, with its references renamed: [ref=e12] becomes [a12] and [ref=f1e12] becomes [b12]. `letters`
+// has those for each of Playwright's frames, by its name in the references: "" or "f1". The page itself is one of them.
+// A frame without letters gets no references.
 export const outline = (snapshot: string, letters: ReadonlyMap<string, string>): readonly string[] => snapshot.split("\n").filter((line) => line.trim() !== "").map((line) => {
   const [, role, name = "", about = "", text = ""] = elementLine.exec(line) ?? [];
   if (role === undefined) return withoutReferences(line);
-  const renamed = about.replace(/ \[ref=(f\d+)?e(\d+)\]/, (_, frame = "", number: string) => { const page = letters.get(frame); return page === undefined ? "" : ` [${frame}${page}${number}]`; });
+  const renamed = about.replace(/ \[ref=(f\d+)?e(\d+)\]/, (_, frame = "", number: string) => { const page = letters.get(frame); return page === undefined ? "" : ` [${page}${number}]`; });
   // That says nothing new about a link or a button.
   return `${role}${withoutReferences(name)}${plainlyClickable.test(role) ? renamed.replace(" [cursor=pointer]", "") : renamed}${withoutReferences(text)}`;
 });
@@ -59,14 +60,14 @@ export const outline = (snapshot: string, letters: ReadonlyMap<string, string>):
 export const framesIn = (snapshot: string): ReadonlyMap<string, string> => {
   const frames = new Map<string, string>();
   for (const line of snapshot.split("\n")) {
-    const [, reference, frame] = / \[ref=((f\d+)e\d+)\]/.exec(elementLine.exec(line)?.[3] ?? "") ?? [];
-    if (reference !== undefined && frame !== undefined && !frames.has(frame)) frames.set(frame, reference);
+    const [, reference, frame = ""] = / \[ref=((f\d+)?e\d+)\]/.exec(elementLine.exec(line)?.[3] ?? "") ?? [];
+    if (reference !== undefined && !frames.has(frame)) frames.set(frame, reference);
   }
   return frames;
 };
-export const readReference = (reference: string): { readonly frame: string; readonly page: string; readonly inPlaywright: string } | undefined => {
-  const [, frame = "", page, number] = referencePattern.exec(reference) ?? [];
-  return page === undefined || number === undefined ? undefined : { frame, page, inPlaywright: `${frame}e${number}` };
+export const readReference = (reference: string): { readonly page: string; readonly number: string } | undefined => {
+  const [, page, number] = referencePattern.exec(reference) ?? [];
+  return page === undefined || number === undefined ? undefined : { page, number };
 };
 
 const depth = (line: string): number => line.length - line.trimStart().length;
@@ -99,8 +100,12 @@ export const find = (lines: readonly string[], text: string): readonly string[] 
   return lines.filter((_, index) => kept.has(index));
 };
 
-// What's gone (-) and what's new (+), in order.
-export const changes = (before: readonly string[], after: readonly string[]): readonly string[] => {
+// What's gone (-) and what's new (+), in order. The focus moves with almost every step, so that alone doesn't count.
+const unfocused = (line: string): string => line.replace(elementLine, (_, role: string, name = "", about = "", text = "") => `${role}${name}${about.replace(" [active]", "")}${text}`);
+// The element that has the focus. A frame around it is marked too, so it's the last one.
+export const focus = (lines: readonly string[]): string | undefined => lines.findLast((line) => unfocused(line) !== line)?.trim();
+export const changes = (focusedBefore: readonly string[], focusedAfter: readonly string[]): readonly string[] => {
+  const [before, after] = [focusedBefore.map(unfocused), focusedAfter.map(unfocused)];
   const same = (one: number, two: number): boolean => before[one] === after[two];
   const shortest = Math.min(before.length, after.length);
   const range = { start: 0, end: 0 };

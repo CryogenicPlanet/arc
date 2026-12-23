@@ -2371,7 +2371,7 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
   const [one, two] = [startAgent(folder, command), startAgent(folder, command)];
   const say = async (agent: TestAgent, ...words: readonly string[]): Promise<string> => (await agent.run(words)).said;
   // The reference of an element in an outline.
-  const find = (text: string, element: string): string => new RegExp(`${element}[^\\n]*? \\[((?:f\\d+)?[a-z]+\\d+)\\]`).exec(text)?.[1] ?? "none";
+  const find = (text: string, element: string): string => new RegExp(`${element}[^\\n]*? \\[([a-z]+\\d+)\\]`).exec(text)?.[1] ?? "none";
   const fill = async (agent: TestAgent, tab: string): Promise<string> => { await say(agent, "script", tab, `document.body.innerHTML = ${JSON.stringify(shop)}`); return await say(agent, "read", tab); };
 
   report(await watch("arcmod: help and mistakes connect to nothing, and one question opens the first tab", async () => {
@@ -2407,6 +2407,9 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     const old = find(await say(one, "read", "t1"), 'link "Second page"');
     const moved = await say(one, "do", `click ${old}`);
     if (!moved.includes("shows another page") || !moved.includes("?second")) return `the click answered ${moved.slice(0, 400)}`;
+    const back = await say(one, "do", "t1", "back");
+    if (!back.includes("did it") || !back.includes("?one")) return `back answered ${back.slice(0, 400)}`;
+    if (!(await say(one, "do", "t1", "forward")).includes("did it")) return "forward didn't work";
     await fill(one, "t1");
     const answer = await say(one, "do", `click ${old}`);
     return answer.includes("isn't on the page any more") ? await disturbed() : `the old reference answered ${answer.slice(0, 400)}`;
@@ -2417,13 +2420,13 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     await say(one, "do", "t1", "wait 1s");
     const page = await say(one, "read", "t1");
     const old = find(page, 'button "Keep"');
-    if (!old.startsWith("f") || !page.includes("Close (ref=e1) (a1)")) return `read answered ${page.slice(0, 600)}`;
+    if (old === "none" || !page.includes("Close (ref=e1) (a1)")) return `read answered ${page.slice(0, 600)}`;
     await say(one, "script", "t1", "inner.srcdoc = inner.srcdoc.replace('Keep', 'Delete')");
     await say(one, "do", "t1", "wait 1s");
     const next = await say(one, "read", "t1");
     if (!next.includes('button "Delete"') || find(next, 'button "Delete"') === old) return `after the frame's load, read answered ${next.slice(0, 600)}`;
     const answer = await say(one, "do", `click ${old}`);
-    if (!answer.includes("step 1 of 1") || answer.includes("pressed")) return `the old reference answered ${answer.slice(0, 400)}`;
+    if (!answer.includes("isn't on the page any more")) return `the old reference answered ${answer.slice(0, 400)}`;
     const pressed = await say(one, "do", `click ${find(next, 'button "Delete"')}`);
     if (!pressed.includes("pressed")) return `the new reference answered ${pressed.slice(0, 400)}`;
     await fill(one, "t1");
