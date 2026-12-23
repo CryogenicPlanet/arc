@@ -1319,7 +1319,7 @@ static NSView *ArcModBuildSettingsPane(void) {
 				: @"They only play protected video and music in browsers Google has signed. In Safari's engine, Apple's protection plays them. Other video and music services move there if they fail to play. Your extensions don't run on these sites.",
 				ArcModSettingsSwitch(ArcModSafariStreamingOn(), @selector(setSafariStreaming:), ArcModSafariStreamingAvailable())),
 			ArcModSettingsRow(@"Play Netflix and Spotify in the tab itself (beta)", !ArcModFairPlayAvailable()
-				? @"Needs a newer Arc Engine."
+				? @"Needs macOS 14 and Arc Engine."
 				: @"Apple's protection plays inside the normal tab, with your extensions. Both sites see Safari there, so they may ask you to sign in again. Takes effect when you reopen ArcMod.",
 				ArcModSettingsSwitch(ArcModFairPlayOn(), @selector(setFairPlay:), ArcModFairPlayAvailable())),
 			ArcModSettingsRow(@"Sites", [ArcModSafariStreamingSites() componentsJoinedByString:@", "],
@@ -1327,7 +1327,7 @@ static NSView *ArcModBuildSettingsPane(void) {
 		]),
 		ArcModSettingsLabel(@"Agents", 13, NSFontWeightSemibold, NSColor.labelColor),
 		ArcModSettingsGroup(@[
-			ArcModSettingsRow(@"Agent browser tools", @"Lets coding agents open their own background ArcMod browsers through the local MCP server (tools/agent-mcp.ts). Your windows aren't affected either way.",
+			ArcModSettingsRow(@"Agent browser tools", @"Lets coding agents such as Claude work in tabs of their own here, after you choose Allow, or in a separate ArcMod in the background. They can't see your tabs. Turning this off closes theirs.",
 				ArcModSettingsSwitch(ArcModAgentToolsOn(), @selector(setAgentTools:), ArcModIsEverydayBuild())),
 			ArcModSettingsRow(@"Let apps run JavaScript in tabs", @"AppleScript's execute javascript, for apps you've let control ArcMod. It can read and change any page you're signed in to.",
 				ArcModSettingsSwitch(ArcModAppleScriptJavaScriptOn(), @selector(setAppleScriptJavaScript:), YES)),

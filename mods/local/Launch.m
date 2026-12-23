@@ -20,6 +20,8 @@ NSDictionary<NSString *, NSString *> *ArcModFlagOverrides(void) {
 		// still turn them on.
 		@"use-session-restoration": @"false",
 		@"use-session-restoration-writer": @"false",
+		// Another way to sharing that needs an Arc account (notes/local-guard-audit.md).
+		@"override-super-copy-on-split-views-for-sharable-links": @"false",
 	};
 }
 

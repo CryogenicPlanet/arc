@@ -184,6 +184,8 @@ static BOOL ArcModEnginePlays(NSURL *url) {
 }
 
 BOOL ArcModFairPlayAvailable(void) {
+	// The engine only does it from macOS 14 on.
+	if (@available(macOS 14, *)) {} else return NO;
 	return ArcModSafariStreamingAvailable() && [NSClassFromString(@"ArcWebContents") respondsToSelector:NSSelectorFromString(@"arcmodPlaysFairPlay:")];
 }
 
