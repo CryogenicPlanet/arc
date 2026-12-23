@@ -316,6 +316,7 @@ const allOpen = async (parts: readonly string[]): Promise<string | undefined> =>
 // macOS brings the windows back only if "Close windows when quitting an application" is off, so both ways are tried.
 // macOS often starts an app without the link it was started for, whatever the app (seen on 2026-12-22 with one that has
 // nothing of ours in it), so a start only counts if the event arrived. Returns why there's nothing to look at.
+const notDelivered = "macOS started ArcMod without delivering the link or file";
 const startWith = async (opening: readonly string[], restore: boolean, prepare: () => Promise<void>, tries = 2): Promise<string | undefined> => {
   await start({ restore });
   await prepare();
@@ -324,7 +325,7 @@ const startWith = async (opening: readonly string[], restore: boolean, prepare: 
   if (wrong !== undefined) return wrong;
   const seen = (await probe({ do: "events" }))?.events;
   if (Array.isArray(seen) && seen.some((event) => /^(GURL\/GURL|aevt\/odoc)/.test(String(event)))) return undefined;
-  return tries > 1 ? await startWith(opening, restore, prepare, tries - 1) : "not tested: macOS started ArcMod without delivering the link or file, which says nothing about ArcMod";
+  return tries > 1 ? await startWith(opening, restore, prepare, tries - 1) : notDelivered;
 };
 export const startedByLink: Group = { name: "links that start ArcMod", run: async (site, report) => {
   const folder = mkdtempSync(join(tmpdir(), "arcmod-live-"));
@@ -343,6 +344,7 @@ export const startedByLink: Group = { name: "links that start ArcMod", run: asyn
       (await openTab(link("before"))).close();
       if (one.windowless === true) await waitFor(async () => { if (await browserWindows() === 0) return true; await tell("close front window"); await Bun.sleep(600); return undefined; }, 15);
     });
+    if (wrong === notDelivered) { report({ name: one.name, outcome: "untested", detail: wrong }); continue; }
     report(await watch(one.name, async () => {
       if (wrong !== undefined) return wrong;
       const problem = await allOpen(one.parts);
@@ -359,7 +361,8 @@ export const startedByLink: Group = { name: "links that start ArcMod", run: asyn
     }));
   }
   const settings = await startWith(["arcbrowser://max-preferences"], true, async () => {});
-  report(await watch("arcBrowser://max-preferences starts ArcMod and opens Settings", async () =>
+  if (settings === notDelivered) report({ name: "arcBrowser://max-preferences starts ArcMod and opens Settings", outcome: "untested", detail: settings });
+  else report(await watch("arcBrowser://max-preferences starts ArcMod and opens Settings", async () =>
     settings ?? (await waitFor(async () => (await picture()).settings ? true : undefined, 8) === undefined ? "no settings window opened" : undefined)));
   rmSync(folder, { recursive: true, force: true });
 } };

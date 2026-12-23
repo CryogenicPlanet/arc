@@ -30,7 +30,8 @@ const checkout = () => {
     engine: { id: build.engine ?? "PINNED", path: "/engines/mine", pinned: build.engine === undefined }, installed: build.installed ?? { engine: undefined, app: "" },
   });
   const ran = (what: readonly Result[], engine = "PINNED", part = ""): void => { saveResults(engine, appChanges(root), part, what, results); };
-  return { write, refusal, ran, release };
+  const saved = (): string => readFileSync(join(results, "PINNED.json"), "utf8");
+  return { write, refusal, ran, saved, release };
 };
 
 test("a checkout of a release builds without test results, also over an older ArcMod", () => {
@@ -62,6 +63,16 @@ test("an engine that was just pinned needs a run, also with the released app", (
   expect(refusal({ pin: "bb" })).not.toContain("git switch");
   ran(passed);
   expect(refusal({ pin: "bb" })).toBeUndefined();
+});
+
+test("a check that macOS kept from starting doesn't fail a run, but stays in its results", () => {
+  const { write, refusal, ran, saved } = checkout();
+  write("mods/hello/ArcMod.m", "two");
+  ran([...passed, { name: "a link starts ArcMod", outcome: "untested", detail: "no link came" }]);
+  expect(refusal()).toBeUndefined();
+  expect(saved()).toContain("a link starts ArcMod");
+  ran([...passed, { name: "a link starts ArcMod", outcome: "wrong", detail: "no page" }]);
+  expect(refusal()).toContain("failed 1 live tests");
 });
 
 test("every kind of file that ends up in the app counts", () => {

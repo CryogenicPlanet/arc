@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { excuse } from "./known";
 
 // pass; crash (the browser quit); report (it kept running, but Chromium wrote a crash report); stuck (the app stopped
-// answering); wrong (the visible result isn't right); known (wrong, and listed in known.ts).
-export type Outcome = "pass" | "crash" | "report" | "stuck" | "wrong" | "known";
+// answering); wrong (the visible result isn't right); known (wrong, and listed in known.ts);
+// untested (macOS kept the check from starting, which says nothing about the app: it doesn't fail the run, but is listed).
+export type Outcome = "pass" | "crash" | "report" | "stuck" | "wrong" | "known" | "untested";
 // `answers`: how long the test extension took beyond the waits in its own code, in ms, for each thing it was asked.
 export type Result = { readonly name: string; readonly outcome: Outcome; readonly detail: string; readonly answers?: readonly number[] };
 // `app`: ArcMod's own changes to Arc that the run was made with (ArcModAppChanges in the app).
-type Summary = { readonly complete: boolean; readonly app: string; readonly passed: number; readonly failed: readonly Result[]; readonly known: readonly Result[] };
+type Summary = { readonly complete: boolean; readonly app: string; readonly passed: number; readonly failed: readonly Result[]; readonly known: readonly Result[]; readonly untested: readonly Result[] };
 
 const folder = join(import.meta.dir, "../../build/live-tests");
 const fileFor = (place: string, engine: string, part = ""): string => join(place, `${engine}${part}.json`);
@@ -28,8 +29,9 @@ export const saveResults = (engine: string, app: string, part: string, results: 
     complete: part === "",
     app,
     passed: results.filter((result) => result.outcome === "pass").length,
-    failed: results.filter((result) => result.outcome !== "pass" && result.outcome !== "known"),
+    failed: results.filter((result) => !["pass", "known", "untested"].includes(result.outcome)),
     known: results.filter((result) => result.outcome === "known"),
+    untested: results.filter((result) => result.outcome === "untested"),
   };
   mkdirSync(place, { recursive: true });
   writeFileSync(fileFor(place, engine, part), `${JSON.stringify(summary, null, 2)}\n`);

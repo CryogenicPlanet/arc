@@ -55,8 +55,9 @@ if (named.length === 0 && only === undefined) {
   report({ name: "every check that entry-coverage.ts counts on ran", outcome: missing.length === 0 ? "pass" : "wrong", detail: missing.join("; ") });
 }
 const part = named.length === 0 && only === undefined ? "" : `-${[...named, only ?? ""].join("-").replaceAll(/[^a-z]+/gi, "-")}`;
-const { passed, failed, known: accepted } = saveResults(engineId(), appChanges(), part, results);
+const { passed, failed, known: accepted, untested } = saveResults(engineId(), appChanges(), part, results);
 const answers = extensionAnswers(results);
 if (answers !== undefined) console.log(`\n${answers}`);
-console.log(`\n${passed} passed, ${failed.length} failed, ${accepted.length} known problems`);
+console.log(`\n${passed} passed, ${failed.length} failed, ${accepted.length} known problems, ${untested.length} not tested`);
+for (const { name, detail } of untested) console.log(`  not tested: ${name} — ${detail}`);
 process.exit(failed.length === 0 ? 0 : 1);

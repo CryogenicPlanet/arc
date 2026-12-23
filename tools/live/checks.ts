@@ -1479,7 +1479,7 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
     return appSaid(/launch: nothing to restore/) === undefined ? undefined : "ArcMod took a restart for a launch with nothing to restore";
   }));
   // On the second Mac, macOS often starts an app without giving it the link, also an app that isn't ArcMod. Then there's
-  // nothing to look at, so it tries again, and says "not tested" instead of passing or failing.
+  // nothing to look at, so it tries again, and reports "untested" instead of passing or failing.
   const byLink = async (triesLeft: number): Promise<{ readonly arrived: boolean; readonly problem?: string }> => {
     const problem = await start({ opening: [`${site.url}/color/20c0c0`], settings: { openExternalLinksInLittleBrowserEnabled: false, ArcModLittleArcLinksDefaulted: true } })
       .then(() => undefined, (error: unknown) => `it didn't start: ${String(error)}`);
@@ -1491,7 +1491,7 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
   };
   const viaLink = await byLink(4);
   const oneWindow = "opening a link starts the app with one window";
-  if (!viaLink.arrived) console.log(`  --   ${oneWindow} — not tested: macOS started ArcMod 4 times without giving it the link`);
+  if (!viaLink.arrived) report({ name: oneWindow, outcome: "untested", detail: "macOS started ArcMod 4 times without giving it the link" });
   else report(await watch(oneWindow, async () => {
     if (viaLink.problem !== undefined) return viaLink.problem;
     if (appSaid(/launch: nothing to restore/) !== undefined) return "ArcMod didn't notice that a link started it";
