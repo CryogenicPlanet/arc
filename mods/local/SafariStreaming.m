@@ -201,6 +201,7 @@ static NSString *ArcModRecordNameOf(NSURL *url) {
 @property(nonatomic) ArcModLayer layer; // where it moved, or ArcModLayerNone for where the service starts
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *tried;
 @property(nonatomic) BOOL told; // that nothing worked
+@property(nonatomic) BOOL untold; // nothing worked, and the tab has to be shown to say so (ArcModFocusPage)
 @end
 @implementation ArcModVisit
 @end
@@ -221,6 +222,15 @@ static void ArcModForgetMoves(NSString *service) {
 	for (ArcModIncognitoSession *session in ArcModIncognitoSessions().allObjects)
 		for (NSString *name in session.layers.allKeys)
 			if (same(name)) [session.layers removeObjectForKey:name];
+}
+
+// Where an incognito session moved a service. A site that moved counts for all of its pages, and the closest one first, as
+// with the saved records.
+static NSNumber *ArcModMovedIn(ArcModIncognitoSession *session, NSString *service) {
+	NSString *longest = nil;
+	for (NSString *name in session.layers)
+		if (ArcModHostIs(service, @[name]) && name.length > longest.length) longest = name;
+	return longest ? session.layers[longest] : nil;
 }
 
 static ArcModVisit *ArcModVisitOf(id contents, NSURL *url) {
@@ -246,7 +256,7 @@ static ArcModLayer ArcModLayerOf(id contents, NSURL *url) {
 	if (visit.layer != ArcModLayerNone) return visit.layer;
 	id context = ArcModContextOf(contents);
 	NSString *name = ArcModRecordNameOf(url);
-	NSNumber *moved = name && ArcModIsIncognito(context) ? ArcModIncognitoSessionOf(contents, context).layers[name] : nil;
+	NSNumber *moved = name && ArcModIsIncognito(context) ? ArcModMovedIn(ArcModIncognitoSessionOf(contents, context), name) : nil;
 	return moved ? moved.integerValue : ArcModStateOf(url).layer ?: ArcModLayerTab;
 }
 
@@ -1175,8 +1185,13 @@ static void ArcModTryAgain(id contents) {
 	if (![url isKindOfClass:NSURL.class]) return;
 	NSString *service = ArcModRecordNameOf(url);
 	id context = ArcModContextOf(contents);
-	if (service && ArcModIsIncognito(context)) [ArcModIncognitoSessionOf(contents, context).layers removeObjectForKey:service];
-	else if (service) [ArcModLayers() forget:service];
+	if (service && ArcModIsIncognito(context)) {
+		NSMutableDictionary *layers = ArcModIncognitoSessionOf(contents, context).layers;
+		for (NSString *name in layers.allKeys)
+			if (ArcModHostIs(service, @[name])) [layers removeObjectForKey:name];
+	} else if (service) {
+		[ArcModLayers() forget:service];
+	}
 	ArcModApplyStreamingLayers();
 	objc_setAssociatedObject(contents, kVisitKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	ArcModHideStreaming(contents);
@@ -1187,8 +1202,10 @@ static void ArcModTryAgain(id contents) {
 // The last way failed too. Once for a visit.
 static void ArcModNothingWorked(id contents, NSURL *url) {
 	ArcModVisit *visit = ArcModVisitOf(contents, url);
+	if (!visit || visit.told) return;
 	NSWindow *window = ArcModWindowForSheet(contents);
-	if (!visit || visit.told || !window) return;
+	visit.untold = !window;
+	if (!window) return;
 	visit.told = YES;
 	NSMutableArray<NSString *> *ways = [NSMutableArray new];
 	if ([visit.tried containsObject:@(ArcModLayerTab)]) [ways addObject:@"the normal tab"];
@@ -1212,21 +1229,27 @@ static ArcModLayer ArcModNextLayer(id contents, NSURL *url) {
 	return ArcModLayerAfter(ArcModLayerOf(contents, url), ArcModVisitOf(contents, url).tried ?: NSSet.set, fairPlay, ArcModSafariStreamingOn());
 }
 
+// This tab's visit to the service, in which `failed` didn't play.
+static ArcModVisit *ArcModVisitAfter(ArcModLayer failed, id contents, NSURL *url) {
+	ArcModVisit *visit = ArcModVisitOf(contents, url);
+	if (!visit) {
+		visit = [ArcModVisit new];
+		visit.service = ArcModRecordNameOf(url);
+		visit.tried = [NSMutableSet new];
+		objc_setAssociatedObject(contents, kVisitKey, visit, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		[ArcModVisitingPages() addObject:contents];
+	}
+	[visit.tried addObject:@(failed)];
+	return visit;
+}
+
 // This way failed: go on to the next. Moving away from the normal tab is remembered, for the next tab too. A failure of
 // FairPlay counts for this visit only, because it can be one bad day.
 static void ArcModMoveOn(id contents, NSURL *url) {
 	NSString *service = ArcModRecordNameOf(url);
 	if (!service) return;
 	ArcModLayer now = ArcModLayerOf(contents, url), next = ArcModNextLayer(contents, url);
-	ArcModVisit *visit = ArcModVisitOf(contents, url);
-	if (!visit) {
-		visit = [ArcModVisit new];
-		visit.service = service;
-		visit.tried = [NSMutableSet new];
-		objc_setAssociatedObject(contents, kVisitKey, visit, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-		[ArcModVisitingPages() addObject:contents];
-	}
-	[visit.tried addObject:@(now)];
+	ArcModVisit *visit = ArcModVisitAfter(now, contents, url);
 	if (next == ArcModLayerNone) {
 		ArcModNothingWorked(contents, url);
 		return;
@@ -1266,6 +1289,7 @@ static void ArcModOfferNext(id contents, NSURL *url) {
 	[alert addButtonWithTitle:[@"Use " stringByAppendingString:ArcModLayerTitle(next)]];
 	[alert addButtonWithTitle:@"Not Now"];
 	[asking setObject:alert.window forKey:site];
+	ArcModLayer failed = ArcModLayerOf(contents, url);
 	__weak id weakContents = contents;
 	[alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
 		id tab = weakContents;
@@ -1273,10 +1297,18 @@ static void ArcModOfferNext(id contents, NSURL *url) {
 		if (response == NSAlertSecondButtonReturn) [ArcModOfferedSites() addObject:site];
 		if (response != NSAlertFirstButtonReturn || ![now isKindOfClass:NSURL.class] || ![ArcModRecordNameOf(now) isEqualToString:site]) return;
 		// The answer is a choice, unless it's about one bad day. It's saved after the move, which starts from where the tab is.
-		BOOL choice = ArcModLayerOf(tab, now) == ArcModLayerTab && !ArcModIsIncognito(ArcModContextOf(tab));
-		ArcModMoveOn(tab, now);
-		ArcModLayer moved = ArcModVisitOf(tab, now).layer;
-		if (!choice || moved == ArcModLayerNone) return;
+		BOOL choice = failed == ArcModLayerTab && !ArcModIsIncognito(ArcModContextOf(tab));
+		ArcModLayer way = ArcModLayerOf(tab, now);
+		// Another tab, or Settings, moved the service while the question was open, and this tab hasn't followed yet.
+		if (way == failed) {
+			ArcModMoveOn(tab, now);
+		} else {
+			(void)ArcModVisitAfter(failed, tab, now);
+			if (way == ArcModLayerSafari) ArcModShowStreaming(tab, now);
+			else originalReload(ArcModSend(tab, @"navigationController"), @selector(reload));
+		}
+		ArcModLayer moved = way == failed ? ArcModVisitOf(tab, now).layer : way;
+		if (!choice || moved == ArcModLayerNone || moved == ArcModLayerTab) return;
 		[ArcModLayers() pick:moved for:site];
 		ArcModApplyStreamingLayers();
 	}];
@@ -1306,6 +1338,7 @@ static void ArcModProtectedMediaReported(id contents, BOOL played, NSDictionary 
 	ArcModServiceState *state = ArcModStateOf(url);
 	if (played) {
 		objc_setAssociatedObject(contents, kPlayedKey, ArcModRecordNameOf(url), OBJC_ASSOCIATION_COPY_NONATOMIC);
+		ArcModVisitOf(contents, url).untold = NO;
 		if (from == ArcModLayerTab && service && state.why == ArcModLayerBuiltIn && !ArcModIsIncognito(ArcModContextOf(contents)))
 			[ArcModLayers() learn:ArcModLayerTab why:ArcModLayerPlayed for:ArcModRecordNameOf(url)];
 		return;
@@ -1328,6 +1361,7 @@ static void ArcModProtectedMediaReported(id contents, BOOL played, NSDictionary 
 	NSInteger turn = ++self.turn;
 	if (![message.body isEqual:@"refused"]) {
 		objc_setAssociatedObject(tab, kPlayedKey, service, OBJC_ASSOCIATION_COPY_NONATOMIC);
+		ArcModVisitOf(tab, page).untold = NO;
 		return;
 	}
 	__weak ArcModMediaReports *weakSelf = self;
@@ -1433,6 +1467,7 @@ static void ArcModFocusPage(id self, SEL _cmd) {
 		objc_setAssociatedObject(self, kUnofferedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 		if ([now isKindOfClass:NSURL.class] && [unoffered.host isEqual:now.host] && ArcModSafariStreamingOn() && !ArcModPlaysInSafari(self, now)) ArcModOfferNext(self, now);
 	}
+	if ([now isKindOfClass:NSURL.class] && ArcModVisitOf(self, now).untold) ArcModNothingWorked(self, now);
 	ArcModStreamView *overlay = ArcModOverlay(self);
 	if (overlay.window) {
 		[overlay.window makeFirstResponder:overlay.web];

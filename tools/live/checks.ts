@@ -1451,6 +1451,21 @@ const protectedMedia: Group = { name: "protected media", run: async (site, repor
     return await shown() ? "it moved back by itself" : undefined;
   }));
   await start({ settings: { ArcModStreamingTestService: true } });
+  report(await watch("yes to a tab's question moves it, also if another tab has moved the service meanwhile", async () => {
+    const shown = async (): Promise<number> => ((await probe({ do: "views", match: "ArcModStreamView" }))?.views as unknown[] | undefined ?? []).length;
+    const asking = await openTab(`${site.url}/drm?mode=leave`);
+    if (await offer(10) === undefined) return "no offer after three licenses never came";
+    const refused = await openTab(`${site.url}/drm?mode=refuse`);
+    if (await waitFor(async () => /why = refused/.test(record()) ? true : undefined, 12) === undefined) return `the second tab didn't move the service: ${record()}`;
+    await probe({ do: "button", window: "", title: "Use Safari's Engine" });
+    await Bun.sleep(1500);
+    if (await offer(1) !== undefined) return "it says that nothing worked";
+    await closeTab(refused.target);
+    const moved = await waitFor(async () => await shown() > 0 && await onScreen("a020c0", 0.5) ? true : undefined, 10);
+    const kept = record(); await closeTab(asking.target);
+    return moved === undefined ? "the tab isn't in Safari's engine after a yes" : /why = picked/.test(kept) ? undefined : `the answer wasn't kept: ${kept}`;
+  }));
+  await start({ settings: { ArcModStreamingTestService: true } });
   // A slow connection or an ended sign-in looks the same.
   report(await watch("a streaming service that just gets no license asks, and doesn't move by itself", async () =>
     await drm("silent") ?? (await offer(18) === undefined ? "no offer" : await onScreen("a020c0", 0.5) ? "it moved without asking" : undefined)));

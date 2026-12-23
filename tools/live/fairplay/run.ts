@@ -773,6 +773,18 @@ try {
       await closeTab(tab.target);
       return back !== true ? "Try Again didn't go back to the tab" : again !== true ? "it didn't go through the ways again" : undefined;
     });
+    await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
+    await step("a tab that nobody looks at says that nothing worked once it's shown", async () => {
+      const tab = await openTab(`${safari}/fair.html?stream&refuse=pass`);
+      if (await waitFor(async () => await views() > 0 ? true : undefined, 25) !== true) return "it never went on to Safari's engine";
+      const cover = await openTab(`${chrome}/who.html`);
+      const early = await waitFor(alert, 30);
+      await closeTab(cover.target);
+      const told = await waitFor(alert, 5); say("alert", told ?? "none");
+      await closeTab(tab.target);
+      return early !== undefined ? "it said so over another tab" : told === undefined ? "it never said so" : undefined;
+    });
+    await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
     await step("a page that plays in Safari's engine gets no such message", async () => {
       const before = new Set(webContent());
       const tab = await openTab(`${safari}/fair.html?stream`);
@@ -783,8 +795,11 @@ try {
     });
   }
   if (wants("older")) {
-    await start({ args: sounds, settings: { ...listed, ArcModStreamingServicesOldLists: `{safari = ("netflix.com", "spotify.com"); kept = ();}`, ArcModSafariStreamingSites: `("spotify.com")`, ArcModChromiumStreamingSites: `("netflix.com")` } });
-    await step("taken off Safari's engine in an older version, it's in the normal tab here too", async () => await opened(false, false));
+    // The old list knew nothing of FairPlay, which has its own switch. The test's arguments would turn it on in the engine.
+    for (const fairPlay of [false, true]) {
+      await start({ args: fairPlay ? sounds : [], settings: { ...listed, ArcModFairPlay: fairPlay, ArcModStreamingServicesOldLists: `{safari = ("netflix.com", "spotify.com"); kept = ();}`, ArcModSafariStreamingSites: `("spotify.com")`, ArcModChromiumStreamingSites: `("netflix.com")` } });
+      await step(`taken off Safari's engine in an older version, it's in the normal tab here too, ${fairPlay ? "with FairPlay if that's switched on" : "as Chrome while FairPlay is off"}`, async () => await opened(fairPlay, false));
+    }
     await start({ args: sounds, settings: { ...listed, ArcModSafariStreamingSites: `("netflix.com", "spotify.com")`, ArcModChromiumStreamingSites: `()` } });
     await step("nothing changed in an older version: FairPlay in the tab", async () => await opened(true, false));
   }

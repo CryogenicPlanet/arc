@@ -9,13 +9,17 @@ static void Require(BOOL condition, const char *what) {
 
 // Stands in for the engine's tab and profile. An incognito one, so WebKit saves nothing.
 @interface TestTab : NSObject
+@property(nonatomic, strong) NSURL *address;
 @end
 @implementation TestTab
 - (id)arcmodBrowserContext { return self; }
 - (id)id { return self; }
 - (BOOL)isIncognito { return YES; }
 - (NSString *)arcmodProfileInstance { return @"test"; }
+- (NSURL *)url { return self.address; }
+- (id)navigationController { return nil; }
 @end
+static id NoReload(__unused id self, __unused SEL _cmd) { return nil; }
 
 @interface TestCookie : NSObject
 @property(nonatomic) double arcmodCreationDate;
@@ -161,6 +165,21 @@ int main(void) {
 		Require(!ArcModFairPlayOn(), "the switch can't turn it off");
 		for (NSString *key in @[ArcModFairPlayKey, ArcModChromiumStreamingKey, @"ArcModSafariStreamingSites"]) [defaults removeObjectForKey:key];
 		puts("Safari streaming: Netflix and Spotify play in the tab unless someone chose otherwise.");
+
+		// A site that moved in an incognito window has moved with all of its pages.
+		TestTab *incognito = [TestTab new];
+		NSURL *(^page)(NSString *) = ^(NSString *host) { return [NSURL URLWithString:[NSString stringWithFormat:@"https://%@/", host]]; };
+		NSMutableDictionary *movedSites = ArcModIncognitoSessionOf(incognito, incognito).layers;
+		movedSites[@"example.com"] = @(ArcModLayerSafari);
+		Require(ArcModLayerOf(incognito, page(@"example.com")) == ArcModLayerSafari && ArcModLayerOf(incognito, page(@"watch.example.com")) == ArcModLayerSafari, "in an incognito window, a site that moved leaves its other pages behind");
+		Require(ArcModLayerOf(incognito, page(@"notexample.com")) == ArcModLayerTab && ArcModLayerOf(incognito, page(@"example.com.example.org")) == ArcModLayerTab, "another site moved along");
+		movedSites[@"watch.example.com"] = @(ArcModLayerTab);
+		Require(ArcModLayerOf(incognito, page(@"watch.example.com")) == ArcModLayerTab, "the closest name has to count");
+		originalReload = NoReload;
+		incognito.address = page(@"watch.example.com");
+		ArcModTryAgain(incognito);
+		Require(movedSites.count == 0, "Try Again on one of the site's pages doesn't start over");
+		puts("Safari streaming: in an incognito window, a site moves with all of its pages.");
 
 		NSSet *had = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @1], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
 		NSSet *has = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @9], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];

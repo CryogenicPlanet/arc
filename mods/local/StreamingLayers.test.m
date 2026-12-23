@@ -62,7 +62,9 @@ int main(void) {
 		layers = with(defaults, @"1");
 		expect([layers stateOf:@"netflix.com" fairPlay:YES safari:YES].why == ArcModLayerBuiltIn, @"Netflix on the old list is just where it starts");
 		expect([layers stateOf:@"disneyplus.com" fairPlay:NO safari:YES].layer == ArcModLayerSafari, @"an added site stays in Safari's engine");
-		expect([layers stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerTab && [layers stateOf:@"tidal.com" fairPlay:NO safari:YES].why == ArcModLayerPicked, @"sites taken off the list stay in the tab");
+		expect([layers stateOf:@"spotify.com" fairPlay:NO safari:YES].layer == ArcModLayerTab && [layers stateOf:@"tidal.com" fairPlay:NO safari:YES].why == ArcModLayerPicked, @"sites taken off the list stay in the tab");
+		expect([layers stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerFairPlay && [layers stateOf:@"spotify.com" fairPlay:YES safari:YES].why == ArcModLayerPicked, @"with FairPlay switched on, one taken off the list plays with it, and is asked about before it goes to Safari's engine");
+		expect([with(defaults, @"2") stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerFairPlay && [with(defaults, @"2") stateOf:@"spotify.com" fairPlay:NO safari:YES].layer == ArcModLayerTab, @"the switch counts at every start, on or off");
 		expect([layers stateOf:@"max.com" fairPlay:NO safari:YES].why == ArcModLayerPlayed, @"what has played is still known");
 		NSUserDefaults *others = [[NSUserDefaults alloc] initWithSuiteName:[NSProcessInfo.processInfo.arguments[1] stringByAppendingString:@".2"]];
 		[others setObject:@[@"netflix.com", @"spotify.com", @"hulu.com"] forKey:kOldPlayedKey];
@@ -92,7 +94,8 @@ int main(void) {
 		[defaults setObject:@[@"disneyplus.com", @"spotify.com", @"tidal.com"] forKey:kOldKeptKey];
 		layers = with(defaults, @"1");
 		expect([layers stateOf:@"hulu.com" fairPlay:NO safari:YES].layer == ArcModLayerSafari && [layers stateOf:@"hulu.com" fairPlay:NO safari:YES].why == ArcModLayerPicked, @"a site added in an older version counts");
-		expect([layers stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerTab && [layers stateOf:@"tidal.com" fairPlay:NO safari:YES].layer == ArcModLayerTab, @"and so does one taken off there");
+		expect([layers stateOf:@"spotify.com" fairPlay:NO safari:YES].layer == ArcModLayerTab && [layers stateOf:@"tidal.com" fairPlay:NO safari:YES].layer == ArcModLayerTab, @"and so does one taken off there");
+		expect([layers stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerFairPlay, @"which isn't about FairPlay");
 		expect([layers stateOf:@"netflix.com" fairPlay:YES safari:YES].why == ArcModLayerPicked && [layers stateOf:@"disneyplus.com" fairPlay:NO safari:YES].layer == ArcModLayerTab, @"what wasn't touched there stays");
 		[defaults setObject:@[@"netflix.com", @"spotify.com"] forKey:kOldSafariKey];
 		[defaults setObject:@[] forKey:kOldKeptKey];
@@ -105,13 +108,16 @@ int main(void) {
 		// A part of Netflix or Spotify is the service.
 		[layers reset];
 		[layers pick:ArcModLayerTab for:@"open.spotify.com"];
-		expect([layers stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerTab && [[layers recordFor:@"open.spotify.com"] isEqual:@"spotify.com"] && layers.services.count == 2, @"open.spotify.com is saved as spotify.com");
+		expect([layers stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerTab && [[layers recordFor:@"open.spotify.com"] isEqual:@"spotify.com"] && layers.services.count == 2, @"open.spotify.com is saved as spotify.com, and the normal tab picked here holds with FairPlay on");
+		expect([with(defaults, @"1") stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerTab, @"after a restart too");
 		expect([ArcModSavedName(@"notspotify.com") isEqual:@"notspotify.com"] && [ArcModSavedName(@"play.hbomax.com") isEqual:@"play.hbomax.com"], @"other names stay");
 		[layers reset];
 		[defaults setObject:@[@"netflix.com"] forKey:kOldSafariKey];
 		[defaults setObject:@[@"spotify.com", @"open.spotify.com"] forKey:kOldKeptKey];
 		layers = with(defaults, @"1");
-		expect([layers stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerTab && ![[layers services] containsObject:@"open.spotify.com"], @"also from the old lists");
+		expect([layers stateOf:@"spotify.com" fairPlay:NO safari:YES].layer == ArcModLayerTab && ![[layers services] containsObject:@"open.spotify.com"], @"also from the old lists");
+		[layers pick:ArcModLayerTab for:@"spotify.com"];
+		expect([layers stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerTab, @"picking the normal tab here replaces what the old list said");
 		[layers reset];
 		[defaults setObject:@[@"netflix.com", @"spotify.com", @"open.spotify.com"] forKey:kOldSafariKey];
 		layers = with(defaults, @"1");
@@ -134,7 +140,7 @@ int main(void) {
 		expect([with(defaults, @"1") stateOf:@"a.com" fairPlay:NO safari:YES].layer == ArcModLayerSafari, @"the first start keeps records that are there");
 		defaults = fresh();
 		[defaults setObject:@[@"netflix.com"] forKey:kOldSafariKey];
-		expect([with(defaults, @"1") stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerTab, @"an old list without Spotify means it was taken off");
+		expect([with(defaults, @"1") stateOf:@"spotify.com" fairPlay:NO safari:YES].layer == ArcModLayerTab, @"an old list without Spotify means it was taken off");
 
 		// Nonsense in the settings.
 		defaults = fresh();

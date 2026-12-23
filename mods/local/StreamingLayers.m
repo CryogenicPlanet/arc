@@ -5,6 +5,7 @@
 // changes, because a new one may play what the last one couldn't. What someone picked stays.
 //
 // Saved as ArcModStreamingServices: {"disneyplus.com": {"layer": "safari", "why": "refused", "engine": "159.0.8154.113"}}.
+// "from": "list" is on Netflix or Spotify when an older version took it off its list for Safari's engine.
 
 static NSString *const kServicesKey = @"ArcModStreamingServices";
 // The old lists as this version last saw or wrote them.
@@ -124,7 +125,13 @@ BOOL ArcModOldListMissesOne(NSUserDefaults *defaults) {
 			[sites addObjectsFromArray:ArcModSavedNames(lists[list])];
 	for (NSString *site in sites) {
 		ArcModLayer choice = ArcModOldChoice(now, site);
-		if (choice != ArcModOldChoice(seen ?: @{}, site)) [self save:site layer:choice why:ArcModLayerPicked];
+		if (choice == ArcModOldChoice(seen ?: @{}, site)) continue;
+		[self save:site layer:choice why:ArcModLayerPicked];
+		if (choice != ArcModLayerTab || ![ArcModBuiltIn() containsObject:site]) continue;
+		NSMutableDictionary *records = [[self records] mutableCopy], *record = [records[site] mutableCopy];
+		record[@"from"] = @"list";
+		records[site] = record;
+		[_defaults setObject:records forKey:kServicesKey];
 	}
 	if (![seen isEqual:now]) [_defaults setObject:now forKey:kSeenKey];
 }
@@ -156,6 +163,9 @@ BOOL ArcModOldListMissesOne(NSUserDefaults *defaults) {
 	ArcModServiceState *state = [ArcModServiceState new];
 	state.layer = record ? ArcModLayerNames()[record[@"layer"]].integerValue : [ArcModBuiltIn() containsObject:service] ? ArcModLayerFairPlay : ArcModLayerTab;
 	state.why = record ? ArcModWhyNames()[record[@"why"]].integerValue : ArcModLayerBuiltIn;
+	// Taken off the old list, it doesn't play in Safari's engine. That list knew nothing of FairPlay, which has its own switch:
+	// with that on, it plays in the tab, as in the version that brought the switch.
+	if (fairPlay && [record[@"from"] isEqual:@"list"]) state.layer = ArcModLayerFairPlay;
 	// Without FairPlay (switched off, or an older engine or macOS) its services go to Safari's engine, and without that they
 	// stay in the tab.
 	if (state.layer == ArcModLayerFairPlay && !fairPlay) state.layer = ArcModLayerSafari;
