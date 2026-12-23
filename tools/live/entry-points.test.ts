@@ -8,7 +8,7 @@ import { arcMenus, builtInPages } from "./known-menus";
 
 const found = findEntryPoints();
 const pages = new Set(builtInPages);
-const sources = ["checks.ts", "entries.ts"].map((file) => readFileSync(join(import.meta.dir, file), "utf8")).join("\n");
+const sources = ["checks.ts", "entries.ts", "callback-checks.ts"].map((file) => readFileSync(join(import.meta.dir, file), "utf8")).join("\n");
 // The names of the checks as the code writes them, with anything it fills in as a wildcard.
 const names = [...sources.matchAll(/(?:watch\(|name: )(`[^`]*`|"[^"]*")/g)].map((name) => (name[1] ?? "").slice(1, -1))
   .filter((name) => name !== "" && !/^\$\{\w+\}$/.test(name))
