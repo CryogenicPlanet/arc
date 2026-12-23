@@ -157,13 +157,22 @@ const rules: readonly Rule[] = [
   [/^settings: (account|max|staff)$/, server("a pane about the account, Arc Max or The Browser Company's staff")],
 ];
 
+// "context menus" presses only what is on, and says nothing about the rest. In the full run of 2026-12-23 these were off.
+const offInPageMenu: Readonly<Record<string, readonly string[]>> = {
+  link: ["Copy Link to Highlight"], image: ["Copy Image", "Save Image As…"], video: ["Copy Video Address", "Loop", "Open Video in New Tab", "Save Video As…"],
+  input: ["Paste", "Paste and Match Style", "Redo", "Undo", "Writing Direction > Default"], page: ["Forward"],
+};
 const paneOf: Readonly<Record<string, (typeof panes)[number]>> = { general: "General", profiles: "Profiles", keyBindings: "Shortcuts", links: "Links", appIcon: "Icon", advanced: "Advanced" };
 export const coverOf = (item: EntryPoint, builtIn: ReadonlySet<string>): Cover | undefined => {
   const route = byRoute.get(item.id);
   if (route !== undefined) return covered(item.surface === "menu bar" && local.has(item.route) || item.surface === "Dock menu" ? "ArcMod allows it" : "no", route, "the same change as by every other route, and every open tab still works");
   if (item.surface === "menu bar") return menuBar(item);
   if (item.surface === "page menu") {
-    const [kind = "", name = ""] = item.id.replace("page menu: ", "").split(" > ", 2);
+    const [kind = "", ...rest] = item.id.replace("page menu: ", "").split(" > ");
+    const name = rest.join(" > ");
+    if (kind === "selection" && name === "Copy Link to Highlight") return covered("no", "Copy Link to Highlight gives Arc the link that it puts on the clipboard", "the clipboard has the link");
+    if (offInPageMenu[kind]?.includes(name) === true) return gap("no", kind === "image" ? "the test page's picture is damaged, so the item is off and only checked for being in the menu"
+      : "a page menu item that is off on the test page, so it's only checked for being in the menu");
     return kind in arcMenus ? covered("no", `right click ${kind}: ${name}`, "the page, window, tab or clipboard has what the item promises") : undefined;
   }
   if (item.surface === "address") {

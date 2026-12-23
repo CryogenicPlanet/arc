@@ -34,8 +34,9 @@ describe("ways into Arc", () => {
     expect(routesNamed.filter((id) => !ids.has(id))).toEqual([]);
   });
   test("the page menus are read", () => expect(Object.keys(arcMenus)).toHaveLength(6));
-  // Lower this when you add checks. It must not go up.
+  // Lower this when you add checks. It must not go up. (It did once, from 276, on 2026-12-23: 13 page menu items counted as
+  // pressed although they were off on the test page.)
   test("there are no more gaps than before", () => {
-    expect(found.filter((item) => coverOf(item, pages)?.gap !== undefined).length).toBeLessThanOrEqual(276);
+    expect(found.filter((item) => coverOf(item, pages)?.gap !== undefined).length).toBeLessThanOrEqual(289);
   });
 });
