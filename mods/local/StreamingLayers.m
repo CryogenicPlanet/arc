@@ -7,7 +7,9 @@
 // Saved as ArcModStreamingServices: {"disneyplus.com": {"layer": "safari", "why": "refused", "engine": "159.0.8154.113"}}.
 
 static NSString *const kServicesKey = @"ArcModStreamingServices";
+static NSString *const kMigratedKey = @"ArcModStreamingServicesMigrated";
 // Before the records: a list of sites for Safari's engine, one of sites taken off it, and one of services that have played.
+// Older versions still read them, so they stay, with what someone picks since then. A later release can drop them.
 static NSString *const kOldSafariKey = @"ArcModSafariStreamingSites", *const kOldKeptKey = @"ArcModChromiumStreamingSites", *const kOldPlayedKey = @"ArcModChromiumPlaysServices";
 
 // They refuse Arc Engine's Widevine, so they never start with it by themselves.
@@ -72,18 +74,30 @@ ArcModLayer ArcModLayerAfter(ArcModLayer layer, NSSet<NSNumber *> *tried, BOOL f
 
 // Once. A site someone added to the list and one that ArcMod moved there look the same in it, so both count as picked.
 - (void)migrate {
-	if ([_defaults objectForKey:kServicesKey]) return;
+	if ([_defaults boolForKey:kMigratedKey]) return;
+	[_defaults setBool:YES forKey:kMigratedKey];
 	NSArray *safari = [_defaults stringArrayForKey:kOldSafariKey], *played = [_defaults stringArrayForKey:kOldPlayedKey];
 	NSMutableArray *kept = [[_defaults stringArrayForKey:kOldKeptKey] mutableCopy] ?: [NSMutableArray new];
-	[_defaults setObject:@{} forKey:kServicesKey];
 	for (NSString *service in played) [self save:service layer:ArcModLayerTab why:ArcModLayerPlayed];
 	if (safari)
 		for (NSString *service in ArcModBuiltIn())
 			if (![safari containsObject:service] && ![kept containsObject:service]) [kept addObject:service];
-	for (NSString *service in kept) [self pick:ArcModLayerTab for:service];
+	for (NSString *service in kept) [self save:service layer:ArcModLayerTab why:ArcModLayerPicked];
 	for (NSString *service in safari)
-		if (![ArcModBuiltIn() containsObject:service]) [self pick:ArcModLayerSafari for:service];
-	for (NSString *key in @[kOldSafariKey, kOldKeptKey, kOldPlayedKey]) [_defaults removeObjectForKey:key];
+		if (![ArcModBuiltIn() containsObject:service]) [self save:service layer:ArcModLayerSafari why:ArcModLayerPicked];
+}
+
+// The same choice in the old lists. They know no FairPlay: its services are on the list for Safari's engine, as they are
+// when nobody picked anything.
+- (void)tellOlderVersions:(ArcModLayer)layer for:(NSString *)service {
+	NSMutableOrderedSet *safari = [NSMutableOrderedSet orderedSetWithArray:[_defaults stringArrayForKey:kOldSafariKey] ?: ArcModBuiltIn()];
+	NSMutableOrderedSet *kept = [NSMutableOrderedSet orderedSetWithArray:[_defaults stringArrayForKey:kOldKeptKey] ?: @[]];
+	[safari removeObject:service];
+	[kept removeObject:service];
+	if (layer == ArcModLayerTab) [kept addObject:service];
+	else if (layer != ArcModLayerNone || [ArcModBuiltIn() containsObject:service]) [safari addObject:service];
+	[_defaults setObject:safari.array forKey:kOldSafariKey];
+	[_defaults setObject:kept.array forKey:kOldKeptKey];
 }
 
 - (ArcModServiceState *)stateOf:(NSString *)service fairPlay:(BOOL)fairPlay safari:(BOOL)safari {
@@ -98,7 +112,14 @@ ArcModLayer ArcModLayerAfter(ArcModLayer layer, NSSet<NSNumber *> *tried, BOOL f
 	return state;
 }
 
-- (void)pick:(ArcModLayer)layer for:(NSString *)service { [self save:service layer:layer why:ArcModLayerPicked]; }
+- (void)pick:(ArcModLayer)layer for:(NSString *)service {
+	[self save:service layer:layer why:ArcModLayerPicked];
+	[self tellOlderVersions:layer for:service];
+}
+
+- (void)forget:(NSString *)service {
+	if (![[self records][service][@"why"] isEqual:@"picked"]) [self save:service layer:ArcModLayerNone why:ArcModLayerBuiltIn];
+}
 
 - (void)learn:(ArcModLayer)layer why:(ArcModLayerWhy)why for:(NSString *)service {
 	if ([[self records][service][@"why"] isEqual:@"picked"]) return;
@@ -113,5 +134,7 @@ ArcModLayer ArcModLayerAfter(ArcModLayer layer, NSSet<NSNumber *> *tried, BOOL f
 	return services.array;
 }
 
-- (void)reset { [_defaults setObject:@{} forKey:kServicesKey]; }
+- (void)reset {
+	for (NSString *key in @[kServicesKey, kOldSafariKey, kOldKeptKey]) [_defaults removeObjectForKey:key];
+}
 @end

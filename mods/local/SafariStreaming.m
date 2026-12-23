@@ -625,7 +625,7 @@ static void ArcModTryAgain(id contents) {
 	NSString *service = ArcModRecordNameOf(url);
 	id context = ArcModContextOf(contents);
 	if (service && ArcModIsIncognito(context)) [ArcModIncognitoSessionOf(contents, context).layers removeObjectForKey:service];
-	else if (service && ArcModStateOf(url).why != ArcModLayerPicked) [ArcModLayers() pick:ArcModLayerNone for:service];
+	else if (service) [ArcModLayers() forget:service];
 	ArcModApplyStreamingLayers();
 	objc_setAssociatedObject(contents, kVisitKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	ArcModHideStreaming(contents);

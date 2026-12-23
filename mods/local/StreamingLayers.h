@@ -28,6 +28,8 @@ typedef NS_ENUM(NSInteger, ArcModLayerWhy) {
 // By hand; ArcModLayerNone goes back to automatic.
 - (void)pick:(ArcModLayer)layer for:(NSString *)service;
 - (void)learn:(ArcModLayer)layer why:(ArcModLayerWhy)why for:(NSString *)service;
+// What ArcMod learned about it. A pick stays.
+- (void)forget:(NSString *)service;
 // The services with something of their own to show: the built-in ones first, then what was picked or learned.
 - (NSArray<NSString *> *)services;
 - (void)reset;
