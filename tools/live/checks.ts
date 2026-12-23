@@ -976,15 +976,19 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
   report(await watch("a site whose player gives up on its licenses is offered Safari's engine", async () =>
     await drm("leave") ?? (await offer(8) === undefined ? "no offer after three licenses never came" : undefined)));
   await start({ settings: { ArcModStreamingTestService: true } });
-  report(await watch("a streaming service that gets no license moves to Safari's engine by itself, signed in", async () => {
+  report(await watch("a streaming service whose license is refused moves to Safari's engine by itself, signed in", async () => {
     safariCookies.last = "";
-    const broken = await drm("silent");
+    const broken = await drm("refuse");
     if (broken !== undefined) return broken;
     if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 25) === undefined) return "the page didn't move to Safari's engine";
     if (await offer(1) !== undefined) return "it asked, although the site is a known service";
     if (!output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]).includes("127.0.0.1")) return "the service isn't on the list";
     return safariCookies.last.includes("session=chromium") && safariCookies.last.includes("kept=yes") ? undefined : `Safari's engine sent these cookies: "${safariCookies.last}"`;
   }));
+  await start({ settings: { ArcModStreamingTestService: true } });
+  // A slow connection or an ended sign-in looks the same.
+  report(await watch("a streaming service that just gets no license asks, and doesn't move by itself", async () =>
+    await drm("silent") ?? (await offer(18) === undefined ? "no offer" : await onScreen("a020c0", 0.5) ? "it moved without asking" : undefined)));
   await start({ settings: { ArcModStreamingTestService: true } });
   report(await watch("a streaming service that has played before asks, and doesn't move by itself", async () => {
     const broken = await drm("plays") ?? await drm("later");
@@ -1027,6 +1031,47 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     await tell("reopen");
     const back = await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 8);
     return back === true ? undefined : "no window opened";
+  }), start);
+} };
+
+// FairPlay plays in a window of the engine's far off the screen. Nothing may take it for one of the app's windows.
+const playerWindow: Group = { name: "FairPlay's player window", run: async (site, report) => {
+  await start({ args: ["--enable-features=ArcFairPlay:test_site/127.0.0.1"] });
+  await steadily(report, await watch("FairPlay's player window: the Dock icon brings a minimized window back, and opens one when all are closed", async () => {
+    const page = await openTab(`${site.url}/color/20c040`);
+    const before = await probe({ do: "windowCounts" });
+    const made = await page.evaluate(`navigator.requestMediaKeySystemAccess("com.apple.fps", [{ initDataTypes: ["cenc"], videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.640028"' }] }]).then((access) => access.createMediaKeys()).then((keys) => { window.kept = keys; return "made"; }, String)`);
+    if (made !== "made") return `the page got no FairPlay: ${String(made)}`;
+    const counts = async (): Promise<Record<string, unknown>> => (await probe({ do: "windowCounts" })) ?? {};
+    const after = await waitFor(async () => { const now = await counts(); return now["player"] === 1 ? now : undefined; }, 8);
+    if (after === undefined) return "the engine made no player window, so this says nothing";
+    const wrong: string[] = [];
+    const expect = (right: boolean, otherwise: string, seen?: unknown): void => { if (!right) wrong.push(seen === undefined ? otherwise : `${otherwise}: ${JSON.stringify(seen)}`); };
+    expect(after["menu"] === before?.["menu"], "the Window menu lists it", { before, after });
+    expect(after["shareable"] === before?.["shareable"], "it's offered as a window to share", { before, after });
+    const browsers = async (): Promise<number> => (await windows()).filter((window) => window.class === "Arc.BrowserWindow").length;
+    const settled = async (count: number): Promise<boolean> => await waitFor(async () => await browsers() === count ? true : undefined, 8) === true;
+    await probe({ do: "send", window: "Arc.BrowserWindow", command: "performMiniaturize:" });
+    if (!await settled(0)) return [...wrong, "the window didn't minimize"].join("; ");
+    const minimized = await counts();
+    expect(minimized["_appHasNonMiniaturizedWindow"] === false, "macOS counts it next to a minimized window", minimized);
+    await tell("reopen");
+    if (await settled(1)) {
+      await Bun.sleep(1500);
+      expect(await browsers() === 1, "another window opened next to the minimized one");
+    } else {
+      wrong.push("the Dock icon didn't bring the minimized window back");
+      await tell("set minimized of front window to false");
+      if (!await settled(1)) return wrong.join("; ");
+    }
+    page.close();
+    await tell("close front window");
+    if (!await settled(0)) return [...wrong, "the window didn't close"].join("; ");
+    const closed = await counts();
+    if (closed["player"] === 1) expect(closed["_appHasOpenNSWindow"] === false && closed["_appHasOpenNSWindowOrPanel"] === false, "macOS counts it once every window is closed", closed);
+    await tell("reopen");
+    expect(await settled(1), "the Dock icon opened no window");
+    return wrong.length === 0 ? undefined : wrong.join("; ");
   }), start);
 } };
 
@@ -2161,7 +2206,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, playwrightTools, withoutAccount, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions];
+export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, playwrightTools, withoutAccount, copying, screens, playerWindow, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

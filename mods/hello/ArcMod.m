@@ -173,9 +173,10 @@ static BOOL ArcModOwnIconShown(void) {
 static NSString *const ArcModAutomaticUpdateCheckKey = @"ArcModCheckForUpdates";
 static NSString *const ArcModLastUpdateCheckKey = @"ArcModLastUpdateCheck";
 
-// The normal ArcMod checks for releases; agent and test builds come from the same checkout and don't.
+// The normal ArcMod checks for releases; agent, test and preview builds come from the same checkout and don't. Their
+// update would replace the normal one.
 static BOOL ArcModChecksForUpdates(void) {
-	return !ArcModAgentSession().length && ![NSBundle.mainBundle.bundleIdentifier hasSuffix:@".validation"];
+	return !ArcModAgentSession().length && ![NSBundle.mainBundle.bundleIdentifier hasSuffix:@".validation"] && !ArcModIsPreviewBuild();
 }
 
 static BOOL ArcModAutomaticUpdateChecks(void) {
@@ -196,6 +197,11 @@ static void ArcModRefreshAppIcon(BOOL rewriteBundle);
 // name to that build) and holds the agent tools setting that tools/agent-session.ts reads.
 static BOOL ArcModIsEverydayBuild(void) {
 	return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.Browser.mod"];
+}
+
+// The builds that may hold real sessions.
+static BOOL ArcModUsesKeychain(void) {
+	return ArcModIsEverydayBuild() || ArcModIsPreviewBuild();
 }
 
 // The name the menu bar, Dock and Finder show is the localized CFBundleName. Arc names its data folder after
@@ -500,6 +506,7 @@ static void ArcModEnsureLocalWindow(BOOL onScreen) {
 typedef BOOL (*HandleReopenIMP)(id, SEL, NSApplication *, BOOL);
 static HandleReopenIMP gOriginalHandleReopen;
 static BOOL gLaunchWindowChecked; // until then, launch makes sure there's a window
+
 static BOOL ArcModHandleReopen(id self, SEL command, NSApplication *application, BOOL hasVisibleWindows) {
 	BOOL handled = gOriginalHandleReopen(self, command, application, hasVisibleWindows);
 	if (!hasVisibleWindows && gLaunchWindowChecked)
@@ -510,6 +517,27 @@ static BOOL ArcModHandleReopen(id self, SEL command, NSApplication *application,
 static void ArcModInstallReopenHook(void) {
 	Method method = class_getInstanceMethod([NSApp.delegate class], @selector(applicationShouldHandleReopen:hasVisibleWindows:));
 	if (method && !gOriginalHandleReopen) gOriginalHandleReopen = (HandleReopenIMP)method_setImplementation(method, (IMP)ArcModHandleReopen);
+}
+
+// The engine's FairPlay player lives in a bare window far off the screen, and AppKit counts it like any other: the Dock
+// icon then neither opens a window nor brings a minimized one back, and the app never looks like its last window closed.
+// AppKit has a flag for windows that don't count, which covers all of these. Any level but the normal one also keeps the
+// window out of the lists of windows to share.
+typedef void (*OrderFrontRegardlessIMP)(id, SEL);
+static OrderFrontRegardlessIMP gOriginalOrderFrontRegardless;
+static void ArcModOrderFrontRegardless(NSWindow *self, SEL command) {
+	gOriginalOrderFrontRegardless(self, command);
+	if (self.class != NSWindow.class || self.styleMask != NSWindowStyleMaskBorderless || !self.ignoresMouseEvents ||
+		!self.excludedFromWindowsMenu || self.frame.origin.x > -10000) return;
+	self.level = NSNormalWindowLevel - 1;
+	SEL exclude = NSSelectorFromString(@"_setExcludedFromVisibleWindowList:");
+	if ([self respondsToSelector:exclude]) ((void (*)(id, SEL, BOOL))objc_msgSend)(self, exclude, YES);
+	else ArcModLog(@"this macOS counts the FairPlay player's window as one of the app's");
+}
+
+static void ArcModInstallPlayerWindowFix(void) {
+	Method method = class_getInstanceMethod(NSWindow.class, @selector(orderFrontRegardless));
+	if (method && !gOriginalOrderFrontRegardless) gOriginalOrderFrontRegardless = (OrderFrontRegardlessIMP)method_setImplementation(method, (IMP)ArcModOrderFrontRegardless);
 }
 
 static void ArcModConsolidateLittleWindows(NSWindow *preferred) {
@@ -1233,6 +1261,10 @@ static NSView *ArcModBuildSettingsPane(void) {
 				? @"Only for Arc Engine. Arc's own engine plays them itself."
 				: @"They only play protected video and music in browsers Google has signed. In Safari's engine, Apple's protection plays them. Other video and music services move there if they fail to play. Your extensions don't run on these sites.",
 				ArcModSettingsSwitch(ArcModSafariStreamingOn(), @selector(setSafariStreaming:), ArcModSafariStreamingAvailable())),
+			ArcModSettingsRow(@"Play Netflix and Spotify in the tab itself (beta)", !ArcModFairPlayAvailable()
+				? @"Needs a newer Arc Engine."
+				: @"Apple's protection plays inside the normal tab, with your extensions. Both sites see Safari there, so they may ask you to sign in again. Takes effect when you reopen ArcMod.",
+				ArcModSettingsSwitch(ArcModFairPlayOn(), @selector(setFairPlay:), ArcModFairPlayAvailable())),
 			ArcModSettingsRow(@"Sites", [ArcModSafariStreamingSites() componentsJoinedByString:@", "],
 				ArcModSettingsButton(@"Edit…", @selector(editStreamingSites:), ArcModSafariStreamingAvailable())),
 		]),
@@ -1343,6 +1375,7 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 - (void)setIconBadge:(NSSwitch *)sender { ArcModSetIconBadgeShown(sender.state == NSControlStateValueOn); }
 - (void)setOneLittleArc:(NSSwitch *)sender { ArcModSetOneLittleArc(sender.state == NSControlStateValueOn); }
 - (void)setTidyTabs:(NSSwitch *)sender { ArcModSetTidyTabsOn(sender.state == NSControlStateValueOn); }
+- (void)setFairPlay:(NSSwitch *)sender { [NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:ArcModFairPlayKey]; }
 - (void)setSafariStreaming:(NSSwitch *)sender { ArcModSetSafariStreamingOn(sender.state == NSControlStateValueOn); }
 - (void)editStreamingSites:(id)sender {
 	(void)sender;
@@ -1492,7 +1525,8 @@ static void ArcModOpenSettingsPane(void) {
 // Chromium switches ArcMod needs from the first moment: Arc's hosts resolve to nowhere, and no sync or
 // background networking. The everyday ArcMod keeps cookies and passwords under Arc's own Keychain item
 // ("Arc Safe Storage"), like Arc, and never runs with --use-mock-keychain: that key is Chromium's fixed test
-// key, readable by anything that can read the data folder. Test and agent builds hold only disposable data
+// key, readable by anything that can read the data folder. A preview build (--preview) does the same, in its own
+// data folder. Test and agent builds hold only disposable data
 // and use it, so they never ask for the Keychain.
 // Arc's app hands Chromium its arguments through ArcBrowserApplicationConfiguration (the same initializer in
 // Arc's engine and in Arc Engine), so they're added there; that lets ArcMod open like any app (Finder, Dock,
@@ -1511,19 +1545,23 @@ static NSArray<NSString *> *ArcModWithLaunchSwitches(NSArray<NSString *> *argv) 
 	if (![rules isKindOfClass:NSString.class]) rules = @"";
 	NSMutableArray<NSString *> *result = [NSMutableArray new];
 	NSMutableSet<NSString *> *present = [NSMutableSet new];
-	const BOOL everyday = ArcModIsEverydayBuild();
+	const BOOL keychain = ArcModUsesKeychain();
 	BOOL switches = YES;
 	for (id argument in argv) {
 		if (![argument isKindOfClass:NSString.class]) continue;
 		if ([argument isEqualToString:@"--"]) switches = NO;
 		if (switches && result.count && [argument hasPrefix:@"-"]) {
 			NSString *name = ArcModSwitchName(argument);
-			if (everyday && [name isEqualToString:@"use-mock-keychain"]) continue;
+			if (keychain && [name isEqualToString:@"use-mock-keychain"]) continue;
 			[present addObject:name];
 			NSRange equals = [argument rangeOfString:@"="];
 			NSString *value = equals.location == NSNotFound ? @"" : [argument substringFromIndex:NSMaxRange(equals)];
 			if ([name isEqualToString:@"host-resolver-rules"] && rules.length && equals.location != NSNotFound && ![value hasPrefix:rules]) {
 				[result addObject:[NSString stringWithFormat:@"--host-resolver-rules=%@, %@", rules, value]];
+				continue;
+			}
+			if ([name isEqualToString:@"enable-features"] && ArcModFairPlayOn() && ![value containsString:@"ArcFairPlay"]) {
+				[result addObject:[NSString stringWithFormat:@"--enable-features=%@%@ArcFairPlay", value, value.length ? @"," : @""]];
 				continue;
 			}
 		}
@@ -1533,7 +1571,8 @@ static NSArray<NSString *> *ArcModWithLaunchSwitches(NSArray<NSString *> *argv) 
 	NSMutableArray<NSString *> *wanted = [@[@"--no-default-browser-check", @"--disable-sync"] mutableCopy];
 	// Only for agents' quiet test runs: it also stops extension updates and Safe Browsing's lists.
 	if (ArcModAgentSession().length) [wanted addObject:@"--disable-background-networking"];
-	if (!everyday) [wanted insertObject:@"--use-mock-keychain" atIndex:0];
+	if (!keychain) [wanted insertObject:@"--use-mock-keychain" atIndex:0];
+	if (ArcModFairPlayOn()) [wanted addObject:@"--enable-features=ArcFairPlay"];
 	if (rules.length) [wanted addObject:[@"--host-resolver-rules=" stringByAppendingString:rules]];
 	NSUInteger insertAt = 1;
 	for (NSString *argument in wanted)
@@ -1571,9 +1610,9 @@ static void ArcModAddLaunchSwitches(void) {
 	for (NSString *argument in arguments) [present addObject:ArcModSwitchName(argument)];
 	NSMutableSet<NSString *> *required = [NSMutableSet setWithArray:@[@"no-default-browser-check", @"disable-sync",
 		@"host-resolver-rules"]];
-	const BOOL everyday = ArcModIsEverydayBuild();
-	if (!everyday) [required addObject:@"use-mock-keychain"];
-	if ([required isSubsetOfSet:present] && !(everyday && [present containsObject:@"use-mock-keychain"])) return;
+	const BOOL keychain = ArcModUsesKeychain();
+	if (!keychain) [required addObject:@"use-mock-keychain"];
+	if ([required isSubsetOfSet:present] && !(keychain && [present containsObject:@"use-mock-keychain"])) return;
 	NSArray<NSString *> *extended = ArcModWithLaunchSwitches(arguments);
 	if (getenv("ARCMOD_RELAUNCHED_WITH_SWITCHES")) {
 		fputs("ArcMod: couldn't add its launch switches; refusing to start without them\n", stderr);
@@ -1808,6 +1847,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		ArcModLog(@"didFinishLaunching, NSApp class = %@", NSStringFromClass([NSApp class]));
 		ArcModInstallHooks();
 		ArcModInstallReopenHook();
+		ArcModInstallPlayerWindowFix();
 		ArcModInstallAppleScriptFix();
 		ArcModInstallSheetQuitFix();
 		ArcModRefreshAppIcon(NO);

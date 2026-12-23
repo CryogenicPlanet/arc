@@ -43,6 +43,22 @@ repo as `../arc-engine`; its tests expect that layout rather than the `engine/` 
 - `sample <pid>` works on Arc without sudo. sandbox-exec denials aren't logged on this macOS, so check
   isolation by where data actually lands.
 
+### `NSAllowsArbitraryLoads` in Info.plist
+
+Arc has it, ArcMod keeps it, and Chrome has it too. It lets Apple's networking (NSURLSession, WKWebView, AVFoundation)
+use plain http. From the source, and a test of WebKit's media player alone, on 2026-12-23; ArcMod hasn't been run without
+the key:
+
+- **Normal tabs don't need it.** Chromium loads pages with its own network code, plain http ones too.
+- **The Safari view does**, for a page, redirect or media over plain http. With the key, WebKit's player also follows a
+  redirect from https to http, even to a private address. Without it, it refuses.
+- **Chromium's component updater may.** On a Mac it can download components, such as the Widevine module, through
+  NSURLSession (`background_downloader_mac.mm`), from the addresses Google's update server gives, which can be plain http.
+- **Arc's own code** uses NSURLSession, AVFoundation and WKWebView. No service in its strings has a plain http address, but
+  addresses that come from elsewhere aren't ruled out.
+
+So don't remove it without checking component updates, the Safari view and Arc's previews.
+
 ## Reverse-engineering assets
 
 - `bin/Arc.arm64`: thin arm64 slice of Arc 1.168.0's executable (stripped; Swift metadata intact), in LFS.

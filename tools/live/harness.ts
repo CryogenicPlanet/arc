@@ -34,6 +34,8 @@ export const waitFor = async <T>(read: () => Promise<T | undefined> | T | undefi
 const scratch = mkdtempSync(join(tmpdir(), "arcmod-live-"));
 const appLog = join(scratch, "app.log");
 export const downloads = join(scratch, "downloads");
+// The lines of the browser's log with this in them.
+export const logged = (part: string): readonly string[] => existsSync(appLog) ? readFileSync(appLog, "utf8").split("\n").filter((line) => line.includes(part)) : [];
 const probeLibrary = join(scratch, "probe.dylib");
 const buildProbe = (): void => {
   const built = Bun.spawnSync(["clang", "-dynamiclib", "-fobjc-arc", "-arch", "arm64", "-framework", "AppKit", join(import.meta.dir, "probe.m"), "-o", probeLibrary]);

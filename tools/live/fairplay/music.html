@@ -1,0 +1,51 @@
+<!doctype html><meta charset=utf-8><title>music</title>
+<script>
+// A player that works as Spotify's does in Safari: it writes an HLS playlist for each track, gives it to a media element
+// outside the document through a <source> with a blob: address, and takes new WebKitMediaKeys for each track.
+const q=new URLSearchParams(location.search);
+const S=window.S={log:[],events:[],keys:0,sessions:0,errors:0,track:-1,answer:q.get('answer')||'yes'};
+const note=(...a)=>S.log.push(a.map(String).join(' '));
+const SKD='skd://302f80dd-411e-4886-bca5-bb1f8018a024:77FD1889AAF4143B085548B3C0F95B9A',TYPE='application/vnd.apple.mpegurl';
+const join=(...p)=>{const out=new Uint8Array(p.reduce((n,x)=>n+x.length,0));let at=0;for(const x of p){out.set(x,at);at+=x.length}return out};
+const u32=n=>new Uint8Array(new Uint32Array([n]).buffer),utf16=s=>new Uint8Array(new Uint16Array([...s].map(c=>c.charCodeAt(0))).buffer);
+const files=(async()=>({tracks:await(await fetch('/vectors/audio.json')).json(),token:(await(await fetch('/vectors/token.txt')).text()).trim(),cert:new Uint8Array(await(await fetch('/vectors/fairplay.cer')).arrayBuffer())}))();
+const playlist=t=>`#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n${t.clear||!q.has('lead')?'':lead}${t.clear?'':`#EXT-X-KEY:METHOD=SAMPLE-AES,URI="${SKD}",KEYFORMATVERSIONS="1",KEYFORMAT="com.apple.streamingkeydelivery"\n`}#EXT-X-MAP:URI="${t.url}",BYTERANGE="${t.map}"\n${t.segments.map(([d,r])=>`#EXTINF:${d},\n#EXT-X-BYTERANGE:${r}\n${t.url}`).join('\n')}\n#EXT-X-ENDLIST`;
+// Two segments from the unprotected copy first, as Spotify's tracks start without protection.
+let lead='';files.then(({tracks:[,,,t]})=>{lead=`#EXT-X-MAP:URI="${t.url}",BYTERANGE="${t.map}"\n${t.segments.slice(0,2).map(([d,r])=>`#EXTINF:${d},\n#EXT-X-BYTERANGE:${r}\n${t.url}`).join('\n')}\n#EXT-X-DISCONTINUITY\n`});
+let el=null,ctx=null,address=null,wanted=null;
+function element(){el=document.createElement('video');el.volume=.03;S.element=(S.element||0)+1;
+ for(const e of['loadedmetadata','playing','pause','waiting','seeked','ended','error','volumechange','durationchange'])el.addEventListener(e,()=>{S.events.push(e)});
+ el.addEventListener('ended',()=>play(S.track+1));
+ // As Spotify: a track that fails is skipped.
+ el.addEventListener('error',()=>{S.errors++;note('error',el.error&&el.error.code);if(q.has('skip'))setTimeout(()=>play(S.track+1),300)},true);
+ el.addEventListener('webkitneedkey',e=>needKey(e,mediaKeys).catch(x=>note('key failed',x)));
+ if(q.has('gain')){ctx=new AudioContext();const from=ctx.createMediaElementSource(el),gain=ctx.createGain(),look=S.look=ctx.createAnalyser();gain.gain.value=10**(+q.get('gain')/20);from.connect(look);look.connect(gain);gain.connect(ctx.destination)}}
+// attach() in Spotify's player.
+function attach(keys){if(el.readyState>=1){el.webkitSetMediaKeys(keys);return}const set=()=>{el.removeEventListener('loadedmetadata',set);el.webkitSetMediaKeys(keys)};if(wanted)el.removeEventListener('loadedmetadata',wanted);wanted=set;el.addEventListener('loadedmetadata',set)}
+let mediaKeys=null;
+async function needKey(event,keys){const{token,cert}=await files,init=new Uint8Array(event.initData),id=utf16(SKD.slice(6).split(':')[0]);
+ const session=keys.createSession('audio/mp4',join(init,u32(id.length),id,u32(cert.length),cert),null);S.sessions++;
+ session.addEventListener('webkitkeymessage',async e=>{if(S.answer==='never')return;
+  const r=await fetch('https://drm-fairplay-licensing.axprod.net/AcquireLicense',{method:'POST',headers:{'X-AxDRM-Message':token,'content-type':'application/octet-stream'},body:e.message});note('license',r.status);
+  session.update(S.answer==='bad'?crypto.getRandomValues(new Uint8Array(900)):new Uint8Array(await r.arrayBuffer()))});
+ session.addEventListener('webkitkeyadded',()=>{S.keys++});session.addEventListener('webkitkeyerror',()=>note('key error'))}
+async function start(text){if(address)URL.revokeObjectURL(address);address=URL.createObjectURL(new Blob([text],{type:TYPE}));
+ // A <source> that can't be played gets the error itself; its element doesn't.
+ const source=document.createElement('source');source.type=TYPE;source.src=address;source.addEventListener('error',()=>{S.refused=(S.refused||0)+1});el.replaceChildren(source);el.load();S.events.length=0;await el.play().catch(e=>note('play',e.name))}
+// ?local: the unprotected track from this server, which only has its start. ?file: that file itself, without a playlist.
+const LOCAL='/vectors/c/audio-en-audio-en-mp4a.mp4';
+window.play=async i=>{let{tracks}=await files;if(q.has('local'))tracks=Array(4).fill({...tracks[3],url:location.origin+LOCAL,segments:tracks[3].segments.slice(0,10)});S.track=i;if(!el||q.has('fresh')){if(el){el.pause();el.replaceChildren();el.load()}element()}
+ mediaKeys=new WebKitMediaKeys('com.apple.fps.1_0');attach(mediaKeys);
+ navigator.mediaSession.metadata=new MediaMetadata({title:`Track ${i}`,artist:'ArcMod'});for(const[a,f]of[['nexttrack',()=>play(S.track+1)],['pause',()=>el.pause()],['play',()=>el.play()]])navigator.mediaSession.setActionHandler(a,f);
+ if(q.has('file')){el.src=LOCAL;await el.play();return}
+ await start(playlist(tracks[q.has('clear')?3:i%3]))};
+// Another element with its own track and keys, that plays when it can.
+window.second=async i=>{const{tracks}=await files,keys=new WebKitMediaKeys('com.apple.fps.1_0'),next=window.el2=document.createElement('video'),source=document.createElement('source');next.volume=.03;
+ next.addEventListener('webkitneedkey',e=>needKey(e,keys).catch(x=>note('second key failed',x)));next.addEventListener('loadedmetadata',()=>next.webkitSetMediaKeys(keys));
+ source.type=TYPE;source.src=URL.createObjectURL(new Blob([playlist(tracks[i%3])],{type:TYPE}));next.append(source);next.load();await next.play().catch(e=>note('second',e.name))};
+window.raw=async text=>{if(!el)element();await start(text)};
+window.state=()=>{let level=null;if(S.look){const d=new Float32Array(S.look.fftSize);S.look.getFloatTimeDomainData(d);level=Math.sqrt(d.reduce((n,x)=>n+x*x,0)/d.length)}
+ return{t:el?+el.currentTime.toFixed(2):0,dur:el?el.duration:0,paused:!el||el.paused,ready:el?el.readyState:0,muted:!!el&&el.muted,err:el&&el.error?el.error.code:null,level,context:ctx&&ctx.state,...S,look:undefined}};
+if(q.has('report'))setTimeout(async()=>{const levels=[];for(let i=0;i<20;i++){levels.push(state().level);await new Promise(r=>setTimeout(r,200))}fetch('/report?'+encodeURIComponent(JSON.stringify({t:state().t,context:state().context,level:Math.max(...levels),log:S.log})))},9000);
+if(!q.has('wait'))play(0);
+</script>

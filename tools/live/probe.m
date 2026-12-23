@@ -191,11 +191,21 @@ static void logZoomLevel(id self, SEL command, float level) {
   [iconLog addObject:@{@"zoom": @(level)}];
   setZoomLevel(self, command, level);
 }
+// Every page that has an address, in the background too.
+static NSHashTable *allPages;
+static void (*setPageAddress)(id, SEL, NSURL *);
+static void rememberPage(id self, SEL command, NSURL *url) {
+  [allPages addObject:self];
+  setPageAddress(self, command, url);
+}
 static void logFavicons(void) {
   Method method = class_getInstanceMethod(NSClassFromString(@"ArcWebContents"), NSSelectorFromString(@"setFavicon:"));
   if (iconLog || !method) return;
   iconLog = [NSMutableArray new];
   setFavicon = (void (*)(id, SEL, NSImage *))method_setImplementation(method, (IMP)logFavicon);
+  Method address = class_getInstanceMethod(NSClassFromString(@"ArcWebContents"), NSSelectorFromString(@"setUrl:"));
+  allPages = [NSHashTable weakObjectsHashTable];
+  if (address) setPageAddress = (void (*)(id, SEL, NSURL *))method_setImplementation(address, (IMP)rememberPage);
   Method zoom = class_getInstanceMethod(NSClassFromString(@"ArcWebContents"), NSSelectorFromString(@"setZoomLevel:"));
   if (zoom) setZoomLevel = (void (*)(id, SEL, float))method_setImplementation(zoom, (IMP)logZoomLevel);
 }
@@ -299,6 +309,24 @@ static NSDictionary *answer(NSDictionary *request) {
     }
     return @{@"windows": windows};
   }
+  // How many windows macOS takes the app to have: AppKit's own answers (Dock clicks, quitting after the last window), the
+  // Window menu, and the ones that apps which share windows would list.
+  if ([action isEqual:@"windowCounts"]) {
+    NSMutableDictionary *counts = [NSMutableDictionary new];
+    for (NSString *name in @[@"_appHasOpenNSWindow", @"_appHasNonMiniaturizedWindow", @"_appHasOpenNSWindowOrPanel"]) {
+      SEL selector = NSSelectorFromString(name);
+      if ([NSApp respondsToSelector:selector]) counts[name] = @(((BOOL (*)(id, SEL))objc_msgSend)(NSApp, selector));
+    }
+    NSUInteger listed = 0, player = 0;
+    for (NSMenuItem *item in NSApp.windowsMenu.itemArray) listed += [item.target isKindOfClass:NSWindow.class];
+    for (NSWindow *window in NSApp.windows) player += window.visible && window.class == NSWindow.class && window.frame.origin.x < -10000;
+    NSArray *shown = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    NSUInteger shareable = 0;
+    for (NSDictionary *window in shown)
+      shareable += [window[(id)kCGWindowOwnerPID] intValue] == getpid() && [window[(id)kCGWindowLayer] intValue] == 0;
+    counts[@"menu"] = @(listed); counts[@"shareable"] = @(shareable); counts[@"player"] = @(player);
+    return counts;
+  }
   if ([action isEqual:@"look"]) {
     NSMutableArray *seen = [NSMutableArray new];
     for (NSWindow *window in NSApp.windows) {
@@ -384,6 +412,19 @@ static NSDictionary *answer(NSDictionary *request) {
     NSMutableArray *views = [NSMutableArray new];
     for (NSWindow *window in NSApp.windows) if (window.visible) countViews(window.contentView, request[@"match"], views);
     return @{@"views": views};
+  }
+  // Whether the engine says a page makes sound (the speaker on its tab), and that tab's mute.
+  if ([action isEqual:@"audio"]) {
+    id page = nil;
+    for (id one in allPages.allObjects) if ([[[one valueForKey:@"url"] description] containsString:request[@"page"]]) page = one;
+    if (request[@"muted"]) [page setValue:request[@"muted"] forKey:@"muted"];
+    return page ? @{@"audible": [page valueForKey:@"audible"], @"muted": [page valueForKey:@"muted"]} : @{};
+  }
+  // What this app itself tells macOS is playing.
+  if ([action isEqual:@"now playing"]) {
+    dlopen("/System/Library/Frameworks/MediaPlayer.framework/MediaPlayer", RTLD_LAZY);
+    id center = [NSClassFromString(@"MPNowPlayingInfoCenter") valueForKey:@"defaultCenter"];
+    return @{@"title": [center valueForKey:@"nowPlayingInfo"][@"title"] ?: @"", @"state": [center valueForKey:@"playbackState"] ?: @0};
   }
   if ([action isEqual:@"arm"]) {
     armedItem = request[@"item"];
