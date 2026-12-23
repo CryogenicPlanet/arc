@@ -1,12 +1,9 @@
-#import <Foundation/Foundation.h>
+#import "StreamingLayers.h"
 
 // Netflix and Spotify in Safari's engine, inside the tab (SafariStreaming.m).
-extern NSString *const ArcModChromiumStreamingKey, *const ArcModSafariStreamingSitesKey;
-NSArray<NSString *> *ArcModSafariStreamingSites(void);
-// Saves the sites in the text and returns the entries that aren't sites.
-NSArray<NSString *> *ArcModSetSafariStreamingSites(NSString *text);
+extern NSString *const ArcModChromiumStreamingKey;
+// A host like disneyplus.com from what someone typed or pasted, or nil.
 NSString *ArcModStreamingSiteFrom(NSString *text);
-void ArcModResetSafariStreamingSites(void);
 void ArcModInstallSafariStreaming(void);
 BOOL ArcModSafariStreamingAvailable(void);
 BOOL ArcModSafariStreamingOn(void);
@@ -16,6 +13,15 @@ void ArcModSetSafariStreamingOn(BOOL on);
 extern NSString *const ArcModFairPlayKey;
 BOOL ArcModFairPlayAvailable(void);
 BOOL ArcModFairPlayOn(void);
+
+// Which way each service plays.
+ArcModStreamingLayers *ArcModLayers(void);
+// The services that may play with FairPlay in this launch.
+NSArray<NSString *> *ArcModFairPlayServices(void);
+// ArcModLayerNone: automatic.
+void ArcModPickLayer(ArcModLayer layer, NSString *service);
+// After a change to ArcModLayers() from elsewhere (a reset).
+void ArcModStreamingLayersChanged(void);
 
 // ArcModPreview (tools/build-mod.ts --preview): next to the everyday ArcMod, with real logins but its own data.
 BOOL ArcModIsPreviewBuild(void);

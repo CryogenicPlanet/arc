@@ -135,14 +135,18 @@ with Apple's FairPlay, inside the tab.
 - **Your extensions don't run there.**
 - **Spotify's "Normalize volume" has no effect**, as in Safari itself, so some songs are louder than others. That's the same
   in the tab itself (below).
-- **Other services move when they have to.** If Disney+, Hulu, Crunchyroll or another known service can't play and never
-  has in ArcMod, it moves to Safari's engine by itself. Otherwise ArcMod asks first. You can change the list in
-  **Settings → ArcMod → Sites**.
+- **Other services move when they have to.** If Disney+, Hulu, Crunchyroll or another known service is refused in the
+  normal tab and never played there, it moves to Safari's engine by itself. If ArcMod isn't sure why it doesn't play, or
+  doesn't know the site, it asks first.
 
-**Settings → ArcMod → Play Netflix and Spotify in the tab itself (beta)** plays both in the usual engine instead, with
-your extensions. It needs macOS 14 and takes effect when you reopen ArcMod. Netflix and Spotify, and no other site, then
-see Safari, so they may ask you to sign in again. If one of them refuses to play there, the tab switches to Safari's engine
-or offers to.
+**Settings → ArcMod → Play Netflix and Spotify in the tab itself (beta)** adds a step in between: both play in the normal
+tab with Apple's FairPlay, and with your extensions. It needs macOS 14 and takes effect when you reopen ArcMod. Netflix and
+Spotify, and no other site, then see Safari, so they may ask you to sign in again. If one of them refuses to play there,
+the tab goes on to Safari's engine or offers to.
+
+So there are up to three ways, and each is tried once: the normal tab, the normal tab as Safari, and Safari's engine. If
+none works, ArcMod says so and offers to try again. **Settings → ArcMod → Video and music** shows which one each service
+uses and lets you pick one. What ArcMod found out by itself is tried again after an engine update; what you picked stays.
 
 On Arc's own engine, which Google signed for The Browser Company, everything plays in the usual engine.
 

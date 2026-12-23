@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // bun tools/live/fairplay/run.ts [part …]   Plays Axinom's public FairPlay test streams in build/ArcModValidation.app.
 // First: bun tools/live/fairplay/fetch.ts, and a build with an engine that has FairPlay (see tools/live/run.ts).
-// Parts: identity play music next break dock ordinary fallback restore off netflix spotify; and compare and levels, only when asked for, which run
+// Parts: identity play music next break dock ordinary fallback layers restore off netflix spotify; and compare and levels, only when asked for, which run
 // the same page in Safari's engine too. It asks Axinom's test license server for licenses, and `netflix` opens
 // netflix.com's public pages and `spotify` open.spotify.com and its sign-in page, signed out. Pictures go to build/fairplay-tests/.
 import { attach, cleanUp, closeTab, logged, openTab, output, pixels, probe, quit, start, stop, targets, tell, waitFor, watch, windows, isRecord, type Page, type Target } from "../harness";
@@ -584,6 +584,43 @@ try {
       await tell(`tell front window to make new tab with properties {URL:"${safari}/who.html?stream"}`);
       return await covered() ? undefined : "no Safari view";
     });
+  }
+  // One way after another, and what someone picked (mods/local/StreamingLayers.m).
+  if (wants("layers")) {
+    const views = async (): Promise<number> => { const answer = await probe({ do: "views", match: "ArcModStreamView" }); return Array.isArray(answer?.views) ? answer.views.length : -1; };
+    const alert = async () => (await windows()).find((w) => /Alert|Sheet/.test(w.class) && w.title === "");
+    const picked = (layer: string): string => `{"127.0.0.1" = {layer = ${layer}; why = picked; engine = any;};}`;
+    await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
+    await step("refused in the tab and in Safari's engine, it says that nothing worked, once, and Try Again starts over", async () => {
+      const tab = await openTab(`${safari}/fair.html?stream&refuse=pass`);
+      if (await waitFor(async () => await views() > 0 ? true : undefined, 25) !== true) return "it never went on to Safari's engine";
+      const told = await waitFor(alert, 40); await picture("nothing-worked");
+      if (told === undefined) return "it never said so";
+      say("alert", told);
+      await probe({ do: "button", window: "", title: "Try Again" });
+      const back = await waitFor(async () => await views() === 0 ? true : undefined, 6), again = await waitFor(async () => await views() > 0 ? true : undefined, 25);
+      await closeTab(tab.target);
+      return back !== true ? "Try Again didn't go back to the tab" : again !== true ? "it didn't go through the ways again" : undefined;
+    });
+    await step("a page that plays in Safari's engine gets no such message", async () => {
+      const before = new Set(webContent());
+      const tab = await openTab(`${safari}/fair.html?stream`);
+      const wrong = await playing(tab); if (wrong !== undefined) return wrong;
+      for (const pid of webContent().filter((one) => !before.has(one))) process.kill(pid, "SIGKILL");
+      await Bun.sleep(20_000); const told = await alert(); await closeTab(tab.target);
+      return told === undefined ? undefined : "it says that nothing worked";
+    });
+    for (const [layer, wantsSafari, inView] of [["safari", false, true], ["tab", false, false], ["fairplay", true, false]] as const) {
+      await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingServices: picked(layer) } });
+      await step(`picked by hand: ${layer}`, async () => {
+        const from = seen.length;
+        await tell(`tell front window to make new tab with properties {URL:"${safari}/who.html?picked"}`);
+        const request = await waitFor(async () => seen.slice(from).find((r) => r.path.startsWith("/who.html")), 10); await Bun.sleep(2500);
+        const shown = await views(); say("first request", request?.ua); say("Safari views", shown);
+        // The page under Safari's engine is Chromium's, and says so.
+        return request === undefined ? "no request" : /Chrome\//.test(request.ua) === wantsSafari ? "the site saw the wrong browser" : (shown > 0) !== inView ? "it plays the wrong way" : undefined;
+      });
+    }
   }
   if (wants("restore")) {
     await start({ args: on, restore: true });

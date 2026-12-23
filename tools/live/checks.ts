@@ -931,6 +931,8 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
   await start();
   const offer = async (seconds: number): Promise<Window | undefined> =>
     await waitFor(async () => (await windows()).find((window) => /Alert|Sheet/.test(window.class) && window.title === ""), seconds);
+  // What ArcMod keeps about the test site (mods/local/StreamingLayers.m).
+  const record = (): string => /"127\.0\.0\.1" *= *\{([^}]*)\}/.exec(output(["defaults", "read", bundleId, "ArcModStreamingServices"]))?.[1]?.replace(/\s+/g, " ") ?? "nothing";
   const drm = async (mode: string, path = "drm"): Promise<string | undefined> => {
     const page = await openTab(`${site.url}/${path}?mode=${mode}`);
     const outcome = await waitFor(async () => { const now = await page.evaluate("window.outcome"); return typeof now === "string" ? now : undefined; }, 10);
@@ -947,15 +949,15 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (embed !== undefined) return embed;
     return await offer(8) === undefined ? undefined : "a page was offered Safari's engine because an embed from another site failed";
   }));
-  report(await watch("a site whose protected media is refused is offered Safari's engine, and joins the list", async () => {
+  report(await watch("a site whose protected media is refused is offered Safari's engine, and stays there", async () => {
     const broken = await drm("refuse");
     if (broken !== undefined) return broken;
     if (await offer(8) === undefined) return "no offer after the license was refused";
     const pressed = await probe({ do: "button", window: "", title: "Use Safari's Engine" });
     if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Use Safari's Engine button";
     if (!await onScreen("a020c0", 0.5)) return "the page isn't in Safari's engine after accepting";
-    const sites = output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]);
-    return sites.includes("127.0.0.1") ? undefined : `the site wasn't added to the list: ${sites.replace(/\s+/g, " ")}`;
+    const kept = record();
+    return /layer = safari/.test(kept) && /why = picked/.test(kept) ? undefined : `the answer wasn't kept: ${kept}`;
   }));
   await start();
   report(await watch("a site whose player gives up on its licenses is offered Safari's engine", async () =>
@@ -967,7 +969,8 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (broken !== undefined) return broken;
     if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 25) === undefined) return "the page didn't move to Safari's engine";
     if (await offer(1) !== undefined) return "it asked, although the site is a known service";
-    if (!output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]).includes("127.0.0.1")) return "the service isn't on the list";
+    const kept = record();
+    if (!/layer = safari/.test(kept) || !/why = refused/.test(kept)) return `it isn't remembered: ${kept}`;
     return safariCookies.last.includes("session=chromium") && safariCookies.last.includes("kept=yes") ? undefined : `Safari's engine sent these cookies: "${safariCookies.last}"`;
   }));
   await start({ settings: { ArcModStreamingTestService: true } });
@@ -979,7 +982,7 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     const broken = await drm("plays") ?? await drm("later");
     if (broken !== undefined) return broken;
     if (await offer(8) === undefined) return "no offer";
-    return output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]).includes("127.0.0.1") ? "it moved without asking" : undefined;
+    return /layer = safari/.test(record()) ? "it moved without asking" : undefined;
   }));
   await start();
   // DRM video (Netflix, Spotify and others) needs Chromium's Widevine module, which only Google-branded builds have

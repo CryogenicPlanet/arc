@@ -122,7 +122,7 @@ sh([
   "-framework", "AppKit", "-framework", "CoreServices", "-framework", "WebKit", "-I", join(root, "build"), "-install_name", DYLIB_INSTALL, "-o", dylib,
   join(root, "mods/hello/ArcMod.m"), join(root, "mods/local/ServicePolicy.m"),
   join(root, "mods/local/ShortcutPolicy.m"), join(root, "mods/local/TidyTabs.m"),
-  join(root, "mods/local/SafariStreaming.m"),
+  join(root, "mods/local/SafariStreaming.m"), join(root, "mods/local/StreamingLayers.m"),
 ]);
 
 // Chromium upgrades a profile in place, and an older one then drops what it can't read.
