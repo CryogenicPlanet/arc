@@ -39,18 +39,26 @@ arcmod mcp      ─┘                       └ tools/tab-proxy.ts    ┘
   its own, because it lives as long as its conversation. An agent that uses both is asked about twice.
 - **Who may use the socket.** Its folder is open to this user only, but every program of the user could still use it, and
   with it the logins the person allowed for one agent. So the holder asks macOS for the caller's process number
-  (`LOCAL_PEERPID`) and only answers if the agent's process is above it.
+  (`LOCAL_PEERPID`) and only answers if the nearest agent above it is the one the connection belongs to. An agent that
+  another agent started, or that runs in the same terminal, has to ask the person itself.
 - **The proxy is the same one** as for Playwright's MCP server, with the same refusals and the same setting. There's no
   port and no secret this time: Playwright runs in the holder and talks to the proxy directly. No code of the agent's
   runs in the holder.
 - **Uploads** come from the folder the agent's process is in, which macOS tells, not from the folder of the command, which
   the agent could change.
+- **What a page says** can't pass for ours. Titles, names and texts stay between the marks. Something in a page that looks
+  like a reference (`Close [a5]`) gets round brackets, and a frame that loads another page gets new letters. Hidden
+  characters go, and so does everything after 200,000 characters.
 
 `tools/arcmod-operations.ts` lists the commands once, for the command line, MCP and the help. `arcmod-pages.ts` does the
 work, `arcmod-text.ts` shapes what the agent reads and `arcmod-session.ts` finds the holder.
 
 ## Known limits
 
+- Programs that the agent starts, such as an install script, count as the agent and can use its tabs. The connection of
+  Playwright's MCP server is kept from them. A command that any shell can run can't be.
+- The command doesn't check who answers at the socket. Another program of the same user could answer in the holder's
+  place before it starts, and see what the agent types. It gets no access to ArcMod by that.
 - Two conversations of one Codex process are told apart by a number they pass along. One that lies about it on purpose
   can reach the other's holder. Subagents of one Claude Code session share its tabs.
 - If the holder itself is killed, its tabs stay open.

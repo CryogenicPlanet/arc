@@ -6,12 +6,12 @@
 // Start it with tools/arcmod.sh. notes/arcmod-command.md explains the design.
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, realpathSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { acquireLease } from "./agent-lease";
 import { agentToolsEnabled, sessionIdentity } from "./agent-session";
 import { decode, fromCommandLine, isOperation, operations, toolDefinitions } from "./arcmod-operations";
-import { agentOf, createCaller, lineage, listen, readProcesses, sessionKey, socketFolder, type Owner } from "./arcmod-session";
+import { agentOf, createCaller, isRunning, listen, readProcesses, sessionKey, socketFolder, startedDirectly, type Owner } from "./arcmod-session";
 import { failed, render, type Answer } from "./arcmod-text";
 import { holdConnection, isolated, turnedOff } from "./playwright-arcmod";
 import { checkedCall, createSessionFolder, fileInside, projectFolder, removeOldSessionFolders } from "./playwright-session";
@@ -22,21 +22,29 @@ const repo = join(import.meta.dir, "..");
 const allowWithin = 100_000;
 
 // The process that holds one agent's connection and does its work. It ends when the agent does.
-const hold = async (owner: Owner, testing: boolean, standIn: boolean): Promise<void> => {
+const hold = async (owner: Owner, standIn: boolean): Promise<void> => {
+  const processes = await readProcesses();
+  if (owner.id <= 1 || !isRunning(processes, owner)) process.exit(1);
+  // The test build's folder must not lead to the person's own browser, whose settings wouldn't be looked at then.
+  const real = (name: string): string => { const path = join(homedir(), "Library/Application Support", name); try { return realpathSync(path); } catch { return path; } };
+  if (owner.testing && real(sessionIdentity(true).appName) === real(sessionIdentity().appName)) process.exit(1);
   // Two commands can start one at the same moment. The second finds the lock taken and leaves.
   const lease = ((): { readonly release: () => void } | undefined => { try { return acquireLease(sessionKey(owner), socketFolder()); } catch { return undefined; } })();
   if (lease === undefined) process.exit(0);
-  const identity = sessionIdentity(testing);
+  const identity = sessionIdentity(owner.testing);
   removeOldSessionFolders();
   const folder = createSessionFolder();
   // Where the agent was started. A command's own folder is the agent's to choose, so that would let it upload anything.
-  const start = Bun.spawnSync(["/usr/sbin/lsof", "-a", "-p", String(owner.id), "-d", "cwd", "-Fn"]).stdout.toString().split("\n").find((line) => line.startsWith("n"))?.slice(1);
+  // An MCP server has moved to this repo by now, so there it's the folder of the agent above it.
+  const agent = owner.isServer ? agentOf(processes, owner.id)?.id ?? 0 : owner.id;
+  const start = Bun.spawnSync(["/usr/sbin/lsof", "-a", "-p", String(agent), "-d", "cwd", "-Fn"]).stdout.toString().split("\n").find((line) => line.startsWith("n"))?.slice(1);
   const project = start === undefined ? undefined : projectFolder(start);
+  const state: { ending?: Promise<void>; leaving?: Promise<void> | undefined } = {};
   const link = holdConnection({
     identity, answerWithin: allowWithin, uploadable: (path) => fileInside([folder.uploads], path),
     askAgain: "they can start a new agent session, or reconnect the arcmod server with /mcp if you use it by MCP",
     onLost: () => { pages.lost(); },
-    onTurnedOff: () => { void disconnect(); },
+    onTurnedOff: () => { state.leaving ??= disconnect().finally(() => { state.leaving = undefined; }); },
   });
   const { createPages } = standIn ? await import("./arcmod-fixture") : await import("./arcmod-pages");
   const pages = createPages({
@@ -68,7 +76,6 @@ const hold = async (owner: Owner, testing: boolean, standIn: boolean): Promise<v
     const watching = setInterval(() => { if (!agentToolsEnabled(identity.bundleId)) off.resolve({ outcome: "not connected", says: turnedOff }); }, 500);
     try { return await Promise.race([pages.run(operation, stop), off.promise]); } finally { clearInterval(watching); }
   });
-  const state: { ending?: Promise<void> } = {};
   const end = async (): Promise<never> => {
     state.ending ??= disconnect();
     await state.ending;
@@ -79,6 +86,12 @@ const hold = async (owner: Owner, testing: boolean, standIn: boolean): Promise<v
   };
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => { void end(); });
   setInterval(() => { try { process.kill(owner.id, 0); } catch { void end(); } }, 300);
+  // One that has ended still has its number until its parent clears it away, and then another process can get it.
+  setInterval(() => { void readProcesses().then((now) => { if (now.size > 0 && !isRunning(now, owner)) void end(); }); }, 5000);
+  // Without this, an error nobody caught would end the process and leave the tabs open.
+  process.on("uncaughtException", () => { void end(); });
+  // Nobody waited for this one, so nothing depends on it. Each command has its own answer to what goes wrong in it.
+  process.on("unhandledRejection", () => undefined);
 };
 
 const help = (name?: string): string => {
@@ -139,8 +152,8 @@ if (import.meta.main) {
   }
   if (settings.includes("--hold")) {
     const owner: unknown = JSON.parse(option("owner") ?? "null");
-    if (!isRecord(owner) || typeof owner.id !== "number" || typeof owner.started !== "string" || typeof owner.conversation !== "string") process.exit(1);
-    await hold({ id: owner.id, started: owner.started, conversation: owner.conversation }, testing, standIn);
+    if (!isRecord(owner) || typeof owner.id !== "number" || typeof owner.started !== "string" || typeof owner.conversation !== "string" || typeof owner.testing !== "boolean" || typeof owner.isServer !== "boolean") process.exit(1);
+    await hold({ id: owner.id, started: owner.started, conversation: owner.conversation, testing: owner.testing, isServer: owner.isServer }, standIn && owner.testing);
   } else {
     const [name] = words;
     if (name === undefined || name === "help" || name === "--help" || words.includes("--help")) {
@@ -148,12 +161,13 @@ if (import.meta.main) {
       process.exit(0);
     }
     const processes = await readProcesses();
-    const agent = name === "mcp" ? lineage(processes, process.pid)[0] : agentOf(processes, process.pid);
+    const isServer = name === "mcp" && startedDirectly(processes, process.pid);
+    const agent = isServer ? processes.get(process.pid) : agentOf(processes, process.pid);
     if (agent === undefined) {
       process.stderr.write("Can't tell which agent session this belongs to. Run it from the agent's own shell, not detached from it.\n");
       process.exit(1);
     }
-    const owner = { id: agent.id, started: agent.started, conversation: name === "mcp" ? "" : process.env.CODEX_THREAD_ID ?? "" };
+    const owner = { id: agent.id, started: agent.started, conversation: agent.name === "codex" ? process.env.CODEX_THREAD_ID ?? "" : "", testing, isServer };
     const call = createCaller(owner, () => {
       Bun.spawn([process.execPath, ...isolated, import.meta.path, "--hold", `--owner=${JSON.stringify(owner)}`, ...settings], { cwd: repo, detached: true, stdio: ["ignore", "ignore", "ignore"], env: process.env }).unref();
     });

@@ -15,11 +15,12 @@ import { isRecord, type Json } from "./tab-proxy";
 
 export interface Process { readonly id: number; readonly parent: number; readonly started: string; readonly name: string }
 export const readProcesses = async (): Promise<ReadonlyMap<number, Process>> => {
-  const listing = await new Response(Bun.spawn(["/bin/ps", "-axo", "pid=,ppid=,lstart=,comm="], { stdout: "pipe", stderr: "ignore", env: { LC_ALL: "C" } }).stdout).text();
+  const listing = await new Response(Bun.spawn(["/bin/ps", "-axo", "pid=,ppid=,stat=,lstart=,comm="], { stdout: "pipe", stderr: "ignore", env: { LC_ALL: "C" } }).stdout).text();
   return parseProcesses(listing);
 };
+// Without those that have ended but that their parent hasn't cleared away yet (Z).
 export const parseProcesses = (listing: string): ReadonlyMap<number, Process> => new Map(listing.split("\n").flatMap((line) => {
-  const [, id, parent, started, name] = /^\s*(\d+)\s+(\d+)\s+(\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+)\s+(.+)$/.exec(line) ?? [];
+  const [, id, parent, started, name] = /^\s*(\d+)\s+(\d+)\s+[^Z\s]\S*\s+(\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+)\s+(.+)$/.exec(line) ?? [];
   return id === undefined || parent === undefined || started === undefined || name === undefined ? [] : [[Number(id), { id: Number(id), parent: Number(parent), started: started.replaceAll(/\s+/g, " "), name: basename(name.trim()).replace(/^-/, "") }] as const];
 }));
 // A process and the ones above it, without launchd.
@@ -33,16 +34,28 @@ const inBetween = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "
 // The agent that a command belongs to: the nearest Claude Code or Codex above it, or else the nearest program that isn't
 // a shell or the like. In a terminal that's the program that shows the window or logs in.
 export const agentOf = (processes: ReadonlyMap<number, Process>, id: number): Process | undefined => {
-  const above = lineage(processes, id).slice(1);
+  const [self, ...above] = lineage(processes, id);
+  // An agent that calls by itself counts for itself, not for the agent that started it.
+  if (self !== undefined && agents.has(self.name)) return self;
   return above.find(({ name }) => agents.has(name)) ?? above.find(({ name }) => !inBetween.has(name));
+};
+// An MCP client starts its server itself. Through a shell it's a command of the agent's, which belongs to its session.
+export const startedDirectly = (processes: ReadonlyMap<number, Process>, id: number): boolean => {
+  const parent = processes.get(processes.get(id)?.parent ?? 0);
+  return parent !== undefined && !inBetween.has(parent.name);
 };
 
 // One agent session: a process, and with Codex a conversation in it. Another process that gets the same number later
-// started at another time.
-export interface Owner { readonly id: number; readonly started: string; readonly conversation: string }
-export const sessionKey = ({ id, started, conversation }: Owner): string => `s-${createHash("sha256").update(JSON.stringify([id, started, conversation])).digest("hex").slice(0, 24)}`;
-export const belongsTo = (processes: ReadonlyMap<number, Process>, caller: number, owner: Owner): boolean =>
-  lineage(processes, caller).some(({ id, started }) => id === owner.id && started === owner.started);
+// started at another time. The test build has sessions of its own. An MCP server is a session by itself.
+export interface Owner { readonly id: number; readonly started: string; readonly conversation: string; readonly testing: boolean; readonly isServer: boolean }
+export const sessionKey = ({ id, started, conversation, testing, isServer }: Owner): string => `s-${createHash("sha256").update(JSON.stringify([id, started, conversation, testing, isServer])).digest("hex").slice(0, 24)}`;
+// Whether a caller is the owner itself, as an MCP server is, or a command of that agent. An agent that another one
+// started, or that runs in the same terminal, is somebody else.
+export const belongsTo = (processes: ReadonlyMap<number, Process>, caller: number, owner: Owner): boolean => {
+  const found = owner.isServer ? processes.get(caller) : agentOf(processes, caller);
+  return found !== undefined && found.id === owner.id && found.started === owner.started;
+};
+export const isRunning = (processes: ReadonlyMap<number, Process>, owner: Owner): boolean => processes.get(owner.id)?.started === owner.started;
 
 // The folder for the sockets, which only this user can open.
 export const socketFolder = (): string => {

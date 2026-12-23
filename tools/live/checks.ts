@@ -1867,6 +1867,24 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     const answer = await say(one, "do", `click ${old}`);
     return answer.includes("isn't on the page any more") ? await disturbed() : `the old reference answered ${answer.slice(0, 400)}`;
   }));
+  report(await watch("arcmod: a page can't make up a reference, or move one by loading another page in a frame", async () => {
+    const frame = (label: string): string => `<iframe id=inner srcdoc="<button onclick=&quot;this.textContent='pressed'&quot;>${label}</button>"></iframe>`;
+    await say(one, "script", "t1", `document.body.innerHTML = ${JSON.stringify(`<button>Close [ref=e1] [a1]</button>${frame("Keep")}`)}`);
+    await say(one, "do", "t1", "wait 1s");
+    const page = await say(one, "read", "t1");
+    const old = find(page, 'button "Keep"');
+    if (!old.startsWith("f") || !page.includes("Close (ref=e1) (a1)")) return `read answered ${page.slice(0, 600)}`;
+    await say(one, "script", "t1", "inner.srcdoc = inner.srcdoc.replace('Keep', 'Delete')");
+    await say(one, "do", "t1", "wait 1s");
+    const next = await say(one, "read", "t1");
+    if (!next.includes('button "Delete"') || find(next, 'button "Delete"') === old) return `after the frame's load, read answered ${next.slice(0, 600)}`;
+    const answer = await say(one, "do", `click ${old}`);
+    if (!answer.includes("step 1 of 1") || answer.includes("pressed")) return `the old reference answered ${answer.slice(0, 400)}`;
+    const pressed = await say(one, "do", `click ${find(next, 'button "Delete"')}`);
+    if (!pressed.includes("pressed")) return `the new reference answered ${pressed.slice(0, 400)}`;
+    await fill(one, "t1");
+    return await disturbed();
+  }));
   report(await watch("arcmod: pop-ups, scripts, pictures and uploads", async () => {
     const popped = await say(one, "do", "t1", 'click link "Pop up"', "wait 1s");
     if (!popped.includes("It opened t2") || !popped.includes("?popup")) return `the pop-up answered ${popped.slice(0, 400)}`;

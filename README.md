@@ -267,7 +267,7 @@ codex mcp add arcmod -- /absolute/path/to/arc/tools/arcmod.sh "$(which bun)" mcp
 ```
 
 ArcMod asks **Allow remote debugging?** the first time an agent opens a page, once per agent session. A small process
-holds that connection until the agent ends, then closes its tabs. Only commands that the agent itself started can use it.
+holds that connection until the agent ends, then closes its tabs. Only programs that the agent itself started can use it, which includes scripts of a project that it runs.
 Everything [above](#playwright-in-the-arcmod-you-already-have-open) about what an agent can and can't reach, and the
 warning, holds here too. The process and the design are described in [arcmod-command.md](notes/arcmod-command.md).
 

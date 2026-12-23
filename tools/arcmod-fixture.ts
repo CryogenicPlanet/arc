@@ -6,7 +6,7 @@ import { done } from "./arcmod-text";
 import type { Pages, PagesOptions } from "./arcmod-pages";
 import { isRecord, type Client, type Json, type TabProxy } from "./tab-proxy";
 
-export const createPages = ({ connect, upload }: PagesOptions): Pages => {
+export const createPages = ({ connect, folder, upload }: PagesOptions): Pages => {
   const waiting = new Map<unknown, (result: Json) => void>();
   const client: Client = { send: (message) => { waiting.get(message.id)?.(message); } };
   const state: { proxy?: TabProxy | undefined; next: number } = { next: 0 };
@@ -22,7 +22,7 @@ export const createPages = ({ connect, upload }: PagesOptions): Pages => {
         const [step = ""] = operation.steps;
         if (step.startsWith("upload")) { const file = upload(step.slice(7)); return done(typeof file === "string" ? file : `copied to ${file.copy}`); }
         await new Promise((resolve) => { stop.addEventListener("abort", resolve); });
-        await Bun.write(step, "stopped");
+        await Bun.write(join(folder, "stopped"), step);
         return done("");
       }
       const proxy = await connect();
@@ -41,10 +41,10 @@ export const createPages = ({ connect, upload }: PagesOptions): Pages => {
 // before the words of each one.
 export interface TestAgent {
   readonly child: Bun.Subprocess<"pipe", "pipe", "inherit">;
-  readonly run: (words: readonly string[], more?: { readonly command?: readonly string[]; readonly stopAfter?: number }) => Promise<{ readonly code: number; readonly said: string }>;
+  readonly run: (words: readonly string[], more?: { readonly command?: readonly string[]; readonly stopAfter?: number; readonly messages?: readonly Json[] }) => Promise<{ readonly code: number; readonly said: string }>;
 }
-export const startAgent = (folder: string, command: readonly string[], { cwd = folder, env = process.env }: { readonly cwd?: string; readonly env?: Readonly<Record<string, string | undefined>> } = {}): TestAgent => {
-  const program = join(folder, "claude");
+export const startAgent = (folder: string, command: readonly string[], { cwd = folder, env = process.env, name = "claude" }: { readonly name?: "claude" | "codex"; readonly cwd?: string; readonly env?: Readonly<Record<string, string | undefined>> } = {}): TestAgent => {
+  const program = join(folder, name);
   if (!existsSync(program)) cpSync(process.execPath, program);
   const child = Bun.spawn([program, import.meta.path], { cwd, stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...env, CODEX_THREAD_ID: "" } });
   const answers = new Map<unknown, (answer: { readonly code: number; readonly said: string }) => void>();
@@ -79,6 +79,20 @@ if (import.meta.main) {
     if (!isRecord(request) || !Array.isArray(request.command)) continue;
     const command = request.command.map(String);
     void (async () => {
+      // An MCP server, which an agent starts without a shell: the messages go in, and it ends when each has its answer.
+      if (Array.isArray(request.messages)) {
+        const server = Bun.spawn(command, { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+        server.stdin.write(request.messages.map((message) => `${JSON.stringify(message)}\n`).join(""));
+        server.stdin.flush();
+        const parts: string[] = [];
+        for await (const chunk of server.stdout.pipeThrough(new TextDecoderStream())) {
+          parts.push(chunk);
+          if (parts.join("").split("\n").length > request.messages.length) break;
+        }
+        void server.stdin.end();
+        process.stdout.write(`${JSON.stringify({ id: request.id, code: await server.exited, said: parts.join("") })}\n`);
+        return;
+      }
       const child = Bun.spawn(["/bin/zsh", "-fc", '"$@"; exit $?', "zsh", ...command], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
       if (typeof request.stopAfter === "number") setTimeout(() => { Bun.spawnSync(["/usr/bin/pkill", "-P", String(child.pid)]); }, request.stopAfter);
       const [said, wrong, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);

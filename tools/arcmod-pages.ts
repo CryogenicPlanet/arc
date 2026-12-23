@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Script } from "node:vm";
 import { chromium, type BrowserContext, type ConnectOverCDPTransport, type ConsoleMessage, type Locator, type Page, type Request } from "playwright-core";
 import { parseStep, type Operation, type Step, type Target } from "./arcmod-operations";
-import { changes, done, failed, find, outline, pageLetters, readReference, shorten, within, type Answer } from "./arcmod-text";
+import { changes, done, failed, find, framesIn, outline, pageLetters, readReference, shorten, within, withoutReferences, type Answer } from "./arcmod-text";
 import { ordinaryPage, isRecord, type Client, type Json, type TabProxy } from "./tab-proxy";
 
 export interface Pages {
@@ -28,12 +28,20 @@ const loadWithin = 30_000;
 // How long a page may take to answer a question about itself.
 const answerWithin = 15_000;
 const mostChanges = 6000;
+// Longer than any wait inside a step, for the ones that Playwright doesn't end by itself.
+const stepWithin = 40_000;
+const scriptWithin = 60_000;
+const mostSteps = 50;
+const mostNotes = 5;
+// For a title, an address or a note from the page.
+const short = (text: string, most = 300): string => withoutReferences(text.length > most ? `${text.slice(0, most)}…` : text).replaceAll("\n", " ");
 
 interface Tab {
   readonly name: string;
   readonly page: Page;
-  // The page it shows: which load of it, that load's letters, and its outline as the agent last saw it.
-  shown: { readonly load: number; readonly letters: string; readonly lines: readonly string[] } | undefined;
+  // The page it shows, as the agent last saw it: which load of the page ("") and of each frame ("f1"), the letters for
+  // each of those loads, and the outline.
+  shown: { readonly loads: ReadonlyMap<string, string>; readonly letters: ReadonlyMap<string, string>; readonly lines: readonly string[] } | undefined;
   // What the page's dialogs and the like were answered with, since the agent last heard.
   readonly notes: string[];
   // The work on it, one thing after another.
@@ -58,7 +66,10 @@ const attach = async (proxy: TabProxy): Promise<Browser> => {
     send: (message) => { if (isRecord(message)) void proxy.fromClient(client, message); },
     close: () => { void proxy.leave(client); },
   };
-  const browser = await chromium.connectOverCDP(transport, { timeout: loadWithin });
+  // noDefaults: Playwright would send the whole browser's downloads to a folder of its own, and the proxy refuses that.
+  // Without a limit, a page that's busy would hold up the connection.
+  const options = { timeout: loadWithin, noDefaults: true, maxPageAttachTime: 10_000 };
+  const browser = await chromium.connectOverCDP(transport, options);
   const [context] = browser.contexts();
   if (context === undefined) throw new Problem("ArcMod didn't offer a profile to work in.");
   context.setDefaultTimeout(actWithin);
@@ -66,10 +77,14 @@ const attach = async (proxy: TabProxy): Promise<Browser> => {
   return { context, proxy, client, closed: () => transport.onclose?.() };
 };
 
-const inTime = async <Result>(work: Promise<Result>): Promise<Result> => {
+// Stops waiting after a time, or when the command itself was stopped. The page may still be at it.
+const inTime = async <Result>(work: Promise<Result>, limit = answerWithin, stop?: AbortSignal): Promise<Result> => {
   const late = Promise.withResolvers<never>();
-  const timer = setTimeout(() => { late.reject(new Problem("The page doesn't answer. It may be busy; try again, or open it anew.")); }, answerWithin);
-  try { return await Promise.race([work, late.promise]); } finally { clearTimeout(timer); }
+  const timer = setTimeout(() => { late.reject(new Problem("the page doesn't answer. It may be busy. Try again, or close the tab and open it anew")); }, limit);
+  const stopped = (): void => { late.reject(new Problem("the command was stopped")); };
+  if (stop?.aborted === true) stopped();
+  stop?.addEventListener("abort", stopped, { once: true });
+  try { return await Promise.race([work, late.promise]); } finally { clearTimeout(timer); stop?.removeEventListener("abort", stopped); }
 };
 
 // "example.com" and "localhost:3000" as a person would type them.
@@ -93,6 +108,9 @@ const load = async (page: Page, address: string): Promise<void> => {
 const explain = (error: unknown): Problem => {
   if (error instanceof Problem) return error;
   const text = error instanceof Error ? error.message : String(error);
+  // Only from the first line: the others quote the page, and these words end up outside the marks.
+  const [, network] = /net::(ERR_[A-Z_]{1,40})\b/.exec(firstLine(error)) ?? [];
+  if (network !== undefined) return new Problem(`the page didn't load (${network})`);
   const reasons: readonly (readonly [RegExp, string])[] = [
     [/strict mode violation/, "several elements fit. Use a reference from read"],
     [/intercepts pointer events/, "something else covers it"],
@@ -100,14 +118,13 @@ const explain = (error: unknown): Problem => {
     [/element is not visible/, "it isn't visible"],
     [/not an <input>|not editable|not a <select>|Not a checkbox/i, "it isn't that kind of field"],
     [/did not find some options/, "it has no such option"],
-    [/net::ERR_\w+/, `the page didn't load (${/net::(ERR_\w+)/.exec(text)?.[1] ?? ""})`],
     [/Target page, context or browser has been closed|Target closed/, "the tab was closed"],
     [/waiting for (?:getBy|locator)/, "nothing on the page fits"],
     [/Timeout \d+ms exceeded/, "it took too long"],
   ];
   const [, reason = "it didn't work"] = reasons.find(([pattern]) => pattern.test(text)) ?? [];
   const said = text.split("\n").map((line) => line.trim()).filter((line) => line !== "" && line !== "Call log:");
-  return new Problem(reason, [...new Set([said[0] ?? "", ...said.slice(-5)])].join("\n"));
+  return new Problem(reason, [...new Set([said[0] ?? "", ...said.slice(-5)])].map((line) => short(line)).join("\n"));
 };
 
 // What our script in the page says about dialogs and links to other apps (answerDialogs in tools/tab-proxy.ts).
@@ -122,6 +139,8 @@ const asFunction = (code: string): string => {
   try { return String(new Script(forms[1] ?? "")); } catch (error) { throw new Problem(`The script doesn't parse: ${firstLine(error)}`); }
 };
 
+export const explained = (error: unknown): string => explain(error).message;
+
 export const createPages = ({ connect, folder, upload }: PagesOptions): Pages => {
   const state: { browser?: Browser | undefined; attaching?: Promise<Browser> | undefined } = {};
   const tabs = new Map<string, Tab>();
@@ -134,11 +153,12 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
     if (known !== undefined) return known;
     const tab: Tab = { name: `t${counts.tabs += 1}`, page, shown: undefined, notes: [], queue: Promise.resolve() };
     tabs.set(tab.name, tab);
+    const note = (text: string): void => { if (tab.notes.length < mostNotes) tab.notes.push(short(text)); };
     page.on("close", () => { tabs.delete(tab.name); });
-    page.on("crash", () => { tab.notes.push("The page crashed. Reload it."); });
-    page.on("console", (message) => { if (isNote(message)) tab.notes.push(message.text()); });
+    page.on("crash", () => { note("The page crashed. Reload it."); });
+    page.on("console", (message) => { if (isNote(message)) note(message.text()); });
     // Listening keeps the Mac's own window for choosing files from opening.
-    page.on("filechooser", () => { tab.notes.push("The page asked for a file. Use the upload step on the same element."); });
+    page.on("filechooser", () => { note("The page asked for a file. Use the upload step on the same element."); });
     return tab;
   };
   const browser = async (): Promise<Browser> => {
@@ -163,11 +183,14 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
   };
   // The tab an operation is about: the one it names, the one its references are from, or the only one.
   const lostTabs = (): string => gone.tabs === "" ? "" : ` The connection to ArcMod broke off, and with it went ${gone.tabs}.`;
+  const tabOf = (reference: string): Tab | undefined => {
+    const read = readReference(reference);
+    return read === undefined ? undefined : [...tabs.values()].find(({ shown }) => shown?.letters.get(read.frame) === read.page);
+  };
   const tabFor = (name: string | undefined, references: readonly string[] = []): Tab => {
     if (name !== undefined) return tabCalled(name);
     for (const reference of references) {
-      const page = readReference(reference)?.page;
-      const tab = [...tabs.values()].find(({ shown }) => shown?.letters === page);
+      const tab = tabOf(reference);
       if (tab !== undefined) return tab;
     }
     const [reference] = references;
@@ -180,23 +203,43 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
   const stale = (reference: string): Problem => new Problem(`${reference} isn't on the page any more: the page changed or was loaded again. Read it again and use the new references.`);
 
   // Reads the page as an outline. References only hold for one load of a page, so each load gets letters of its own.
-  const look = async (tab: Tab, turn = 0): Promise<readonly string[]> => {
-    const loaded = async (): Promise<number> => await inTime(tab.page.evaluate(() => performance.timeOrigin));
+  const look = async (tab: Tab): Promise<readonly string[]> => {
+    for (let turn = 0; turn < 5; turn += 1) {
+      // A page that's just being replaced can't answer.
+      const lines = await lookOnce(tab).catch((error: unknown) => { if (error instanceof Error && /context was destroyed|because of a navigation/i.test(error.message)) return undefined; throw error; });
+      if (lines !== undefined) return lines;
+      await tab.page.waitForLoadState("domcontentloaded").catch(() => undefined);
+    }
+    throw new Problem("The page keeps loading anew, so it can't be read yet. Try again.");
+  };
+  const lookOnce = async (tab: Tab): Promise<readonly string[] | undefined> => {
+    const loaded = async (): Promise<string> => String(await inTime(tab.page.evaluate(() => performance.timeOrigin)));
     const before = await loaded();
     const snapshot = await tab.page.ariaSnapshot({ mode: "ai", timeout: answerWithin });
-    if (await loaded() !== before && turn < 5) return await look(tab, turn + 1);
-    const letters = tab.shown?.load === before ? tab.shown.letters : pageLetters(counts.pages++);
+    // A frame can load another page by itself, and Playwright then counts from 1 again. One that has moved on since the
+    // outline was made doesn't know the reference any more, and is left without references.
+    const frames = await Promise.all([...framesIn(snapshot)].map(async ([frame, reference]) => {
+      const load = await inTime(tab.page.locator(`aria-ref=${reference}`).evaluate(() => performance.timeOrigin, undefined, { timeout: 2000 })).catch(() => undefined);
+      return load === undefined ? [] : [[frame, String(load)] as const];
+    }));
+    if (await loaded() !== before) return undefined;
+    const loads = new Map([["", before] as const, ...frames.flat()]);
+    // The same frame of another page isn't the same one.
+    const known = tab.shown?.loads.get("") === before ? tab.shown : undefined;
+    const letters = new Map([...loads].map(([frame, load]) => [frame, known?.loads.get(frame) === load ? known.letters.get(frame) ?? "" : pageLetters(counts.pages++)] as const));
     const lines = outline(snapshot, letters);
-    tab.shown = { load: before, letters, lines };
+    tab.shown = { loads, letters, lines };
     return lines;
   };
-  const about = async (tab: Tab): Promise<string> => `${await inTime(tab.page.title()).catch(() => "")}\n${tab.page.url()}`.trim();
+  const about = async (tab: Tab): Promise<string> => `${short(await inTime(tab.page.title()).catch(() => ""))}\n${short(tab.page.url(), 1000)}`.trim();
   const locate = async (tab: Tab, target: Target): Promise<Locator> => {
     if (target.by === "text") return tab.page.getByText(target.text);
     // Playwright's type lists the roles. An unknown one finds nothing.
     if (target.by === "role") return tab.page.locator(`role=${target.role}[name=${JSON.stringify(target.name)}]`);
     const reference = readReference(target.reference);
-    if (reference === undefined || tab.shown?.letters !== reference.page) throw stale(target.reference);
+    const elsewhere = tabOf(target.reference);
+    if (elsewhere !== undefined && elsewhere !== tab) throw new Problem(`${target.reference} is on ${elsewhere.name}, not on ${tab.name}. Use one do for each tab.`);
+    if (reference === undefined || elsewhere === undefined) throw stale(target.reference);
     const locator = tab.page.locator(`aria-ref=${reference.inPlaywright}`);
     if (await inTime(locator.count().catch(() => 0)) !== 1) throw stale(target.reference);
     return locator;
@@ -204,21 +247,23 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
 
   const act = async (tab: Tab, step: Step, stop: AbortSignal): Promise<void> => {
     const { page } = tab;
+    // A stopped command must not click later.
+    const how = { signal: stop };
     switch (step.verb) {
-      case "click": await (await locate(tab, step.target)).click(); return;
-      case "doubleclick": await (await locate(tab, step.target)).dblclick(); return;
-      case "hover": await (await locate(tab, step.target)).hover(); return;
-      case "check": await (await locate(tab, step.target)).check(); return;
-      case "uncheck": await (await locate(tab, step.target)).uncheck(); return;
-      case "fill": await (await locate(tab, step.target)).fill(step.text); return;
-      case "type": await (await locate(tab, step.target)).pressSequentially(step.text); return;
-      case "select": await (await locate(tab, step.target)).selectOption(step.text); return;
+      case "click": await (await locate(tab, step.target)).click(how); return;
+      case "doubleclick": await (await locate(tab, step.target)).dblclick(how); return;
+      case "hover": await (await locate(tab, step.target)).hover(how); return;
+      case "check": await (await locate(tab, step.target)).check(how); return;
+      case "uncheck": await (await locate(tab, step.target)).uncheck(how); return;
+      case "fill": await (await locate(tab, step.target)).fill(step.text, how); return;
+      case "type": await (await locate(tab, step.target)).pressSequentially(step.text, how); return;
+      case "select": await (await locate(tab, step.target)).selectOption(step.text, how); return;
       case "upload": {
         const file = upload(step.text);
         if (typeof file === "string") throw new Problem(file);
         const locator = await locate(tab, step.target);
-        if (await locator.getAttribute("type") === "file") { await locator.setInputFiles(file.copy); return; }
-        const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 5000 }), locator.click()]);
+        if (await locator.getAttribute("type") === "file") { await locator.setInputFiles(file.copy, how); return; }
+        const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 5000 }), locator.click(how)]);
         await chooser.setFiles(file.copy);
         return;
       }
@@ -260,7 +305,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
         // Nothing of a web page is in this one's errors.
         const page = await context.newPage().catch((error: unknown) => { throw new Problem(firstLine(error).replace(/^.*?Protocol error \([\w.]+\): /, "")); });
         const tab = adopt(page);
-        return await inTurn(tab, async () => {
+        return await inTurn(tab, stop, async () => {
           try { await load(page, address); } catch (error) {
             await page.close().catch(() => undefined);
             const { message, detail } = explain(error);
@@ -271,22 +316,23 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
       }
       case "read": {
         const tab = tabFor(operation.tab, operation.within === undefined ? [] : [operation.within]);
-        return await inTurn(tab, async () => await read(tab, operation));
+        return await inTurn(tab, stop, async () => await read(tab, operation));
       }
       case "do": {
+        if (operation.steps.length > mostSteps) return failed(`${operation.steps.length} steps are too many for one do. ${mostSteps} is the most.\nNothing was done.`);
         const steps = operation.steps.map(parseStep);
         const wrong = steps.find((step) => typeof step === "string");
         if (typeof wrong === "string") return failed(`${wrong}\nNothing was done.`);
         const parsed = steps.filter((step) => typeof step !== "string");
         const references = parsed.flatMap((step) => { const target = "target" in step ? step.target : step.verb === "scroll" && typeof step.to !== "string" ? step.to : undefined; return target?.by === "reference" ? [target.reference] : []; });
         const tab = tabFor(operation.tab, references.slice(0, 1));
-        return await inTurn(tab, async () => await perform(tab, parsed, operation.steps, stop));
+        return await inTurn(tab, stop, async () => await perform(tab, parsed, operation.steps, stop));
       }
       case "script": {
         const code = asFunction(operation.code);
         const tab = tabFor(operation.tab);
-        return await inTurn(tab, async () => {
-          const result: unknown = await tab.page.evaluate(code).catch((error: unknown) => { throw new Problem("The script failed", error instanceof Error ? error.message.replace(/^page\.evaluate: /, "") : String(error)); });
+        return await inTurn(tab, stop, async () => {
+          const result: unknown = await inTime(tab.page.evaluate(code), scriptWithin, stop).catch((error: unknown) => { if (error instanceof Problem) throw error; throw new Problem("The script failed", shorten(error instanceof Error ? error.message.replace(/^page\.evaluate: /, "") : String(error), 2000).text); });
           const { text, left } = shorten(result === undefined ? "undefined" : typeof result === "string" ? result : JSON.stringify(result, undefined, 1) ?? "", 4 * 12_000);
           return done(left === 0 ? `${tab.name} answered:` : `${tab.name} answered, cut short. ${left} more characters: return less.`, text);
         });
@@ -302,7 +348,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
       }
       case "shot": {
         const tab = tabFor(operation.tab, operation.on === undefined ? [] : [operation.on]);
-        return await inTurn(tab, async () => {
+        return await inTurn(tab, stop, async () => {
           const path = join(folder, `${tab.name}-${counts.pictures += 1}.png`);
           const options = { path, scale: "css", animations: "disabled" } as const;
           if (operation.on === undefined) await tab.page.screenshot({ ...options, fullPage: operation.full });
@@ -319,7 +365,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
     const part = operation.within === undefined ? lines : within(lines, operation.within);
     const reference = operation.within;
     const plain = async (): Promise<string> => await inTime(reference === undefined ? tab.page.evaluate<string>("document.body?.innerText ?? ''") : locate(tab, { by: "reference", reference }).then(async (locator) => await locator.innerText()));
-    const all = operation.text ? (await plain()).replaceAll(/\n{3,}/g, "\n\n").split("\n") : part;
+    const all = operation.text ? withoutReferences(await plain()).replaceAll(/\n{3,}/g, "\n\n").split("\n") : part;
     const shown = operation.find === undefined ? all : operation.text ? all.filter((line) => line.toLowerCase().includes(operation.find?.toLowerCase() ?? "")) : find(all, operation.find);
     if (operation.find !== undefined && shown.length === 0) return done(`Nothing on ${tab.name} has the text "${operation.find}".`, await about(tab));
     const { text, left } = shorten(shown.join("\n"), operation.max);
@@ -336,7 +382,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
     await settled(tab.page, async () => {
       for (const step of steps) {
         if (stop.aborted) { progress.problem = new Problem("the command was stopped"); return; }
-        try { await act(tab, step, stop); } catch (error) { progress.problem = explain(error); return; }
+        try { await inTime(act(tab, step, stop), stepWithin, stop); } catch (error) { progress.problem = explain(error); return; }
         progress.done += 1;
       }
     });
@@ -347,7 +393,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
     if (!tabs.has(tab.name)) return answer(`${says} The tab is closed now.`, problem?.detail);
     const lines = await look(tab);
     const opened = [...tabs.values()].filter(({ name }) => !known.has(name));
-    const isNew = before?.load !== tab.shown?.load;
+    const isNew = before?.loads.get("") !== tab.shown?.loads.get("");
     const difference = changes(before?.lines ?? [], lines);
     const { text, left } = shorten((isNew ? lines : difference).join("\n"), mostChanges);
     const summary = isNew ? " It shows another page now, so there are new references." : difference.length === 0 ? " Nothing changed in the outline." : " What changed:";
@@ -360,8 +406,8 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
     ].join("\n"));
   };
 
-  const inTurn = (tab: Tab, work: () => Promise<Answer>): Promise<Answer> => {
-    const next = tab.queue.then(work);
+  const inTurn = (tab: Tab, stop: AbortSignal, work: () => Promise<Answer>): Promise<Answer> => {
+    const next = tab.queue.then(async () => { if (stop.aborted) throw new Problem("the command was stopped"); return await work(); });
     tab.queue = next.catch(() => undefined);
     return next;
   };
