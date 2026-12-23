@@ -35,9 +35,10 @@ It isn't a SEV-1 because nothing is lost, and running the update again brings Ar
 ## Immediate fixes
 
 - **Done, in the next version:** the old app is only moved aside. It's deleted once the new one is in its place. If that fails, the old one comes back.
-- **What's left:** a forced kill or a power cut in exactly the moment between moving the old app aside and putting the new one in its place still leaves no ArcMod there. The old app is then beside it under a hidden name, and the new one is still in the source's `build` folder. Running the update again puts ArcMod back.
 
 An update always runs the updater you already have. So this helps from the first update you make after you get the next version.
+
+One gap is left. A forced kill or a power cut in exactly the moment between moving the old app aside and putting the new one in its place still leaves no ArcMod there. The old app is then beside it under a hidden name, and the new one is still in the source's `build` folder. Running the update again puts ArcMod back.
 
 ## Structural fixes
 
