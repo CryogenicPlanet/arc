@@ -160,7 +160,7 @@ no tools, so the worst a page title can do is earn an odd name.
 
 ## Agent tools
 
-ArcMod is built to be driven by coding agents. There are three ways in.
+ArcMod is built to be driven by coding agents. There are four ways in.
 
 ### Playwright, in the ArcMod you already have open
 
@@ -236,12 +236,47 @@ A few things work differently from a browser of Claude's own:
 - If the connection breaks off, for example because you turn remote debugging off, the tabs Claude has open may stay until
   you close them.
 
+### The `arcmod` command, in the ArcMod you already have open
+
+`arcmod` does the same as Playwright's tools above with seven short commands. It works for any agent with a shell, and
+over MCP. A page comes back as an outline, and an action tells what changed on the page:
+
+```console
+$ arcmod open example.com/orders --read
+$ arcmod do 'fill a5 Ada Lovelace' 'click a7'
+```
+
+1. Turn on remote debugging and run `bun install`, as in steps 1 and 2 above.
+2. Put the command on your `PATH`, for example in `~/.local/bin`:
+
+   ```sh
+   printf '#!/bin/sh\nexec /absolute/path/to/arc/tools/arcmod.sh %s "$@"\n' "$(which bun)" > ~/.local/bin/arcmod
+   chmod +x ~/.local/bin/arcmod
+   ```
+
+3. Give your agent the skill file, for example to Claude Code:
+
+   ```sh
+   ln -s /absolute/path/to/arc/skills/arcmod ~/.claude/skills/arcmod
+   ```
+
+For Codex, or if you prefer MCP, register the same commands as a server in place of steps 2 and 3:
+
+```sh
+codex mcp add arcmod -- /absolute/path/to/arc/tools/arcmod.sh "$(which bun)" mcp
+```
+
+ArcMod asks **Allow remote debugging?** the first time an agent opens a page, once per agent session. A small process
+holds that connection until the agent ends, then closes its tabs. Only commands that the agent itself started can use it.
+Everything [above](#playwright-in-the-arcmod-you-already-have-open) about what an agent can and can't reach, and the
+warning, holds here too. The process and the design are described in [arcmod-command.md](notes/arcmod-command.md).
+
 ### A browser of their own, with ArcMod's MCP server
 
 `tools/agent-mcp.ts` gives each agent an isolated background browser. Register it with your client, for example Codex:
 
 ```sh
-codex mcp add arcmod -- /absolute/path/to/bun /absolute/path/to/arc/tools/agent-mcp.ts
+codex mcp add arcmod-session -- /absolute/path/to/bun /absolute/path/to/arc/tools/agent-mcp.ts
 ```
 
 Call `open_session`, then use `open_tab`, `read_page`, `click`, `type`, `navigate`, `screenshot` and `wait_for`.

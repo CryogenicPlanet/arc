@@ -18,14 +18,14 @@ import { join } from "node:path";
 import { agentToolsEnabled, sessionIdentity } from "./agent-session";
 import { isOpen } from "./import-arc-data";
 import { openPatiently, type PatientSocket } from "./patient-websocket";
-import { ConnectProblem, checkedCall, createLink, createSessionFolder, fileInside, onlyKnownTools, projectFolder, removeOldSessionFolders } from "./playwright-session";
+import { ConnectProblem, checkedCall, createLink, createSessionFolder, fileInside, onlyKnownTools, projectFolder, removeOldSessionFolders, type Link } from "./playwright-session";
 import { createTabProxy, isRecord, noWindow, serveTabProxy, type Kept, type TabProxy } from "./tab-proxy";
 
 const repo = join(import.meta.dir, "..");
 // The version in bun.lock, by its own path: a project's node_modules or .npmrc can't put another one in its place.
 const playwright = join(repo, "node_modules/@playwright/mcp/cli.js");
 // Keeps Bun from reading bunfig.toml, .env and tsconfig.json in the folder it starts in.
-const isolated = ["--config=/dev/null", "--no-env-file", `--tsconfig-override=${join(repo, "tsconfig.json")}`];
+export const isolated = ["--config=/dev/null", "--no-env-file", `--tsconfig-override=${join(repo, "tsconfig.json")}`];
 const answerWithin = 120_000;
 // Without a window to ask in, ArcMod says no at once. Nobody chooses Cancel that fast.
 const tooFastForAPerson = 500;
@@ -53,9 +53,11 @@ const runningBrowser = (data: string): string => { try { return readlinkSync(joi
 
 // Connects to the browser that has this data folder open. Throws a sentence for the agent if it can't. The person may
 // take their time to answer; `stop` ends the wait. `onClose` gets what an allowed connection leaves behind.
-export const connect = async ({ data, name, onClose, kept, stop, uploadable }: {
+export const connect = async ({ data, name, onClose, kept, stop, uploadable, askAgain = "they can reconnect the playwright server with /mcp" }: {
   readonly data: string;
   readonly name: string;
+  // What the person can do after a Cancel.
+  readonly askAgain?: string;
   readonly onClose?: (proxy: TabProxy, left: Left) => void;
   readonly kept?: Left | undefined;
   readonly stop?: AbortSignal;
@@ -92,7 +94,7 @@ export const connect = async ({ data, name, onClose, kept, stop, uploadable }: {
     if (performance.now() - asked < tooFastForAPerson) throw new ConnectProblem(noWindow);
     if (!isOpen(data)) throw new ConnectProblem(notOpen);
     if (!await listening(Number(port))) throw new ConnectProblem(off);
-    throw new ConnectProblem(`The user didn't allow the connection when ${name} asked "Allow remote debugging?". This session won't ask again. If they change their mind, they can reconnect the playwright server with /mcp.`, true);
+    throw new ConnectProblem(`The user didn't allow the connection when ${name} asked "Allow remote debugging?". This session won't ask again. If they change their mind, ${askAgain}.`, true);
   }
   await proxy.start(kept?.browser === browser ? kept : undefined);
   return { proxy, closed: () => !connection.isOpen(), close: connection.close };
@@ -104,6 +106,39 @@ const listening = async (port: number): Promise<boolean> => {
   } catch { return false; }
 };
 
+export const turnedOff = "The user turned off agent browser tools (Settings → ArcMod → Agent browser tools).";
+// A session's connection, made when it's first needed. `onLost` says that it's gone, and `onTurnedOff` that the person
+// turned the agent tools off, also in the middle of a call or while ArcMod is asking.
+export const holdConnection = ({ identity, answerWithin, uploadable, askAgain, onLost, onTurnedOff }: {
+  readonly identity: { readonly appName: string; readonly bundleId: string; readonly displayName: string };
+  readonly answerWithin: number;
+  readonly uploadable: (path: string) => string | undefined;
+  readonly askAgain?: string;
+  readonly onLost: (proxy: TabProxy) => void;
+  readonly onTurnedOff: () => void;
+}): Link<Connection> => {
+  const state: { kept?: Left | undefined } = {};
+  const link = createLink({
+    appName: identity.displayName,
+    answerWithin,
+    connect: async (stop) => {
+      const connection = await connect({
+        data: join(homedir(), "Library/Application Support", identity.appName), name: identity.displayName, kept: state.kept, stop, uploadable, ...(askAgain === undefined ? {} : { askAgain }),
+        // What an earlier connection left is still there if this one was never allowed.
+        onClose: (proxy, left) => {
+          const before = state.kept?.browser === left.browser ? state.kept : undefined;
+          state.kept = { ...left, tabs: [...new Set([...before?.tabs ?? [], ...left.tabs])], profile: left.profile ?? before?.profile };
+          onLost(proxy);
+        },
+      });
+      if (state.kept !== undefined) state.kept = { ...state.kept, tabs: [] };
+      return connection;
+    },
+  });
+  setInterval(() => { if (link.active() && !agentToolsEnabled(identity.bundleId)) onTurnedOff(); }, 500);
+  return link;
+};
+
 // The MCP server: Playwright's, plus a stop before each tool call to make sure there's a browser to use.
 const serve = async ({ identity, cli, withCode, projectPath }: {
   readonly identity: { readonly appName: string; readonly bundleId: string; readonly displayName: string };
@@ -111,28 +146,15 @@ const serve = async ({ identity, cli, withCode, projectPath }: {
   readonly withCode: boolean;
   readonly projectPath: string;
 }): Promise<void> => {
-  const data = join(homedir(), "Library/Application Support", identity.appName);
   const parent = process.ppid;
   removeOldSessionFolders();
   const folder = createSessionFolder();
   const project = projectFolder(projectPath);
-  const state: { kept?: Left | undefined; ending?: Promise<void> } = {};
-  const link = createLink({
-    appName: identity.displayName,
-    answerWithin,
-    connect: async (stop) => {
-      const connection = await connect({
-        data, name: identity.displayName, kept: state.kept, stop, uploadable: (path) => fileInside([folder.uploads], path),
-        // What an earlier connection left is still there if this one was never allowed.
-        onClose: (proxy, left) => {
-          const before = state.kept?.browser === left.browser ? state.kept : undefined;
-          state.kept = { ...left, tabs: [...new Set([...before?.tabs ?? [], ...left.tabs])], profile: left.profile ?? before?.profile };
-          void server.dropClients(proxy);
-        },
-      });
-      if (state.kept !== undefined) state.kept = { ...state.kept, tabs: [] };
-      return connection;
-    },
+  const state: { ending?: Promise<void> } = {};
+  const link = holdConnection({
+    identity, answerWithin, uploadable: (path) => fileInside([folder.uploads], path),
+    onLost: (proxy) => { void server.dropClients(proxy); },
+    onTurnedOff: () => { void turnOff(); },
   });
   const server = serveTabProxy(() => link.current()?.proxy);
   // The endpoint has the secret in it, and any program can read another's environment and arguments. So it goes through
@@ -173,15 +195,12 @@ const serve = async ({ identity, cli, withCode, projectPath }: {
   // Tool calls that aren't answered yet, and the ones Playwright's answer to isn't wanted any more.
   const calls = new Set<unknown>();
   const unwanted = new Set<unknown>();
-  const turnedOff = "The user turned off agent browser tools (Settings → ArcMod → Agent browser tools).";
   const off: { ending?: Promise<void> | undefined } = {};
   const turnOff = (): Promise<void> => {
     for (const id of calls) { unwanted.add(id); explain(id, turnedOff); }
     calls.clear();
     return off.ending ??= disconnect().finally(() => { off.ending = undefined; });
   };
-  // The setting counts at once, also in the middle of a call or while ArcMod is asking.
-  setInterval(() => { if (link.active() && !agentToolsEnabled(identity.bundleId)) void turnOff(); }, 500);
 
   const handleTool = async (message: Readonly<Record<string, unknown>>): Promise<void> => {
     const { id } = message;
