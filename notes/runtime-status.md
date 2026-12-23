@@ -89,7 +89,9 @@ that fails without it.
     Terminal window. The checkout, its branch and its files stay as they are, and ArcMod keeps updating from it. Changes
     that were only in that checkout aren't in the updated ArcMod.
   - Stopping an update from source while it replaced the app (Ctrl-C, or closing its Terminal window) left a broken app:
-    the old one was deleted before the new one was moved in, which takes long enough to hit (8 of 8 tries, 2026-12-23).
+    the old one was deleted before the new one was moved in. Deleting takes about 60 ms on the test Mac, so by hand it's
+    hard to hit; stops aimed at that moment hit it 8 out of 8 times (2026-12-23). With the checkout on another disk than
+    the app, it was the whole time the copy took.
     Now the old app is only moved aside until the new one is in its place (`replaceApp` in `tools/build-paths.ts`), and
     the next update clears up what a stopped one left. An update runs the updater of the version it starts from, so this
     helps from the release after the one it ships in.
