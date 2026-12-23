@@ -121,8 +121,8 @@ static BOOL ArcModIsIncognito(id context) {
 	return identifier && ((BOOL (*)(id, SEL))objc_msgSend)(identifier, NSSelectorFromString(@"isIncognito"));
 }
 
-// What an incognito session has: its logins, and where services moved (an ArcModLayer). Nothing of it is saved, and the next session starts
-// without it, even though the engine may give that one the same context.
+// What an incognito session has: its logins, and where services moved (an ArcModLayer). Nothing of it is saved, and the
+// next session starts without it, even though the engine may give that one the same context.
 @interface ArcModIncognitoSession : NSObject
 @property(nonatomic, copy) NSString *profile;
 @property(nonatomic, strong) WKWebsiteDataStore *store;
@@ -130,6 +130,12 @@ static BOOL ArcModIsIncognito(id context) {
 @end
 @implementation ArcModIncognitoSession
 @end
+
+static NSHashTable<ArcModIncognitoSession *> *ArcModIncognitoSessions(void) {
+	static NSHashTable *sessions;
+	if (!sessions) sessions = [NSHashTable weakObjectsHashTable];
+	return sessions;
+}
 
 static ArcModIncognitoSession *ArcModIncognitoSessionOf(id contents, id context) {
 	NSString *profile = ArcModSend(contents, @"arcmodProfileInstance") ?: @"";
@@ -140,22 +146,21 @@ static ArcModIncognitoSession *ArcModIncognitoSessionOf(id contents, id context)
 	session.store = WKWebsiteDataStore.nonPersistentDataStore;
 	session.layers = [NSMutableDictionary new];
 	objc_setAssociatedObject(context, kIncognitoKey, session, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	[ArcModIncognitoSessions() addObject:session];
 	return session;
 }
 
-// Whether the running engine plays the site's protected media with FairPlay in the tab now.
-static BOOL ArcModEnginePlays(NSURL *url) {
-	Class engine = NSClassFromString(@"ArcWebContents");
-	SEL plays = NSSelectorFromString(@"arcmodPlaysFairPlay:");
-	return [engine respondsToSelector:plays] && ((BOOL (*)(id, SEL, NSURL *))objc_msgSend)(engine, plays, url);
-}
-
-// The engine's fixed list of services that may see Safari in the tab. Empty while FairPlay is off. The app can turn one of
-// them off, and never add one.
+// The engine's fixed list of services that may see Safari in the tab. Empty while FairPlay is off, and until the engine has
+// started. The app can turn one of them off, and never add one.
 NSArray<NSString *> *ArcModFairPlayServices(void) {
 	Class engine = NSClassFromString(@"ArcWebContents");
-	SEL services = NSSelectorFromString(@"arcmodFairPlayServices");
-	return [engine respondsToSelector:services] ? ArcModSend(engine, @"arcmodFairPlayServices") : @[];
+	SEL services = NSSelectorFromString(@"arcmodFairPlayServices"), plays = NSSelectorFromString(@"arcmodPlaysFairPlay:");
+	if ([engine respondsToSelector:services]) return ArcModSend(engine, @"arcmodFairPlayServices");
+	// Older engines only answer for an address.
+	NSMutableArray *found = [NSMutableArray new];
+	for (NSString *service in [engine respondsToSelector:plays] ? ArcModLayers().services : @[])
+		if (((BOOL (*)(id, SEL, NSURL *))objc_msgSend)(engine, plays, [NSURL URLWithString:[NSString stringWithFormat:@"https://%@/", service]])) [found addObject:service];
+	return found;
 }
 
 BOOL ArcModFairPlayAvailable(void) {
@@ -170,13 +175,11 @@ BOOL ArcModFairPlayOn(void) {
 
 static NSString *ArcModServiceOf(NSURL *url);
 
-// The service or site that a page belongs to, as records name it: help.netflix.com is netflix.com.
+// The service or site that a page belongs to, as records name it: help.netflix.com is netflix.com. A saved record comes
+// first, so a site that someone added counts for all of its pages, also one that is part of a known service.
 static NSString *ArcModRecordNameOf(NSURL *url) {
-	NSString *service = ArcModServiceOf(url);
-	if (service) return service;
-	for (NSString *site in ArcModLayers().services)
-		if (ArcModHostIs(url.host, @[site])) return site;
-	return ArcModStreamingSiteFrom(url.host);
+	if (ArcModIsTestSite(url)) return @"netflix.com";
+	return [ArcModLayers() recordFor:url.host] ?: ArcModServiceOf(url) ?: ArcModStreamingSiteFrom(url.host);
 }
 
 // One tab on one service, until it goes to another site.
@@ -189,15 +192,32 @@ static NSString *ArcModRecordNameOf(NSURL *url) {
 @implementation ArcModVisit
 @end
 
+static NSHashTable *ArcModVisitingPages(void) {
+	static NSHashTable *pages;
+	if (!pages) pages = [NSHashTable weakObjectsHashTable];
+	return pages;
+}
+
+// Where tabs and incognito sessions moved by themselves, for a service or (nil) all of them: a choice replaces it.
+static void ArcModForgetMoves(NSString *service) {
+	BOOL (^same)(NSString *) = ^BOOL(NSString *name) { return !service || ArcModHostIs(name, @[service]) || ArcModHostIs(service, @[name]); };
+	for (id contents in ArcModVisitingPages().allObjects) {
+		ArcModVisit *visit = objc_getAssociatedObject(contents, kVisitKey);
+		if (visit && same(visit.service)) objc_setAssociatedObject(contents, kVisitKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	}
+	for (ArcModIncognitoSession *session in ArcModIncognitoSessions().allObjects)
+		for (NSString *name in session.layers.allKeys)
+			if (same(name)) [session.layers removeObjectForKey:name];
+}
+
 static ArcModVisit *ArcModVisitOf(id contents, NSURL *url) {
 	ArcModVisit *visit = objc_getAssociatedObject(contents, kVisitKey);
 	return visit && [visit.service isEqualToString:ArcModRecordNameOf(url)] ? visit : nil;
 }
 
 static ArcModServiceState *ArcModStateOf(NSURL *url) {
-	// The page that stands in for Netflix starts where Netflix does.
-	NSString *service = ArcModIsTestSite(url) ? @"netflix.com" : ArcModRecordNameOf(url);
-	return service ? [ArcModLayers() stateOf:service fairPlay:ArcModEnginePlays(url) || [ArcModFairPlayServices() containsObject:service] safari:ArcModSafariStreamingOn()] : nil;
+	NSString *service = ArcModRecordNameOf(url);
+	return service ? [ArcModLayers() stateOf:service fairPlay:[ArcModFairPlayServices() containsObject:service] safari:ArcModSafariStreamingOn()] : nil;
 }
 
 // Which way the tab plays this address now.
@@ -215,14 +235,17 @@ static BOOL ArcModPlaysInSafari(id contents, NSURL *url) {
 	return ArcModSafariStreamingOn() && ArcModLayerOf(contents, url) == ArcModLayerSafari;
 }
 
-// The engine shows a service Safari only while FairPlay is its way: tells it which ones aren't.
-void ArcModApplyStreamingLayers(void) {
+// The engine shows a service Safari only while FairPlay is its way: tells it which ones play another way. This also runs
+// before the engine has started and knows its own list, so it doesn't ask for that.
+static void ArcModApplyStreamingLayers(void) {
 	Class engine = NSClassFromString(@"ArcWebContents");
 	SEL off = NSSelectorFromString(@"arcmodSetFairPlayOff:");
 	if (![engine respondsToSelector:off]) return;
 	NSMutableArray *others = [NSMutableArray new];
-	for (NSString *service in ArcModFairPlayServices())
+	for (NSString *service in ArcModLayers().services)
 		if ([ArcModLayers() stateOf:service fairPlay:YES safari:ArcModSafariStreamingOn()].layer != ArcModLayerFairPlay) [others addObject:service];
+	// The page that stands in for Netflix goes with it.
+	if (ArcModIsTestBuild() && [NSUserDefaults.standardUserDefaults boolForKey:@"ArcModStreamingTestSite"] && [others containsObject:@"netflix.com"]) [others addObject:@"127.0.0.1"];
 	((void (*)(id, SEL, NSArray *))objc_msgSend)(engine, off, others);
 }
 
@@ -370,8 +393,9 @@ static NSMapTable *ArcModNavigationOwners(void) {
 
 // Runs in the page, before its own scripts. Tells when its protected media can't get keys: a license that FairPlay refuses,
 // or a session with none that it can use. What the site itself says (a wrong country, an ended subscription) comes before
-// any license, and isn't reported. Neither is a screen that isn't allowed, or a key that has expired.
-static NSString *const kSafariReports = @"(() => {const say = (what) => { try { webkit.messageHandlers.arcmodMedia.postMessage(what) } catch {} };"
+// any license, and isn't reported. Neither is a screen that isn't allowed, or a key that has expired. It tells by an event
+// with a name of its own (%@), which only kSafariListener hears.
+static NSString *const kSafariReports = @"(() => {const send = window.dispatchEvent.bind(window), E = Event, say = (what) => send(new E('%@' + what));"
 	"const keys = window.MediaKeySession && MediaKeySession.prototype; if (keys) { const update = keys.update; const known = new WeakSet;"
 	"keys.update = function (...a) { if (!known.has(this)) { known.add(this); this.addEventListener('keystatuseschange', () => { const all = [...this.keyStatuses.values()];"
 	"if (all.includes('usable')) say('usable'); else if (all.length && all.every((s) => s === 'internal-error')) say('refused') }) }"
@@ -379,6 +403,10 @@ static NSString *const kSafariReports = @"(() => {const say = (what) => { try { 
 	"const old = window.WebKitMediaKeys && WebKitMediaKeys.prototype; if (old) { const create = old.createSession;"
 	"old.createSession = function (...a) { const session = create.apply(this, a); if (session) { session.addEventListener('webkitkeyerror', () => say('refused'));"
 	"session.addEventListener('webkitkeyadded', () => say('usable')) } return session } } })()";
+
+// Runs apart from the page's scripts (a WKContentWorld), and only there is there a window.webkit. In the page itself it would
+// say that this isn't Safari.
+static NSString *const kSafariListener = @"for (const what of ['refused', 'usable']) window.addEventListener('%@' + what, () => webkit.messageHandlers.arcmodMedia.postMessage(what))";
 
 // WebKit keeps its message handlers, so not the view itself.
 @interface ArcModMediaReports : NSObject <WKScriptMessageHandler>
@@ -412,8 +440,13 @@ static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 	configuration.applicationNameForUserAgent = [NSString stringWithFormat:@"Version/%@ Safari/605.1.15", safari];
 	ArcModMediaReports *reports = [ArcModMediaReports new];
 	reports.contents = contents;
-	[configuration.userContentController addScriptMessageHandler:reports name:@"arcmodMedia"];
-	[configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kSafariReports injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
+	NSString *event = NSUUID.UUID.UUIDString;
+	WKContentWorld *apart = [WKContentWorld worldWithName:@"arcmod"];
+	[configuration.userContentController addScriptMessageHandler:reports contentWorld:apart name:@"arcmodMedia"];
+	[configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:[kSafariListener stringByReplacingOccurrencesOfString:@"%@" withString:event]
+		injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:apart]];
+	[configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:[kSafariReports stringByReplacingOccurrencesOfString:@"%@" withString:event]
+		injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
 	return configuration;
 }
 
@@ -599,6 +632,7 @@ static void ArcModShowStreaming(id contents, NSURL *url) {
 	}
 }
 
+// Someone said "Not Now", until ArcMod starts again.
 static NSMutableSet<NSString *> *ArcModOfferedSites(void) {
 	static NSMutableSet *sites;
 	if (!sites) sites = [NSMutableSet new];
@@ -616,6 +650,14 @@ static void ArcModShowPending(id contents) {
 static NSWindow *ArcModWindowForSheet(id contents) {
 	NSView *page = ArcModSend(contents, @"nativeView");
 	return [page isKindOfClass:NSView.class] && !page.window.attachedSheet ? page.window : nil;
+}
+
+NSString *ArcModServiceTitle(NSString *service) {
+	return @{@"netflix.com": @"Netflix", @"spotify.com": @"Spotify"}[service] ?: service;
+}
+
+NSString *ArcModLayerTitle(ArcModLayer layer) {
+	return layer == ArcModLayerTab ? @"Normal Tab" : layer == ArcModLayerFairPlay ? @"Normal Tab, as Safari" : layer == ArcModLayerSafari ? @"Safari's Engine" : @"Automatic";
 }
 
 // Starts over, as if the tab had just come to the site.
@@ -641,12 +683,12 @@ static void ArcModNothingWorked(id contents, NSURL *url) {
 	visit.told = YES;
 	NSMutableArray<NSString *> *ways = [NSMutableArray new];
 	if ([visit.tried containsObject:@(ArcModLayerTab)]) [ways addObject:@"the normal tab"];
-	if ([visit.tried containsObject:@(ArcModLayerFairPlay)]) [ways addObject:@"the normal tab with Apple's protection"];
+	if ([visit.tried containsObject:@(ArcModLayerFairPlay)]) [ways addObject:@"the normal tab as Safari"];
 	if ([visit.tried containsObject:@(ArcModLayerSafari)]) [ways addObject:@"Safari's engine"];
 	NSString *list = ways.count < 2 ? ways.firstObject ?: @"this tab" : [NSString stringWithFormat:@"%@ and %@", [[ways subarrayWithRange:NSMakeRange(0, ways.count - 1)] componentsJoinedByString:@", "], ways.lastObject];
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = [NSString stringWithFormat:@"%@ didn't get the keys to play this", visit.service];
-	alert.informativeText = [NSString stringWithFormat:@"ArcMod tried %@. It may work later: the site itself, your account or your connection can also be the reason.", list];
+	alert.messageText = [NSString stringWithFormat:@"%@ didn't start playing", ArcModServiceTitle(visit.service)];
+	alert.informativeText = [NSString stringWithFormat:@"ArcMod tried %@. The site itself, your account or your connection may be the reason, so it may work later.", list];
 	[alert addButtonWithTitle:@"Try Again"];
 	[alert addButtonWithTitle:@"OK"];
 	__weak id weakContents = contents;
@@ -673,6 +715,7 @@ static void ArcModMoveOn(id contents, NSURL *url) {
 		visit.service = service;
 		visit.tried = [NSMutableSet new];
 		objc_setAssociatedObject(contents, kVisitKey, visit, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+		[ArcModVisitingPages() addObject:contents];
 	}
 	[visit.tried addObject:@(now)];
 	if (next == ArcModLayerNone) {
@@ -693,33 +736,40 @@ static void ArcModMoveOn(id contents, NSURL *url) {
 
 // Not sure that the site refused: ask.
 static void ArcModOfferNext(id contents, NSURL *url) {
+	static NSMapTable<NSString *, NSWindow *> *asking; // the questions on screen
+	if (!asking) asking = [NSMapTable strongToWeakObjectsMapTable];
 	NSString *site = ArcModRecordNameOf(url);
 	ArcModLayer next = ArcModNextLayer(contents, url);
-	if (!site || next == ArcModLayerNone || [ArcModOfferedSites() containsObject:site]) return;
+	if (!site || next == ArcModLayerNone || [ArcModOfferedSites() containsObject:site] || [asking objectForKey:site].sheetParent) return;
 	NSWindow *window = ArcModWindowForSheet(contents);
 	if (!window) {
 		// A tab in the background: once it's shown (ArcModFocusPage).
 		objc_setAssociatedObject(contents, kUnofferedKey, url, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 		return;
 	}
-	[ArcModOfferedSites() addObject:site];
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = [NSString stringWithFormat:@"%@ can't play its protected media here", site];
-	NSString *why = ArcModLayerOf(contents, url) == ArcModLayerFairPlay ? @"This tab didn't get what it needs to play. That can also be the connection, or the site itself. "
-		: @"Sites like this one only give the keys to browsers Google has signed. ";
+	alert.messageText = [NSString stringWithFormat:@"%@ didn't start playing", ArcModServiceTitle(site)];
+	NSString *why = ArcModLayerOf(contents, url) == ArcModLayerFairPlay ? @"The connection or the site itself may be the reason. "
+		: @"The site may only play in browsers that Google has signed. ";
 	alert.informativeText = [NSString stringWithFormat:@"%@%@\n\nYou can change this in Settings → ArcMod.", why, next == ArcModLayerFairPlay
-		? @"It may play if the site sees Safari in this tab. You may have to sign in to it again."
-		: @"Safari's engine may still play it, inside this tab. You may have to sign in to the site again, and your extensions wouldn't run on it."];
-	[alert addButtonWithTitle:next == ArcModLayerFairPlay ? @"Try as Safari" : @"Use Safari's Engine"];
+		? @"It may play in this tab if it sees Safari. You may have to sign in to it again."
+		: @"Safari's engine may play it, inside this tab. It has its own sign-in, so you may have to sign in to the site again, and your extensions don't run there."];
+	[alert addButtonWithTitle:[@"Use " stringByAppendingString:ArcModLayerTitle(next)]];
 	[alert addButtonWithTitle:@"Not Now"];
+	[asking setObject:alert.window forKey:site];
 	__weak id weakContents = contents;
 	[alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
 		id tab = weakContents;
 		NSURL *now = tab ? ArcModSend(tab, @"url") : nil;
+		if (response == NSAlertSecondButtonReturn) [ArcModOfferedSites() addObject:site];
 		if (response != NSAlertFirstButtonReturn || ![now isKindOfClass:NSURL.class] || ![ArcModRecordNameOf(now) isEqualToString:site]) return;
-		// The answer is a choice, unless it's about one bad day.
-		if (ArcModLayerOf(tab, now) == ArcModLayerTab && !ArcModIsIncognito(ArcModContextOf(tab))) [ArcModLayers() pick:next for:site];
+		// The answer is a choice, unless it's about one bad day. It's saved after the move, which starts from where the tab is.
+		BOOL choice = ArcModLayerOf(tab, now) == ArcModLayerTab && !ArcModIsIncognito(ArcModContextOf(tab));
 		ArcModMoveOn(tab, now);
+		ArcModLayer moved = ArcModVisitOf(tab, now).layer;
+		if (!choice || moved == ArcModLayerNone) return;
+		[ArcModLayers() pick:moved for:site];
+		ArcModApplyStreamingLayers();
 	}];
 }
 
@@ -743,11 +793,11 @@ static void ArcModProtectedMediaReported(id contents, BOOL played, NSDictionary 
 	ArcModLayer from = [keySystem hasPrefix:@"com.apple.fps"] ? ArcModLayerFairPlay
 		: [keySystem hasPrefix:@"com.widevine"] || (ArcModIsTestBuild() && [keySystem isEqualToString:@"org.w3.clearkey"]) ? ArcModLayerTab : ArcModLayerNone;
 	if (from == ArcModLayerNone || ArcModLayerOf(contents, url) != from) return;
-	NSString *service = ArcModServiceOf(url);
+	BOOL service = ArcModServiceOf(url) != nil;
 	ArcModServiceState *state = ArcModStateOf(url);
 	if (played) {
 		if (from == ArcModLayerTab && service && state.why == ArcModLayerBuiltIn && !ArcModIsIncognito(ArcModContextOf(contents)))
-			[ArcModLayers() learn:ArcModLayerTab why:ArcModLayerPlayed for:service];
+			[ArcModLayers() learn:ArcModLayerTab why:ArcModLayerPlayed for:ArcModRecordNameOf(url)];
 		return;
 	}
 	BOOL known = from == ArcModLayerFairPlay || (service && state.why != ArcModLayerPlayed);
@@ -758,6 +808,12 @@ static void ArcModProtectedMediaReported(id contents, BOOL played, NSDictionary 
 @implementation ArcModMediaReports
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
 	(void)controller;
+	id tab = self.contents;
+	NSURL *page = tab ? ArcModSend(tab, @"url") : nil;
+	if (![page isKindOfClass:NSURL.class] || message.webView != ArcModOverlay(tab).web) return;
+	// Only the service itself: an ad's or an embed's trouble isn't its own.
+	NSString *service = ArcModRecordNameOf(page), *host = message.frameInfo.securityOrigin.host;
+	if (!service || !(ArcModHostIs(host, @[service]) || (ArcModIsTestSite(page) && [host isEqualToString:page.host]))) return;
 	// A key that works, for this track or the next, takes the failure back.
 	NSInteger turn = ++self.turn;
 	if (![message.body isEqual:@"refused"]) return;
@@ -766,7 +822,7 @@ static void ArcModProtectedMediaReported(id contents, BOOL played, NSDictionary 
 		ArcModMediaReports *reports = weakSelf;
 		id contents = reports.contents;
 		NSURL *url = contents ? ArcModSend(contents, @"url") : nil;
-		if (reports.turn == turn && ArcModOverlay(contents) && [url isKindOfClass:NSURL.class]) ArcModMoveOn(contents, url);
+		if (reports.turn == turn && ArcModOverlay(contents) && [url isKindOfClass:NSURL.class] && [ArcModRecordNameOf(url) isEqualToString:service]) ArcModMoveOn(contents, url);
 	});
 }
 @end
@@ -818,23 +874,31 @@ void ArcModSetSafariStreamingOn(BOOL on) {
 	ArcModApplyStreamingLayers();
 }
 
-void ArcModPickLayer(ArcModLayer layer, NSString *service) {
-	[ArcModLayers() pick:layer for:service];
-	ArcModStreamingLayersChanged();
-}
-
-void ArcModStreamingLayersChanged(void) {
+// Safari's engine leaves the tabs it no longer has a place in. Other tabs follow at their next address, and play on until
+// then: the engine leaves a page what it loaded as.
+static void ArcModStreamingLayersChanged(void) {
 	ArcModApplyStreamingLayers();
-	// Safari's engine leaves the tabs it no longer has a place in. Other tabs follow at their next load.
 	for (ArcModStreamView *overlay in ArcModStreamViews().allObjects) {
 		id contents = overlay.contents;
 		NSURL *url = contents ? ArcModSend(contents, @"url") : nil;
-		if (![url isKindOfClass:NSURL.class]) continue;
-		objc_setAssociatedObject(contents, kVisitKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-		if (ArcModPlaysInSafari(contents, url)) continue;
+		if (![url isKindOfClass:NSURL.class] || ArcModPlaysInSafari(contents, url)) continue;
 		ArcModHideStreaming(contents);
 		originalReload(ArcModSend(contents, @"navigationController"), @selector(reload));
 	}
+}
+
+void ArcModPickLayer(ArcModLayer layer, NSString *service) {
+	[ArcModLayers() pick:layer for:service];
+	ArcModForgetMoves(service);
+	[ArcModOfferedSites() removeObject:service];
+	ArcModStreamingLayersChanged();
+}
+
+void ArcModResetStreaming(void) {
+	[ArcModLayers() reset];
+	ArcModForgetMoves(nil);
+	[ArcModOfferedSites() removeAllObjects];
+	ArcModStreamingLayersChanged();
 }
 
 // The engine sets a tab's address while the tab is still being made (session restore), so the work waits for the next turn.

@@ -1219,35 +1219,34 @@ static NSButton *ArcModSettingsButton(NSString *title, SEL action, BOOL enabled)
 
 // How a service plays: automatic, or one way picked by hand.
 static NSView *ArcModServiceRow(NSString *service) {
-	NSDictionary *names = @{@"netflix.com": @"Netflix", @"spotify.com": @"Spotify"};
 	BOOL listed = [ArcModFairPlayServices() containsObject:service];
 	ArcModServiceState *state = [ArcModLayers() stateOf:service fairPlay:listed safari:ArcModSafariStreamingOn()];
-	NSString *way = state.layer == ArcModLayerFairPlay ? @"in the normal tab, as Safari" : state.layer == ArcModLayerSafari ? @"in Safari's engine" : @"in the normal tab";
+	NSString *way = state.layer == ArcModLayerFairPlay ? @"in the normal tab, as Safari" : state.layer == ArcModLayerSafari ? @"in Safari's engine, with its own sign-in" : @"in the normal tab";
 	NSPopUpButton *menu = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
 	menu.menu.autoenablesItems = NO;
-	void (^add)(NSString *, ArcModLayer, BOOL) = ^(NSString *title, ArcModLayer layer, BOOL enabled) {
-		[menu addItemWithTitle:title];
+	void (^add)(ArcModLayer, BOOL) = ^(ArcModLayer layer, BOOL enabled) {
+		[menu addItemWithTitle:ArcModLayerTitle(layer)];
 		menu.lastItem.tag = layer;
 		menu.lastItem.enabled = enabled;
 	};
-	add(@"Automatic", ArcModLayerNone, YES);
-	add(@"Normal Tab", ArcModLayerTab, YES);
-	if (listed) add(@"Normal Tab, as Safari", ArcModLayerFairPlay, YES);
-	add(@"Safari's Engine", ArcModLayerSafari, ArcModSafariStreamingOn());
+	add(ArcModLayerNone, YES);
+	add(ArcModLayerTab, YES);
+	if (listed) add(ArcModLayerFairPlay, YES);
+	add(ArcModLayerSafari, ArcModSafariStreamingOn());
 	[menu selectItemWithTag:state.why == ArcModLayerPicked ? state.layer : ArcModLayerNone];
 	menu.identifier = service;
 	menu.target = gSettingsTarget;
 	menu.action = @selector(pickLayer:);
 	menu.enabled = ArcModSafariStreamingAvailable();
-	menu.accessibilityLabel = names[service] ?: service;
-	return ArcModSettingsRow(names[service] ?: service, [NSString stringWithFormat:@"Plays %@.%@", way, state.why == ArcModLayerRefused ? @" It didn't get its keys in the normal tab." : @""], menu);
+	menu.accessibilityLabel = ArcModServiceTitle(service);
+	return ArcModSettingsRow(ArcModServiceTitle(service), [NSString stringWithFormat:@"Plays %@.%@", way, state.why == ArcModLayerRefused ? @" It didn't start playing in the normal tab." : @""], menu);
 }
 
 static NSView *ArcModStreamingRows(void) {
 	NSMutableArray<NSView *> *rows = [NSMutableArray arrayWithArray:@[
 		ArcModSettingsRow(@"Use Safari's engine for protected video and music", !ArcModSafariStreamingAvailable()
 			? @"Only for Arc Engine. Arc's own engine plays them itself."
-			: @"Netflix, Spotify and some others only play in browsers Google has signed. In Safari's engine, Apple's protection plays them. A service moves there if it can't play in the normal tab. Your extensions don't run on it there.",
+			: @"Netflix, Spotify and some others may only play in browsers Google has signed. Safari's engine plays them with Apple's protection, inside the tab. It has its own sign-in, and your extensions don't run there.",
 			ArcModSettingsSwitch(ArcModSafariStreamingOn(), @selector(setSafariStreaming:), ArcModSafariStreamingAvailable())),
 		ArcModSettingsRow(@"Play Netflix and Spotify in the tab itself (beta)", !ArcModFairPlayAvailable()
 			? @"Needs a newer Arc Engine."
@@ -1258,7 +1257,7 @@ static NSView *ArcModStreamingRows(void) {
 	NSStackView *buttons = [NSStackView stackViewWithViews:@[ArcModSettingsButton(@"Add a Site…", @selector(addStreamingSite:), ArcModSafariStreamingAvailable()),
 		ArcModSettingsButton(@"Reset", @selector(resetStreamingSites:), ArcModSafariStreamingAvailable())]];
 	buttons.spacing = 6;
-	[rows addObject:ArcModSettingsRow(@"Other sites", @"Automatic starts in the normal tab, and moves on if the site refuses it. ArcMod tries again after an engine update.", buttons)];
+	[rows addObject:ArcModSettingsRow(@"Other sites", @"They start in the normal tab. If one doesn't start playing, ArcMod asks before it uses Safari's engine; only a few known video and music services move by themselves. Reset removes the choices you made here.", buttons)];
 	return ArcModSettingsGroup(rows);
 }
 
@@ -1420,8 +1419,7 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 }
 - (void)resetStreamingSites:(id)sender {
 	(void)sender;
-	[ArcModLayers() reset];
-	ArcModStreamingLayersChanged();
+	ArcModResetStreaming();
 	ArcModRefreshSettingsPane();
 }
 - (void)addStreamingSite:(id)sender {

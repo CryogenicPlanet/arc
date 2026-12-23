@@ -25,6 +25,8 @@ typedef NS_ENUM(NSInteger, ArcModLayerWhy) {
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults engine:(NSString *)engine;
 // Where the service starts. `fairPlay`: the engine can play it with FairPlay now. Then `safari`: Safari's engine is on.
 - (ArcModServiceState *)stateOf:(NSString *)service fairPlay:(BOOL)fairPlay safari:(BOOL)safari;
+// The saved record that a host falls under, the closest one: play.hbomax.com before hbomax.com. Or nil.
+- (NSString *)recordFor:(NSString *)host;
 // By hand; ArcModLayerNone goes back to automatic.
 - (void)pick:(ArcModLayer)layer for:(NSString *)service;
 - (void)learn:(ArcModLayer)layer why:(ArcModLayerWhy)why for:(NSString *)service;

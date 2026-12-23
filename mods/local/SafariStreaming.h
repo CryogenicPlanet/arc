@@ -20,8 +20,11 @@ ArcModStreamingLayers *ArcModLayers(void);
 NSArray<NSString *> *ArcModFairPlayServices(void);
 // ArcModLayerNone: automatic.
 void ArcModPickLayer(ArcModLayer layer, NSString *service);
-// After a change to ArcModLayers() from elsewhere (a reset).
-void ArcModStreamingLayersChanged(void);
+// Forgets what ArcMod learned and what someone picked.
+void ArcModResetStreaming(void);
+// Names for Settings and questions alike.
+NSString *ArcModServiceTitle(NSString *service);
+NSString *ArcModLayerTitle(ArcModLayer layer);
 
 // ArcModPreview (tools/build-mod.ts --preview): next to the everyday ArcMod, with real logins but its own data.
 BOOL ArcModIsPreviewBuild(void);

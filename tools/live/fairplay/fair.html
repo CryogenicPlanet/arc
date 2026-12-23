@@ -30,7 +30,7 @@ async function keys(videoInit,mode){
  s.addEventListener('message',async e=>{S.messages++;S.spc=e.message.byteLength;const text=new TextDecoder().decode(e.message);let list=null;try{if(text[0]==='[')list=JSON.parse(text)}catch{}
   if(list)note('list of',list.length,Object.keys(list[0]).join());
   try{if(list){const out=[];for(const x of list)out.push({keyID:x.keyID,payload:b64(await ask(Uint8Array.from(atob(x.payload),c=>c.charCodeAt(0))))});await s.update(new TextEncoder().encode(JSON.stringify(out)))}
-   else await s.update(await ask(e.message));note('updated')}catch(x){note('update failed',x);if(String(x).includes('refused')){s.close();if(['close','once'].includes(q.get('refuse'))&&(S.tries=(S.tries||1)+1)<=4)setTimeout(()=>session(crypto.getRandomValues(new Uint8Array(16))),500)}}});
+   else await s.update(await ask(e.message));note('updated')}catch(x){note('update failed',x);if(parent!==window)fetch('/echo?update-failed');if(String(x).includes('refused')){s.close();if(['close','once'].includes(q.get('refuse'))&&(S.tries=(S.tries||1)+1)<=4)setTimeout(()=>session(crypto.getRandomValues(new Uint8Array(16))),500)}}});
  s.addEventListener('keystatuseschange',()=>{S.keys=[...s.keyStatuses].map(([,x])=>x)});
  const sinf=find(videoInit,['moov','trak','mdia','minf','stbl','stsd','encv','sinf']);const body=videoInit.slice(sinf.at+8,sinf.at+sinf.n);
  if(mode==='cenc'||kidOver){const tenc=find(videoInit,['moov','trak','mdia','minf','stbl','stsd','encv','sinf','schi','tenc']);const kid=kidOver||videoInit.slice(tenc.at+16,tenc.at+32);

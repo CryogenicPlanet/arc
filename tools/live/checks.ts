@@ -974,6 +974,26 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     return safariCookies.last.includes("session=chromium") && safariCookies.last.includes("kept=yes") ? undefined : `Safari's engine sent these cookies: "${safariCookies.last}"`;
   }));
   await start({ settings: { ArcModStreamingTestService: true } });
+  report(await watch("in an incognito window a refused service moves too, and nothing about it is saved", async () => {
+    await probe({ do: "press", item: "File > New Incognito Window" });
+    await Bun.sleep(2500);
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/drm?mode=refuse"}`);
+    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 25) === undefined) return "the page didn't move to Safari's engine";
+    const kept = record();
+    return kept === "nothing" ? undefined : `it was saved: ${kept}`;
+  }));
+  await start();
+  report(await watch("in an incognito window the answer to the offer moves the site, and isn't saved", async () => {
+    await probe({ do: "press", item: "File > New Incognito Window" });
+    await Bun.sleep(2500);
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/drm?mode=refuse"}`);
+    if (await offer(15) === undefined) return "no offer after the license was refused";
+    await probe({ do: "button", window: "", title: "Use Safari's Engine" });
+    if (!await onScreen("a020c0", 0.5)) return "the page isn't in Safari's engine after accepting";
+    const kept = record();
+    return kept === "nothing" ? undefined : `it was saved: ${kept}`;
+  }));
+  await start({ settings: { ArcModStreamingTestService: true } });
   // A slow connection or an ended sign-in looks the same.
   report(await watch("a streaming service that just gets no license asks, and doesn't move by itself", async () =>
     await drm("silent") ?? (await offer(18) === undefined ? "no offer" : await onScreen("a020c0", 0.5) ? "it moved without asking" : undefined)));

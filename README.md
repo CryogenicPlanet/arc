@@ -117,9 +117,10 @@ ArcMod's own settings are in **Settings → ArcMod**:
 | **One Little Arc** | Makes links reuse the open Little Arc. Turn it off for Arc's behavior. |
 | **Group Today tabs with AI** | Turns on [Tidy Tabs](#tidy-tabs). |
 | **Shorten titles when you pin a tab** | Turns on Tidy Tab Titles. |
-| **Play Netflix and Spotify with Safari's engine** | See [Netflix and Spotify](#netflix-and-spotify). |
+| **Use Safari's engine for protected video and music** | See [Netflix and Spotify](#netflix-and-spotify). |
 | **Play Netflix and Spotify in the tab itself (beta)** | Plays them with Apple's FairPlay in a normal tab. Off by default. See [Netflix and Spotify](#netflix-and-spotify). |
-| **Sites** | The sites that play in Safari's engine. |
+| **Netflix**, **Spotify** and sites you added | How each one plays: Automatic, Normal Tab, Normal Tab, as Safari, or Safari's Engine. |
+| **Other sites** | Adds a site, or removes the choices you made. |
 | **Agent browser tools** | Lets coding agents open their own background browsers. |
 
 ## Netflix and Spotify

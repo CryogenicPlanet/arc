@@ -7,7 +7,8 @@
 // Saved as ArcModStreamingServices: {"disneyplus.com": {"layer": "safari", "why": "refused", "engine": "159.0.8154.113"}}.
 
 static NSString *const kServicesKey = @"ArcModStreamingServices";
-static NSString *const kMigratedKey = @"ArcModStreamingServicesMigrated";
+// The old lists as this version last saw or wrote them.
+static NSString *const kSeenKey = @"ArcModStreamingServicesOldLists";
 // Before the records: a list of sites for Safari's engine, one of sites taken off it, and one of services that have played.
 // Older versions still read them, so they stay, with what someone picks since then. A later release can drop them.
 static NSString *const kOldSafariKey = @"ArcModSafariStreamingSites", *const kOldKeptKey = @"ArcModChromiumStreamingSites", *const kOldPlayedKey = @"ArcModChromiumPlaysServices";
@@ -47,7 +48,7 @@ ArcModLayer ArcModLayerAfter(ArcModLayer layer, NSSet<NSNumber *> *tried, BOOL f
 	if ((self = [super init])) {
 		_defaults = defaults;
 		_engine = [engine copy] ?: @"";
-		[self migrate];
+		[self takeOver];
 	}
 	return self;
 }
@@ -72,19 +73,39 @@ ArcModLayer ArcModLayerAfter(ArcModLayer layer, NSSet<NSNumber *> *tried, BOOL f
 	[_defaults setObject:records forKey:kServicesKey];
 }
 
-// Once. A site someone added to the list and one that ArcMod moved there look the same in it, so both count as picked.
-- (void)migrate {
-	if ([_defaults boolForKey:kMigratedKey]) return;
-	[_defaults setBool:YES forKey:kMigratedKey];
-	NSArray *safari = [_defaults stringArrayForKey:kOldSafariKey], *played = [_defaults stringArrayForKey:kOldPlayedKey];
-	NSMutableArray *kept = [[_defaults stringArrayForKey:kOldKeptKey] mutableCopy] ?: [NSMutableArray new];
-	for (NSString *service in played) [self save:service layer:ArcModLayerTab why:ArcModLayerPlayed];
-	if (safari)
-		for (NSString *service in ArcModBuiltIn())
-			if (![safari containsObject:service] && ![kept containsObject:service]) [kept addObject:service];
-	for (NSString *service in kept) [self save:service layer:ArcModLayerTab why:ArcModLayerPicked];
-	for (NSString *service in safari)
-		if (![ArcModBuiltIn() containsObject:service]) [self save:service layer:ArcModLayerSafari why:ArcModLayerPicked];
+// What the old lists say about a site: Safari's engine, the normal tab, or nothing. For the built-in ones, being on the
+// list for Safari's engine is nothing special, and an old list without one says that it was taken off.
+static ArcModLayer ArcModOldChoice(NSDictionary *lists, NSString *site) {
+	NSArray *safari = lists[@"safari"], *kept = lists[@"kept"];
+	BOOL builtIn = [ArcModBuiltIn() containsObject:site];
+	if ([safari containsObject:site]) return builtIn ? ArcModLayerNone : ArcModLayerSafari;
+	return [kept containsObject:site] || (builtIn && safari) ? ArcModLayerTab : ArcModLayerNone;
+}
+
+- (NSDictionary<NSString *, NSArray<NSString *> *> *)oldLists {
+	NSMutableDictionary *lists = [NSMutableDictionary new];
+	lists[@"safari"] = [_defaults stringArrayForKey:kOldSafariKey];
+	lists[@"kept"] = [_defaults stringArrayForKey:kOldKeptKey];
+	return lists;
+}
+
+// At start. What someone changed in an older version since this one last wrote the lists is a choice. The first time that
+// is everything on them: a site someone added and one that ArcMod moved there look the same.
+- (void)takeOver {
+	id saved = [_defaults objectForKey:kSeenKey];
+	NSDictionary *seen = [saved isKindOfClass:NSDictionary.class] ? saved : nil, *now = [self oldLists];
+	if (!seen)
+		for (NSString *service in [_defaults stringArrayForKey:kOldPlayedKey])
+			if (![ArcModBuiltIn() containsObject:service]) [self learn:ArcModLayerTab why:ArcModLayerPlayed for:service];
+	NSMutableSet *sites = [NSMutableSet setWithArray:ArcModBuiltIn()];
+	for (NSDictionary *lists in @[seen ?: @{}, now])
+		for (NSString *list in @[@"safari", @"kept"])
+			if ([lists[list] isKindOfClass:NSArray.class]) [sites addObjectsFromArray:lists[list]];
+	for (NSString *site in sites) {
+		ArcModLayer choice = ArcModOldChoice(now, site);
+		if (choice != ArcModOldChoice(seen ?: @{}, site)) [self save:site layer:choice why:ArcModLayerPicked];
+	}
+	if (![seen isEqual:now]) [_defaults setObject:now forKey:kSeenKey];
 }
 
 // The same choice in the old lists. They know no FairPlay: its services are on the list for Safari's engine, as they are
@@ -98,6 +119,15 @@ ArcModLayer ArcModLayerAfter(ArcModLayer layer, NSSet<NSNumber *> *tried, BOOL f
 	else if (layer != ArcModLayerNone || [ArcModBuiltIn() containsObject:service]) [safari addObject:service];
 	[_defaults setObject:safari.array forKey:kOldSafariKey];
 	[_defaults setObject:kept.array forKey:kOldKeptKey];
+	[_defaults setObject:[self oldLists] forKey:kSeenKey];
+}
+
+- (NSString *)recordFor:(NSString *)host {
+	host = host.lowercaseString;
+	NSString *longest = nil;
+	for (NSString *name in [self records])
+		if (([host isEqualToString:name] || [host hasSuffix:[@"." stringByAppendingString:name]]) && name.length > longest.length) longest = name;
+	return longest;
 }
 
 - (ArcModServiceState *)stateOf:(NSString *)service fairPlay:(BOOL)fairPlay safari:(BOOL)safari {
@@ -136,5 +166,6 @@ ArcModLayer ArcModLayerAfter(ArcModLayer layer, NSSet<NSNumber *> *tried, BOOL f
 
 - (void)reset {
 	for (NSString *key in @[kServicesKey, kOldSafariKey, kOldKeptKey]) [_defaults removeObjectForKey:key];
+	[_defaults setObject:[self oldLists] forKey:kSeenKey];
 }
 @end

@@ -589,7 +589,7 @@ try {
   if (wants("layers")) {
     const views = async (): Promise<number> => { const answer = await probe({ do: "views", match: "ArcModStreamView" }); return Array.isArray(answer?.views) ? answer.views.length : -1; };
     const alert = async () => (await windows()).find((w) => /Alert|Sheet/.test(w.class) && w.title === "");
-    const picked = (layer: string): string => `{"127.0.0.1" = {layer = ${layer}; why = picked; engine = any;};}`;
+    const picked = (layer: string): string => `{"netflix.com" = {layer = ${layer}; why = picked; engine = any;};}`;
     await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
     await step("refused in the tab and in Safari's engine, it says that nothing worked, once, and Try Again starts over", async () => {
       const tab = await openTab(`${safari}/fair.html?stream&refuse=pass`);
@@ -610,17 +610,54 @@ try {
       await Bun.sleep(20_000); const told = await alert(); await closeTab(tab.target);
       return told === undefined ? undefined : "it says that nothing worked";
     });
+    // The page's first request, and whether Safari's engine is over it. The page under Safari's engine is Chromium's, and says so.
+    const opened = async (wantsSafari: boolean, inView: boolean): Promise<string | undefined> => {
+      const from = seen.length;
+      await tell(`tell front window to make new tab with properties {URL:"${safari}/who.html?stream"}`);
+      const request = await waitFor(async () => seen.slice(from).find((r) => r.path.startsWith("/who.html")), 10); await Bun.sleep(2500);
+      const shown = await views(); say("first request", request?.ua); say("Safari views", shown);
+      return request === undefined ? "no request" : /Chrome\//.test(request.ua) === wantsSafari ? "the site saw the wrong browser" : (shown > 0) !== inView ? "it plays the wrong way" : undefined;
+    };
+    const listed = { ArcModFairPlay: true, ArcModStreamingTestSite: true };
+    // The choice was made before this start, so the engine has to hear of it before it has a list of its own.
     for (const [layer, wantsSafari, inView] of [["safari", false, true], ["tab", false, false], ["fairplay", true, false]] as const) {
-      await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingServices: picked(layer) } });
-      await step(`picked by hand: ${layer}`, async () => {
-        const from = seen.length;
-        await tell(`tell front window to make new tab with properties {URL:"${safari}/who.html?picked"}`);
-        const request = await waitFor(async () => seen.slice(from).find((r) => r.path.startsWith("/who.html")), 10); await Bun.sleep(2500);
-        const shown = await views(); say("first request", request?.ua); say("Safari views", shown);
-        // The page under Safari's engine is Chromium's, and says so.
-        return request === undefined ? "no request" : /Chrome\//.test(request.ua) === wantsSafari ? "the site saw the wrong browser" : (shown > 0) !== inView ? "it plays the wrong way" : undefined;
-      });
+      await start({ args: sounds, settings: { ...listed, ArcModStreamingServices: picked(layer) } });
+      await step(`picked by hand: ${layer}`, async () => await opened(wantsSafari, inView));
     }
+    await start({ args: sounds, settings: { ...listed, ArcModStreamingServicesOldLists: `{safari = ("netflix.com", "spotify.com"); kept = ();}`, ArcModSafariStreamingSites: `("spotify.com")`, ArcModChromiumStreamingSites: `("netflix.com")` } });
+    await step("taken off Safari's engine in an older version, it's in the normal tab here too", async () => await opened(false, false));
+    await start({ args: sounds, settings: { ...listed, ArcModSafariStreamingSites: `("netflix.com", "spotify.com")`, ArcModChromiumStreamingSites: `()` } });
+    await step("nothing changed in an older version: FairPlay in the tab", async () => await opened(true, false));
+    await step("a tab that plays goes on after another way is picked, and the next page follows the choice", async () => {
+      const tab = await openTab(`${safari}/fair.html?stream`);
+      const wrong = await playing(tab); if (wrong !== undefined) return wrong;
+      const answer = await probe({ do: "pick way", service: "netflix.com", way: 1 });
+      if (answer?.picked !== true && answer?.picked !== 1) return "nothing was picked";
+      const stopped = await moves(tab); if (stopped !== undefined) return `the choice stopped it: ${stopped}`;
+      // The next film in the same page, with a player and keys of its own.
+      await tab.evaluate("(async () => { v.pause(); v.removeAttribute('src'); v.load(); await v.setMediaKeys(null); S.log = []; await go(); })().catch((e) => note('go failed', e && e.name, e && e.message))");
+      const next = await playing(tab); await closeTab(tab.target);
+      return next !== undefined ? `the next film: ${next}` : await opened(false, false);
+    });
+    await start({ args: sounds, settings: { ...listed, ArcModStreamingServices: picked("safari") } });
+    // The player says when its license was refused. After 8 s without a better one, the last way has failed.
+    for (const [name, of, own] of [["another site's player in the page fails: no message about the service", chrome, false], ["the service's own player in a frame fails: it says that nothing worked", safari, true]] as const) await step(name, async () => {
+      const from = seen.length;
+      await tell(`tell front window to make new tab with properties {URL:"${safari}/embed.html?stream&of=${encodeURIComponent(of)}"}`);
+      if (await waitFor(async () => await views() > 0 ? true : undefined, 15) !== true) return "it isn't in Safari's engine";
+      if (await waitFor(async () => seen.slice(from).find((r) => r.path === "/echo?update-failed" && !r.ua.includes("Chrome/")), 25) === undefined) return "the frame's license wasn't refused, so this says nothing";
+      const told = await waitFor(alert, 14); say("alert", told ?? "none");
+      return (told !== undefined) === own ? undefined : own ? "no message" : "it says that nothing worked";
+    });
+    await start({ args: sounds, settings: { ...listed, ArcModStreamingServices: picked("safari") } });
+    await step("pages in Safari's engine don't see that ArcMod listens", async () => {
+      const from = seen.length;
+      await tell(`tell front window to make new tab with properties {URL:"${safari}/who.html?stream"}`);
+      if (await waitFor(async () => await views() > 0 ? true : undefined, 15) !== true) return "it isn't in Safari's engine";
+      await Bun.sleep(1500); await probe({ do: "webkit", script: "fetch('/echo?webkit-' + typeof window.webkit)" });
+      const answer = await waitFor(async () => seen.slice(from).find((r) => r.path.startsWith("/echo?webkit-")), 8); say("window.webkit", answer?.path);
+      return answer?.path === "/echo?webkit-undefined" ? undefined : "the page sees window.webkit";
+    });
   }
   if (wants("restore")) {
     await start({ args: on, restore: true });

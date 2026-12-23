@@ -503,6 +503,12 @@ static NSDictionary *answer(NSDictionary *request) {
       if (window.visible && [window.title isEqual:request[@"window"]] && (pressButton(window, request[@"title"], 0) || clickButton(window.contentView, request[@"title"]))) return @{@"pressed": @YES};
     return @{@"pressed": @NO};
   }
+  // What the menu of a service in Settings does: 0 automatic, 1 normal tab, 2 as Safari, 3 Safari's engine.
+  if ([action isEqual:@"pick way"]) {
+    void (*pick)(NSInteger, NSString *) = dlsym(RTLD_DEFAULT, "ArcModPickLayer");
+    if (pick) pick([request[@"way"] integerValue], request[@"service"]);
+    return @{@"picked": @(pick != NULL)};
+  }
   if ([action isEqual:@"misplace"]) return giveToWrongBrowser([request[@"pages"] integerValue], [request[@"to"] isEqual:@"other profile"]);
   if ([action isEqual:@"copyDuringChange"]) return copyDuringChange(request[@"address"]);
   if ([action isEqual:@"browserState"]) return @{@"page": browserState(pageWithAddress(request[@"address"])), @"copy": browserState(copies.lastObject)};

@@ -17,6 +17,8 @@ try {
   run([test, suite]);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
-  Bun.spawnSync(["defaults", "delete", suite], { stdout: "ignore", stderr: "ignore" });
-  rmSync(join(homedir(), "Library/Preferences", `${suite}.plist`), { force: true }); // `defaults` leaves an empty file
+  for (const name of [suite, `${suite}.2`]) {
+    Bun.spawnSync(["defaults", "delete", name], { stdout: "ignore", stderr: "ignore" });
+    rmSync(join(homedir(), "Library/Preferences", `${name}.plist`), { force: true }); // `defaults` leaves an empty file
+  }
 }

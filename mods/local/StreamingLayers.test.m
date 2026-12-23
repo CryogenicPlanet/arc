@@ -64,6 +64,10 @@ int main(void) {
 		expect([layers stateOf:@"disneyplus.com" fairPlay:NO safari:YES].layer == ArcModLayerSafari, @"an added site stays in Safari's engine");
 		expect([layers stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerTab && [layers stateOf:@"tidal.com" fairPlay:NO safari:YES].why == ArcModLayerPicked, @"sites taken off the list stay in the tab");
 		expect([layers stateOf:@"max.com" fairPlay:NO safari:YES].why == ArcModLayerPlayed, @"what has played is still known");
+		NSUserDefaults *others = [[NSUserDefaults alloc] initWithSuiteName:[NSProcessInfo.processInfo.arguments[1] stringByAppendingString:@".2"]];
+		[others setObject:@[@"netflix.com", @"spotify.com", @"hulu.com"] forKey:kOldPlayedKey];
+		expect([with(others, @"1") stateOf:@"netflix.com" fairPlay:YES safari:YES].layer == ArcModLayerFairPlay && [with(others, @"1") stateOf:@"hulu.com" fairPlay:NO safari:YES].why == ArcModLayerPlayed, @"Netflix and Spotify aren't known to play in the normal tab");
+		[others removePersistentDomainForName:[NSProcessInfo.processInfo.arguments[1] stringByAppendingString:@".2"]];
 		NSArray *(^old)(NSString *) = ^(NSString *key) { return [defaults stringArrayForKey:key]; };
 		expect([old(kOldSafariKey) isEqual:(@[@"netflix.com", @"disneyplus.com"])] && [old(kOldKeptKey) isEqual:(@[@"spotify.com", @"tidal.com"])] && [old(kOldPlayedKey) isEqual:@[@"max.com"]], @"the old lists stay as they were");
 
@@ -80,10 +84,30 @@ int main(void) {
 		[layers forget:@"disneyplus.com"];
 		expect([layers stateOf:@"hulu.com" fairPlay:NO safari:YES].layer == ArcModLayerTab && [layers stateOf:@"disneyplus.com" fairPlay:NO safari:YES].why == ArcModLayerPicked, @"only what was learned is forgotten");
 
-		// Only the first start takes the old lists over.
-		[layers pick:ArcModLayerNone for:@"disneyplus.com"];
-		[defaults setObject:@[@"netflix.com", @"spotify.com", @"hulu.com"] forKey:kOldSafariKey];
-		expect([with(defaults, @"1") stateOf:@"hulu.com" fairPlay:NO safari:YES].layer == ArcModLayerTab, @"the old lists are read once");
+		// Someone goes back to an older version, changes the lists there, and comes back.
+		[layers pick:ArcModLayerSafari for:@"tidal.com"];
+		[layers pick:ArcModLayerFairPlay for:@"netflix.com"];
+		expect([[with(defaults, @"1") services] isEqual:[layers services]] && [with(defaults, @"1") stateOf:@"netflix.com" fairPlay:YES safari:YES].why == ArcModLayerPicked, @"without a change there, nothing changes here");
+		[defaults setObject:@[@"netflix.com", @"hulu.com"] forKey:kOldSafariKey]; // hulu.com added; Spotify and tidal.com taken off
+		[defaults setObject:@[@"disneyplus.com", @"spotify.com", @"tidal.com"] forKey:kOldKeptKey];
+		layers = with(defaults, @"1");
+		expect([layers stateOf:@"hulu.com" fairPlay:NO safari:YES].layer == ArcModLayerSafari && [layers stateOf:@"hulu.com" fairPlay:NO safari:YES].why == ArcModLayerPicked, @"a site added in an older version counts");
+		expect([layers stateOf:@"spotify.com" fairPlay:YES safari:YES].layer == ArcModLayerTab && [layers stateOf:@"tidal.com" fairPlay:NO safari:YES].layer == ArcModLayerTab, @"and so does one taken off there");
+		expect([layers stateOf:@"netflix.com" fairPlay:YES safari:YES].why == ArcModLayerPicked && [layers stateOf:@"disneyplus.com" fairPlay:NO safari:YES].layer == ArcModLayerTab, @"what wasn't touched there stays");
+		[defaults setObject:@[@"netflix.com", @"spotify.com"] forKey:kOldSafariKey];
+		[defaults setObject:@[] forKey:kOldKeptKey];
+		expect([with(defaults, @"1") stateOf:@"spotify.com" fairPlay:YES safari:YES].why == ArcModLayerBuiltIn && [with(defaults, @"1") stateOf:@"hulu.com" fairPlay:NO safari:YES].why == ArcModLayerBuiltIn, @"put back, or gone from both lists: automatic again");
+		[layers pick:ArcModLayerSafari for:@"hulu.com"];
+		[defaults removeObjectForKey:kOldSafariKey];
+		[defaults removeObjectForKey:kOldKeptKey];
+		expect([with(defaults, @"1") stateOf:@"hulu.com" fairPlay:NO safari:YES].why == ArcModLayerBuiltIn, @"a reset in an older version counts too");
+
+		// The closest record.
+		[layers pick:ArcModLayerSafari for:@"apple.com"];
+		[layers pick:ArcModLayerTab for:@"play.hbomax.com"];
+		[layers learn:ArcModLayerSafari why:ArcModLayerRefused for:@"hbomax.com"];
+		expect([[layers recordFor:@"tv.apple.com"] isEqual:@"apple.com"] && [[layers recordFor:@"Play.HBOMax.com"] isEqual:@"play.hbomax.com"] && [[layers recordFor:@"www.hbomax.com"] isEqual:@"hbomax.com"], @"the closest record is found");
+		expect(![layers recordFor:@"notapple.com"] && ![layers recordFor:@"hbomax.com.example.com"], @"and only for the site itself");
 		[layers reset];
 		expect(!old(kOldSafariKey) && !old(kOldKeptKey) && [with(defaults, @"1") services].count == 2, @"a reset resets older versions too, and nothing comes back");
 		defaults = fresh();

@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>embed</title><body style="margin:0">
+<script>
+// A page whose player is in a frame: ?of=<origin>.
+const f=document.createElement('iframe');f.allow='encrypted-media *; autoplay *';f.style='width:700px;height:460px;border:0';f.src=new URLSearchParams(location.search).get('of')+'/fair.html?refuse=pass';document.body.append(f);
+</script>
