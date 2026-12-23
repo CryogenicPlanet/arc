@@ -303,9 +303,49 @@ const forms: Group = { name: "forms", run: async (site, report) => {
 } };
 
 // Arc's own menu bar. Left out: items that quit, change the Mac's settings or other apps, or leave the test app.
-const menuBarSkips = /Quit|Hide|Services|Default Browser|Import|Log Out|Sign Out|Speech|Dictation|Emoji|AutoFill|Update|Uninstall|Install|Move to Applications|Empty|Writing Tools|Force|Enter Full Screen|Move & Resize|Full.?Screen Tile|^Help|^Window > (Move|Remove|Fill|Center)|Feedback|Contact|Record/i;
+const menuBarSkips = /Quit|^Arc[^>]* > Hide|Services|Default Browser|Import|Log Out|Sign Out|Speech|Dictation|Emoji|AutoFill|Update|Uninstall|Install|Move to Applications|Empty|Writing Tools|Enter Full Screen|Move & Resize|Full.?Screen Tile|^Help|^Window > (Move|Remove|Fill|Center)|Feedback|Contact|Record/i;
+// Off in a new tab with an ordinary page, and why. Anything else that is greyed out fails. A check
+// below turns on the ones that only need the page or tab to change.
+const offHere: readonly { readonly reason: string; readonly menu: string; readonly items: readonly string[] }[] = [
+  { reason: "needs a closed tab", menu: "File", items: ["Restore Last Closed Tab"] },
+  { reason: "needs an archived tab", menu: "Archive", items: ["Clear Archive"] },
+  { reason: "needs a page to go back or forward to", menu: "Archive", items: ["Go Back", "Go Forward"] },
+  { reason: "needs a zoomed page", menu: "View", items: ["Zoom to Actual Size"] },
+  { reason: "needs a split view", menu: "View", items: ["Close this Split Pane", "Separate Page from Split View", "Expand Current Split"] },
+  { reason: "needs a page that is still loading", menu: "View", items: ["Stop Loading"] },
+  { reason: "needs selected text in the page", menu: "Edit", items: ["Copy URL as Quote"] },
+  { reason: "needs selected text in the page and the find bar", menu: "Edit > Find", items: ["Use Selection to Find"] },
+  { reason: "needs text in a field with the keyboard", menu: "Edit > Transformations", items: ["Make Upper Case", "Make Lower Case", "Capitalize"] },
+  { reason: "needs text in a field with the keyboard", menu: "Edit > Substitutions", items: ["Smart Quotes", "Smart Dashes", "Text Replacement"] },
+  { reason: "needs the find bar", menu: "Edit > Find", items: ["Find Next", "Find Previous"] },
+  { reason: "only for macOS text fields", menu: "Edit > Find", items: ["Find and Replace", "Jump to Selection"] },
+  { reason: "only for macOS text fields", menu: "Edit > Spelling and Grammar", items: ["Check Grammar With Spelling", "Correct Spelling Automatically"] },
+  { reason: "only for macOS text fields", menu: "Edit > Substitutions", items: ["Smart Copy/Paste", "Smart Links", "Data Detectors"] },
+  { reason: "only for macOS text fields", menu: "Edit > Format > Font", items: ["Bold", "Italic"] },
+  { reason: "needs a second Space", menu: "Spaces", items: ["Next Space", "Previous Space", "Manage Spaces…"] },
+  { reason: "needs a pinned tab that has left its page", menu: "Tabs", items: ["Reset all tabs in this Space"] },
+  { reason: "needs an Arc account", menu: "File", items: ["New Note", "New Easel", "Send to Dia"] },
+  { reason: "needs an Arc account", menu: "Window", items: ["View Easels & Notes", "View Boosts"] },
+  { reason: "needs another app that is hidden", menu: "Arc", items: ["Show All"] },
+  { reason: "is a heading", menu: "View > Appearance", items: ["Websites, Easels, and Notes will use:"] },
+  { reason: "is for the everyday app only", menu: "ArcMod", items: ["Rename App…"] },
+];
+// Off or gone while an incognito window is in front, with Arc's own engine too (compared on 2026-12-22).
+const offInIncognito: readonly string[] = ["File > New Profile", "View > Collapse Pinned Tabs", "Spaces > New Space…", "Spaces > Edit Theme…", "Spaces > Rename Space", "Spaces > Change Profile", "Spaces > Space 1",
+  "Tabs > Pin Tab", "Tabs > New Folder…", "Tabs > Clear Today", "Archive > View Archive…", "Extensions > Add Extension…", "Extensions > Manage Extensions…", "Window > Open Library…", "Window > View Downloads…", "Window > View Media…"];
+const mayBeOff = (path: string): boolean => offHere.some(({ menu, items }) => items.some((item) => path === `${menu} > ${item}`));
+// The items with this reason that are still off, once what they need is there.
+const stillOff = async (reason: string): Promise<readonly string[]> => {
+  const paths = offHere.filter((entry) => entry.reason === reason).flatMap(({ menu, items }) => items.map((item) => `${menu} > ${item}`));
+  const off = async (): Promise<readonly string[]> => { const all = ((await probe({ do: "menuBar" }, 20))?.items ?? []) as readonly MenuItem[]; return paths.filter((path) => all.find((item) => item.path === path)?.enabled !== true); };
+  await waitFor(async () => (await off()).length === 0 ? true : undefined, 6);
+  return await off();
+};
 const menuBar: Group = { name: "menu bar", run: async (site, report) => {
   await start();
+  // Read with a page open: some items get another name then, and others only appear then.
+  (await openTab(`${site.url}/next`)).close();
+  await probe({ do: "focus" });
   const items = ((await probe({ do: "menuBar" }, 20))?.items ?? []) as readonly MenuItem[];
   const paths = [...new Set(items.map((item) => item.path))].filter((path) => !menuBarSkips.test(path));
   for (const path of paths) {
@@ -320,11 +360,118 @@ const menuBar: Group = { name: "menu bar", run: async (site, report) => {
       const wrong = /> (Print|Cast)/.test(path) ? await menuResult("", path.replace(/^.*> /, ""), site) : await unexpectedWindow();
       await probe({ do: "dismiss" });
       page?.close();
-      return answer === undefined ? "no answer while the item ran" : wrong;
+      const pressed = answer?.pressed === true || answer?.pressed === 1;
+      return answer === undefined ? "no answer while the item ran" : !pressed && !mayBeOff(path) ? "it's greyed out" : wrong;
     });
     report(result);
-    if (result.outcome !== "pass" || /> (Print|Cast)/.test(path)) await start();
+    // What the next items would find different: a dialog, no sidebar, or a private window in front.
+    if (result.outcome !== "pass" || /> (Print|Cast|Hide Sidebar|Show Sidebar|New Incognito Window)$/.test(path)) await start();
   }
+} };
+// What some items do, and what others need before they turn on.
+const menuBarEffects: Group = { name: "menu bar items that do or need something", run: async (site, report) => {
+  const itemNamed = async (name: RegExp): Promise<string | undefined> => (await menuBarItem(name))?.path;
+  await start();
+  report(await watch("menu bar: Hide Sidebar hides it, and Show Sidebar brings it back", async () => {
+    (await openTab(`${site.url}/next`)).close();
+    const rows = async (): Promise<number> => ((await probe({ do: "sidebar" }))?.places as readonly unknown[] | undefined ?? []).length;
+    const before = await rows();
+    const [hide, show] = [/^View > Hide Sidebar/, /^View > Show Sidebar/];
+    await probe({ do: "focus" });
+    await probe({ do: "press", item: await itemNamed(hide) ?? "" });
+    if (await waitFor(async () => await itemNamed(show) !== undefined && await rows() < before / 2 ? true : undefined, 5) === undefined) return `the sidebar is still there (${await rows()} of ${before} rows)`;
+    await probe({ do: "press", item: await itemNamed(show) ?? "" });
+    return await waitFor(async () => await itemNamed(hide) !== undefined && await rows() >= before / 2 ? true : undefined, 5) === true ? undefined : `the sidebar didn't come back (${await rows()} of ${before} rows)`;
+  }));
+  await start();
+  report(await watch("menu bar: items that need something first turn on", async () => {
+    const page = await openTab(`${site.url}/next`);
+    const missing: string[] = [];
+    const nowOn = async (reason: string): Promise<void> => { missing.push(...(await stillOff(reason)).map((path) => `${path} (${reason})`)); };
+    await probe({ do: "focus" });
+    for (const step of ["one", "two"]) { await page.evaluate(`location.href='/menu?${step}';1`); await Bun.sleep(1300); }
+    await page.evaluate("history.back();1");
+    await nowOn("needs a page to go back or forward to");
+    await pressedItem("View > Zoom In");
+    await nowOn("needs a zoomed page");
+    await page.evaluate("input.focus();input.select();1");
+    await probe({ do: "focus", window: "Arc.BrowserWindow", type: "page" });
+    await nowOn("needs text in a field with the keyboard");
+    await pressedItem("Edit > Find > Find…");
+    await nowOn("needs the find bar");
+    (await openTab(`${site.url}/next?closed`)).close();
+    await probe({ do: "focus" });
+    await pressedItem("File > Archive Tab");
+    await nowOn("needs a closed tab");
+    await nowOn("needs an archived tab");
+    page.close();
+    const other = await openTab(`${site.url}/menu?split`);
+    await rightClick(other, "link", "Open Link in Split View");
+    other.close();
+    await nowOn("needs a split view");
+    return missing.length === 0 ? undefined : `still greyed out: ${missing.join(", ")}`;
+  }));
+  await start();
+  // Selected with the mouse: Arc isn't told about a selection that a page's script makes, whichever engine it runs on.
+  const selectWords = async (): Promise<string> => {
+    const page = await openTab(`${site.url}/menu`);
+    await probe({ do: "focus", window: "Arc.BrowserWindow", type: "page" });
+    const [left, right, y] = await page.evaluate("(()=>{const b=selection.getBoundingClientRect();return [b.left+1,b.right-1,b.y+b.height/2]})()") as readonly [number, number, number];
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: left, y, button: "left", clickCount: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: right, y, button: "left", buttons: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: right, y, button: "left", clickCount: 1 });
+    const selected = String(await page.evaluate("String(getSelection())"));
+    page.close();
+    return selected;
+  };
+  report(await watch("menu bar: Copy URL as Quote copies the selected text and the page's address", async () => {
+    const selected = await selectWords();
+    if (!selected.includes("selected")) return `the check selected "${selected}"`;
+    const off = await stillOff("needs selected text in the page");
+    if (off.length > 0) return `greyed out: ${off.join(", ")}`;
+    await probe({ do: "clipboard" });
+    if (!await pressedItem("Edit > Copy URL as Quote")) return "it wasn't pressed";
+    const copied = await waitFor(async () => { const text = String((await probe({ do: "clipboard" }))?.text ?? ""); return text === "" ? undefined : text; }, 5) ?? "";
+    return copied.includes(`"${selected}"`) && copied.includes(`${site.url}/menu`) ? undefined : `the clipboard has ${JSON.stringify(copied)}`;
+  }));
+  await start();
+  report(await watch("menu bar: Use Selection to Find searches for the selected text", async () => {
+    const selected = await selectWords();
+    if (!selected.includes("selected")) return `the check selected "${selected}"`;
+    // It's off until the find bar is open, with Arc's engine too.
+    if (!await pressedItem("Edit > Find > Find…")) return "the find bar didn't open";
+    await waitFor(async () => (await stillOff("needs the find bar")).length === 0 ? true : undefined, 5);
+    await probe({ do: "focus", window: "Arc.BrowserWindow", type: "page" });
+    const off = await stillOff("needs selected text in the page and the find bar");
+    if (off.length > 0) return `greyed out: ${off.join(", ")}`;
+    if (!await pressedItem("Edit > Find > Use Selection to Find")) return "it wasn't pressed";
+    const fields = async (): Promise<readonly string[]> => (((await probe({ do: "controls", window: "Arc.BrowserWindow" }, 10))?.windows ?? []) as readonly { readonly controls: readonly { readonly role: string; readonly value: string }[] }[]).flatMap((window) => window.controls).filter((control) => control.role === "AXTextField").map((control) => control.value);
+    return await waitFor(async () => (await fields()).some((value) => value.trim() === selected.trim()) ? true : undefined, 5) === true ? undefined : `the text fields have ${JSON.stringify(await fields())}, not "${selected}"`;
+  }));
+  await start();
+  report(await watch("menu bar: an incognito window turns off the same items as in Arc", async () => {
+    const turnedOn = async (): Promise<readonly string[]> => {
+      (await openTab(`${site.url}/next`)).close();
+      await probe({ do: "focus" });
+      return (((await probe({ do: "menuBar" }, 20))?.items ?? []) as readonly MenuItem[]).filter((item) => item.enabled).map((item) => item.path);
+    };
+    const normal = await turnedOn();
+    const missing = offInIncognito.filter((path) => !normal.includes(path));
+    if (missing.length > 0) return `off with a normal window too: ${missing.join(", ")}`;
+    if (!await pressedItem("File > New Incognito Window")) return "New Incognito Window is greyed out or missing";
+    if (await waitFor(async () => await tell("tell front window to get incognito") === "true" ? true : undefined, 6) === undefined) return "no incognito window came to the front";
+    const incognito = await turnedOn();
+    const off = normal.filter((path) => !incognito.includes(path));
+    const [more, less] = [off.filter((path) => !offInIncognito.includes(path)), offInIncognito.filter((path) => !off.includes(path))];
+    return more.length + less.length === 0 ? undefined : `also off: ${more.join(", ") || "none"}; still on: ${less.join(", ") || "none"}`;
+  }));
+  await start();
+  report(await watch("menu bar: Force Refresh loads the page again", async () => {
+    const page = await openTab(`${site.url}/next`);
+    const wrong = await loadsAgain(page, await itemNamed(/^View > Force Refresh/) ?? "Force Refresh");
+    page.close();
+    return wrong;
+  }));
 } };
 
 // Left out: feedback. It only works inside Chrome's feedback dialog, and reports an error in a Chrome tab too.
@@ -1290,6 +1437,39 @@ const copying: Group = { name: "Edit > Copy", run: async (site, report) => {
   await start();
 } };
 
+// Copies styled words in a page, then pastes them into a rich text field. Edit > Paste keeps the style, so the clipboard
+// has one to lose. The menu bar and the page's own menu reach the engine in different ways.
+const pasting: Group = { name: "Paste and Match Style", run: async (site, report) => {
+  const item = "Paste and Match Style";
+  const focus = async (): Promise<boolean> => await waitFor(async () => { const answer = await probe({ do: "focus", window: "Arc.BrowserWindow", type: "page" }); return answer?.focused === true || answer?.focused === 1 ? true : undefined; }, 5) === true;
+  const pasted = async (page: Page, paste: () => Promise<boolean>): Promise<string | undefined> => {
+    await page.evaluate("rich.innerHTML='';rich.focus();getSelection().collapse(rich,0);1");
+    if (!await focus()) return "the check can't put the keyboard in the page";
+    if (!await paste()) return "greyed out";
+    return await waitFor(async () => { const html = await page.evaluate("rich.innerHTML"); return typeof html === "string" && html !== "" && html !== "<br>" ? html : undefined; }, 3) ?? "nothing";
+  };
+  const ways: readonly (readonly [string, (page: Page) => Promise<boolean>])[] = [
+    [`Edit > ${item}`, async () => await pressedItem(`Edit > ${item}`)],
+    [`${item} in the page's menu`, async (page) => (await rightClick(page, "rich", item)).result === "pressed"],
+  ];
+  for (const [name, paste] of ways) {
+    await start();
+    await steadily(report, await watch(name, async () => {
+      const page = await openTab(`${site.url}/menu`);
+      await page.evaluate("document.body.insertAdjacentHTML('afterbegin','<section><b id=styled style=color:red>styled words</b></section><section id=rich contenteditable></section>');getSelection().selectAllChildren(styled);1");
+      await probe({ do: "clipboard" });
+      const copied = await focus() && await pressedItem("Edit > Copy");
+      await Bun.sleep(800);
+      const kept = copied ? await pasted(page, async () => await pressedItem("Edit > Paste")) : "nothing copied";
+      const matched = kept?.includes("red") === true ? await pasted(page, async () => await paste(page)) : undefined;
+      page.close();
+      if (matched === undefined) return `the check has no styled text to paste (${String(kept)})`;
+      return matched === "styled words" ? undefined : matched === "greyed out" ? "it's greyed out" : `it pasted: ${String(matched)}`;
+    }), async () => {});
+  }
+  await start();
+} };
+
 // Things Arc does only for a signed-in user, although they need no account. ArcMod turns them on (tools/patch-local-mode.ts).
 const withoutAccount: Group = { name: "Arc without an account", run: async (site, report) => {
   const menu = async (): Promise<readonly MenuItem[]> => ((await probe({ do: "menuBar" }))?.items ?? []) as readonly MenuItem[];
@@ -1479,12 +1659,13 @@ const shownPage = async (mark: string): Promise<Shown | undefined> => await wait
   return undefined;
 }, 10);
 const opened = { count: 0 };
+const pageOpened = async (mark: string): Promise<boolean> => await waitFor(async () => (await targets()).some((target) => target.type === "page" && target.url.endsWith(mark)) ? true : undefined, 6) === true;
 // Whether a click on a link for a new tab opens its page, wherever Arc puts it.
 const linkOpens = async (page: Page, press: (page: Page) => Promise<unknown>): Promise<boolean> => {
   const mark = `opened=${opened.count += 1}`;
   await page.evaluate(`link.href='/color/20c060?${mark}';link.target='_blank';link.rel='noopener';1`);
   await press(page);
-  return await waitFor(async () => (await targets()).some((target) => target.type === "page" && target.url.endsWith(mark)) ? true : undefined, 6) === true;
+  return await pageOpened(mark);
 };
 const clickLink = async (page: Page): Promise<void> => {
   const [x, y] = await page.evaluate("point('link')") as readonly [number, number];
@@ -1531,14 +1712,168 @@ const comingBack: Group = { name: "a tab after it opened something", run: async 
           await tell("close front window");
           await waitFor(async () => await browserWindows() === 1 ? true : undefined, 5);
         }
-        await probe({ do: "focus" });
-        await selectTab(await tell(`tell front window to get id of (first tab whose URL contains "/color/2040c0")`));
-        await Bun.sleep(1200);
+        await elsewhere();
         // Looked up again: the favorite left after a split is a new tab, and the old one is in the split.
         await selectTab(await tabId(place));
         return await pageAnswers(place);
       }), begin);
     }
+  }
+} };
+
+const elsewhere = async (): Promise<void> => {
+  await probe({ do: "focus" });
+  await selectTab(await tell(`tell front window to get id of (first tab whose URL contains "/color/2040c0")`));
+  await Bun.sleep(1200);
+};
+type Spot = { readonly x: number; readonly y: number; readonly text: string };
+// Presses an item in a tab's own menu in the sidebar. The rows there have no names, and a favorite has no text, so this
+// right-clicks where a tab can be, the tab's title first. Copy Link says which tab a menu belongs to.
+const sidebarItem = async (page: Page, mark: string, item: string): Promise<string | undefined> => {
+  const title = mark.replaceAll(/[^a-z]/g, "");
+  await page.evaluate(`document.title='${title}';1`);
+  await Bun.sleep(900);
+  const places = ((await probe({ do: "sidebar" }))?.places ?? []) as readonly Spot[];
+  const spots = [...places.filter((spot) => spot.text === title), ...places.filter((spot) => spot.text === ""), ...places.filter((spot) => spot.text !== "" && spot.text !== title)]
+    .filter((spot, index, all) => all.findIndex((other) => Math.abs(other.x - spot.x) < 8 && Math.abs(other.y - spot.y) < 8) === index);
+  const press = async (spot: Spot, name: string): Promise<boolean> => {
+    await probe({ do: "arm", item: name });
+    await probe({ do: "rightClick", x: spot.x, y: spot.y });
+    return await waitFor(async () => { const result = (await probe({ do: "contextMenu" }))?.result; return result === "pressed" || result === "missing" ? result : undefined; }, 2) === "pressed";
+  };
+  for (const spot of spots.slice(0, 20)) {
+    await probe({ do: "clipboard" });
+    if (!await press(spot, "Copy Link")) continue;
+    const link = await waitFor(async () => { const text = String((await probe({ do: "clipboard" }))?.text ?? ""); return text === "" ? undefined : text; }, 3);
+    if (link?.includes(mark) === true) return await press(spot, item) ? undefined : `${item} isn't in the tab's menu, or is greyed out`;
+  }
+  return "the check can't find the tab in the sidebar";
+};
+const pressedItem = async (item: string): Promise<boolean> => { const answer = await probe({ do: "press", item }); return answer?.pressed === true || answer?.pressed === 1; };
+// Whether a menu item loads the page again: what a script left in it is gone, and the same page is back, not an error.
+const loadsAgain = async (page: Page, item: string): Promise<string | undefined> => {
+  const text = await page.evaluate("window.before=1;document.body.innerText");
+  await probe({ do: "focus" });
+  if (!await pressedItem(item)) return `${item.replace(/^.*> /, "")} is greyed out or missing`;
+  const again = await waitFor(async () => await page.evaluate("typeof window.before+document.readyState+document.body.innerText") === `undefinedcomplete${String(text)}` ? true : undefined, 8);
+  return again === true ? undefined : "the page didn't load again";
+};
+const menuBarItem = async (name: RegExp): Promise<MenuItem | undefined> => (((await probe({ do: "menuBar" }, 20))?.items ?? []) as readonly MenuItem[]).find((item) => name.test(item.path));
+const splitPane = async (): Promise<string | undefined> => {
+  await probe({ do: "focus" });
+  return await waitFor(async () => (await menuBarItem(/^View > Close this Split Pane$/))?.enabled === true ? true : undefined, 6) === true ? undefined : "no split view opened";
+};
+// What a page or the person does with a tab, other than opening a link from its menu.
+const tabActions: readonly (readonly [string, (page: Shown, id: string, mark: string, place: TabPlace) => Promise<string | undefined>])[] = [
+  ["window.open", async (page, _id, mark) => { await page.evaluate(`window.open('/color/20c060?${mark}','_blank');1`); return await pageOpened(mark) ? undefined : "the page didn't open"; }],
+  ["window.open with a size", async (page, _id, mark) => { await page.evaluate(`window.open('/color/20c060?${mark}','sized','width=420,height=320');1`); return await pageOpened(mark) ? undefined : "the page didn't open"; }],
+  ["Command-click on a link", async (page, _id, mark) => {
+    await page.evaluate(`link.href='/color/20c060?${mark}';link.removeAttribute('target');1`);
+    const [x, y] = await page.evaluate("point('link')") as readonly [number, number];
+    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1, modifiers: 4 });
+    return await pageOpened(mark) ? undefined : "the page didn't open";
+  }],
+  ["a tab an extension opens", async (page, _id, mark) => {
+    const background = await worker();
+    const { answer } = await ask(background, `chrome.tabs.create({url:${JSON.stringify(`${new URL(page.target.url).origin}/color/20c060?${mark}`)}}).then(()=>0)`);
+    background.close();
+    return answer !== "0" ? `the extension got ${answer}` : await pageOpened(mark) ? undefined : "the page didn't open";
+  }],
+  ["a download", async (page, _id, mark) => {
+    await page.evaluate(`(()=>{const a=document.createElement('a');a.href='/file.zip?${mark}';a.download='';document.body.append(a);a.click()})()`);
+    const background = await worker();
+    const done = await waitFor(async () => (await ask(background, `chrome.downloads.search({}).then(d=>d.some(x=>x.url.endsWith('${mark}')&&x.state==='complete'))`)).answer === "true" ? true : undefined, 10);
+    background.close();
+    return done === true ? undefined : "nothing was downloaded";
+  }],
+  ["Refresh the Page", async (page) => await loadsAgain(page, "View > Refresh the Page")],
+  // Not AppleScript's close, which takes a favorite or pinned tab out of the sidebar.
+  ["Close Tab", async (page) => {
+    await probe({ do: "focus" });
+    if (!await pressedItem("File > Close Tab")) return "Close Tab is greyed out or missing";
+    return await waitFor(async () => { const target = (await targets()).find(({ id }) => id === page.target.id); return target === undefined || !await isVisible(target) ? true : undefined; }, 8) === true ? undefined : "its page is still on screen";
+  }],
+  // Arc's own items, so what they do to the tab is what a person gets.
+  ["Add Split View in the menu bar", async () => {
+    await probe({ do: "focus" });
+    return await pressedItem("View > Add Split View") ? await splitPane() : "Add Split View is greyed out or missing";
+  }],
+  ["Add Split View in the sidebar", async (page, _id, _mark, place) => await sidebarItem(page, markOf(place), "Add Split View") ?? await splitPane()],
+];
+// Closing a normal tab archives it, so there is nothing to come back to. In a favorite's or pinned tab's own menu, Add Split
+// View does nothing, with Arc's own engine too.
+const fits = (action: string, place: TabPlace): boolean => place[1] === "unpinned" ? action !== "Close Tab" : action !== "Add Split View in the sidebar";
+const working: Group = { name: "a tab after it did something", run: async (site, report) => {
+  for (const place of tabPlaces) {
+    const begin = async (): Promise<void> => {
+      await withPlaces(site);
+      if (place[1] === "unpinned") (await openTab(`${site.url}/menu?${markOf(place)}`)).close();
+    };
+    for (const [name, act] of tabActions.filter(([action]) => fits(action, place))) {
+      // A window or a preview that one action leaves open would be in the way of the next.
+      await begin();
+      await steadily(report, await watch(`${place[0]}: ${name}, go to another tab and come back`, async () => {
+        const id = await tabId(place);
+        if (id === "") return `there is no ${place[0]}`;
+        await selectTab(id);
+        const page = await shownPage(markOf(place));
+        if (page === undefined) return `the ${place[0]}'s page isn't on screen`;
+        const wrong = await act(page, id, `did=${opened.count += 1}`, place);
+        page.close();
+        if (wrong !== undefined) return wrong;
+        await Bun.sleep(1000);
+        await elsewhere();
+        await selectTab(await tabId(place));
+        return await pageAnswers(place);
+      }), async () => {});
+    }
+  }
+} };
+
+// Arc copies a tab by asking the engine for a copy of its page. Not covered, because the probe can't reach them: Reload
+// into a new tab, and a page picked from the history menu of the Back button.
+const copies: Group = { name: "a copy of a tab", run: async (site, report) => {
+  const idsOf = async (mark: string): Promise<readonly string[]> => {
+    const reply = await probe({ do: "script", source: `tell application id "${bundleId}" to tell front window to get id of every tab whose URL contains "${mark}"` }, 8);
+    return Array.isArray(reply?.list) ? reply.list.map(String) : [];
+  };
+  const copied = async (mark: string, before: number, seconds: number): Promise<boolean> => await waitFor(async () => (await idsOf(mark)).length > before ? true : undefined, seconds) === true;
+  const duplicate = async (page: Page, mark: string, before: number): Promise<boolean> => await sidebarItem(page, mark, "Duplicate") === undefined && await copied(mark, before, 5);
+  const withCommand = async (name: string): Promise<boolean> => (await probe({ do: "navigationButton", name, command: true }))?.clicked === true;
+  const ways: readonly (readonly [string, (page: Page, mark: string, before: number) => Promise<boolean>])[] = [
+    ["Duplicate in the sidebar", duplicate],
+    ["Back with Command", async (_page, mark, before) => await withCommand("goBackButton") && await copied(mark, before, 5)],
+    ["Forward with Command", async (_page, mark, before) => await withCommand("goForwardButton") && await copied(mark, before, 5)],
+  ];
+  for (const place of tabPlaces.filter(([name]) => name !== "pinned tab in a folder")) for (const [name, copy] of ways) {
+    const mark = markOf(place);
+    await withPlaces(site);
+    if (place[1] === "unpinned") (await openTab(`${site.url}/menu?${mark}`)).close();
+    report(await watch(`${place[0]}: ${name}`, async () => {
+      await selectTab(await tabId(place));
+      const page = await shownPage(mark);
+      if (page === undefined) return `the ${place[0]}'s page isn't on screen`;
+      if (name !== "Duplicate in the sidebar") {
+        for (const step of ["two", "three"]) { await page.evaluate(`location.href='/menu?${step}&${mark}';1`); await Bun.sleep(1300); }
+        if (name.startsWith("Forward")) { await page.evaluate("history.back();1"); await Bun.sleep(1300); }
+      }
+      const original = page.target.id;
+      const before = (await idsOf(mark)).length;
+      const made = await copy(page, mark, before);
+      page.close();
+      if (!made) return "no copy was made";
+      await Bun.sleep(1500);
+      const wrong: string[] = [];
+      for (const id of await idsOf(mark)) {
+        await selectTab(id);
+        await Bun.sleep(1200);
+        const which = (await shownPage(mark))?.target.id === original ? "the first page" : "the copy";
+        const answer = await pageAnswers(place);
+        if (answer !== undefined) wrong.push(`${which}: ${answer}`);
+      }
+      if (wrong.length > 0) return `after the copy, ${wrong.join("; ")}`;
+      return undefined;
+    }));
   }
 } };
 
@@ -1646,7 +1981,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, copying, screens, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions];
+export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, withoutAccount, copying, pasting, screens, contextMenus, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

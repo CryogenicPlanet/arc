@@ -5,7 +5,7 @@
 // ArcMod with another engine, so an engine that hasn't passed can't be installed by accident.
 import { flagValue, finalApp, runningAt } from "../build-paths";
 import { groups, withSite } from "./checks";
-import { appChanges, cleanUp, engineId, pagesWithoutWindow, waitFor } from "./harness";
+import { appChanges, cleanUp, engineId } from "./harness";
 import { excuse } from "./known";
 import { extensionAnswers, saveResults, type Result } from "./results";
 
@@ -32,9 +32,6 @@ try {
     for (const group of selected) {
       console.log(`\n## ${group.name}`);
       await group.run(site, report).catch((error: unknown) => report({ name: group.name, outcome: "wrong", detail: `stopped early: ${error instanceof Error ? error.message : String(error)}` }));
-      // Whatever the group did, no page may be left on screen without a window. The engine takes a moment to fix one.
-      const settled = await waitFor(async () => (await pagesWithoutWindow()).length === 0 ? true : undefined, 3);
-      report({ name: `${group.name}: every page on screen belongs to a window`, outcome: settled === true ? "pass" : "wrong", detail: settled === true ? "" : `none owns ${(await pagesWithoutWindow()).join(", ")}` });
     }
   });
 } finally {

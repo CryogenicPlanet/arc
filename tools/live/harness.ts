@@ -91,10 +91,11 @@ export const attach = async (url: string, limit = 6000): Promise<Page> => {
   return { id: url, send, evaluate, logged: () => [...entries], close: () => socket.close() };
 };
 
-export const targets = async (): Promise<readonly Target[]> => {
+const pageList = async (): Promise<readonly Target[] | undefined> => {
   const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(6000) }).catch(() => undefined);
-  return response === undefined ? [] : await response.json() as readonly Target[];
+  return response === undefined ? undefined : await response.json() as readonly Target[];
 };
+export const targets = async (): Promise<readonly Target[]> => await pageList() ?? [];
 // Whether a page is on screen. One that isn't loaded doesn't answer.
 export const isVisible = async (target: Target): Promise<boolean> => {
   const page = await attach(target.webSocketDebuggerUrl).catch(() => undefined);
@@ -104,10 +105,19 @@ export const isVisible = async (target: Target): Promise<boolean> => {
 };
 // Chromium calls a page "page" if a browser window owns it, and "other" if none does. Such a page looks fine on screen,
 // but its links, page menu, shortcuts and full screen do nothing (SEV-2, 2026-12-22).
-export const pagesWithoutWindow = async (): Promise<readonly string[]> => {
-  const strangers = (await targets()).filter((target) => target.type === "other" && /^https?:/.test(target.url));
+const lostPages = async (): Promise<string | undefined> => {
+  const pages = await pageList();
+  if (pages === undefined) return "the app doesn't say which pages it has";
+  const strangers = pages.filter((target) => target.type === "other" && /^https?:/.test(target.url));
   const visible = await Promise.all(strangers.map(isVisible));
-  return strangers.filter((_, index) => visible[index]).map((target) => target.url);
+  const lost = strangers.filter((_, index) => visible[index]);
+  return lost.length === 0 ? undefined : `no window owns ${lost.map((target) => target.url).join(", ")}`;
+};
+// The engine takes a moment to give a page its window back. An app started without the port can't be asked.
+const debugging = { on: true };
+const lasting = async (): Promise<string | undefined> => {
+  if (!debugging.on || await waitFor(async () => await lostPages() === undefined ? true : undefined, 3) === true) return undefined;
+  return await lostPages();
 };
 export const browserPage = async (): Promise<Page> => {
   const version: unknown = await (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(6000) })).json();
@@ -183,6 +193,7 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
   await stop();
+  debugging.on = options.debuggingPort !== false;
   await freePort();
   if (options.keepData !== true) {
     rmSync(data, { recursive: true, force: true });
@@ -252,15 +263,18 @@ const lastError = (): string => {
   return line === undefined ? "" : `: ${line.slice(0, 220)}`;
 };
 // Runs one step and says whether the browser survived it. `check` looks at the result and returns what is wrong, if anything.
+// Every check also fails if it leaves a page on screen that no window owns.
 export const watch = async (name: string, step: () => Promise<string | undefined>): Promise<Result> => {
   const pid = processId();
   const reports = reportCount();
   const wrong = await step().catch((error: unknown) => `the check itself failed: ${error instanceof Error ? error.message : String(error)}`);
   await Bun.sleep(300);
+  if (pid === undefined) return { name, outcome: "crash", detail: wrong ?? "the app wasn't running, so this checked nothing" };
   if (processId() !== pid) return { name, outcome: "crash", detail: `the browser quit${lastError()}` };
   if (await probe({ do: "windows" }, 8) === undefined) return { name, outcome: processId() === pid ? "stuck" : "crash", detail: "the app stopped answering" };
   if (reportCount() > reports) return { name, outcome: "report", detail: `kept running, but Chromium reported an error${lastError()}${wrong === undefined ? "" : `; ${wrong}`}` };
-  return wrong === undefined ? { name, outcome: "pass", detail: "" } : { name, outcome: "wrong", detail: wrong };
+  const problem = wrong ?? await lasting();
+  return problem === undefined ? { name, outcome: "pass", detail: "" } : { name, outcome: "wrong", detail: problem };
 };
 
 // How many pixels of the window have this color; enough to see a sidebar icon.
