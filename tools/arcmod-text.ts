@@ -71,6 +71,53 @@ export const readReference = (reference: string): { readonly page: string; reado
 };
 
 const depth = (line: string): number => line.length - line.trimStart().length;
+// The names in the references of elements that aren't inside a frame. Usually that's one, but a page that comes back when
+// the agent goes back keeps the old name on the elements that had one, and gives new elements another.
+export const pageNames = (snapshot: string): ReadonlySet<string> => {
+  const names = new Set<string>();
+  const frame = { depth: Infinity };
+  for (const line of snapshot.split("\n")) {
+    const here = depth(line);
+    if (here > frame.depth) continue;
+    const [, role = "", , about = ""] = elementLine.exec(line) ?? [];
+    frame.depth = /- '?iframe$/.test(role) ? here : Infinity;
+    const [, name = ""] = / \[ref=(f\d+)?e\d+\]/.exec(about) ?? [undefined, undefined];
+    if (/ \[ref=/.test(about)) names.add(name);
+  }
+  return names;
+};
+// Which lines of Playwright's outline hold an element's own text, each with that element's reference. The text is on the
+// element's line, or on a line of its own under it if the element has more to show, such as a placeholder.
+const ownText = (lines: readonly string[]): ReadonlyMap<number, string> => {
+  const found = new Map<number, string>();
+  const around: { readonly depth: number; readonly reference: string | undefined }[] = [];
+  for (const [index, line] of lines.entries()) {
+    const here = depth(line);
+    while ((around.at(-1)?.depth ?? -1) >= here) around.pop();
+    const [, , , about = "", text = ""] = elementLine.exec(line) ?? [];
+    const [, reference] = / \[ref=((?:f\d+)?e\d+)\]/.exec(about) ?? [];
+    const owner = /^\s*- text: /.test(line) ? around.at(-1)?.reference : /^'?: ./s.test(text) ? reference : undefined;
+    if (owner !== undefined) found.set(index, owner);
+    around.push({ depth: here, reference });
+  }
+  return found;
+};
+// The frames in it that show nothing.
+export const emptyFrames = (snapshot: string): readonly string[] => [...snapshot.matchAll(/^\s*- '?iframe(?: "(?:[^"\\]|\\.)*")?(?: \[active\])? \[ref=((?:f\d+)?e\d+)\](?: \[cursor=pointer\])?'?$/gm)].map(([, reference = ""]) => reference);
+export const noteMissing = (snapshot: string, references: ReadonlySet<string>): string => snapshot.split("\n").map((line) => emptyFrames(line).some((reference) => references.has(reference))
+  ? `${line}: (what's in this frame is missing, because the page came back as it was; goto its address loads it anew)` : line).join("\n");
+export const withOwnText = (snapshot: string): readonly string[] => [...new Set(ownText(snapshot.split("\n")).values())];
+// Playwright's outline without what's filled in in these elements.
+export const hideText = (snapshot: string, references: ReadonlySet<string>): string => {
+  const lines = snapshot.split("\n");
+  const owners = ownText(lines);
+  return lines.map((line, index) => {
+    if (!references.has(owners.get(index) ?? "")) return line;
+    const hidden = "(filled in, hidden)";
+    if (/^\s*- text: /.test(line)) return line.replace(/- text: .*$/s, `- text: ${hidden}`);
+    return line.replace(elementLine, (_, role: string, name = "", about = "", text = "") => `${role}${name}${about}${text.startsWith("'") ? "'" : ""}: ${hidden}`);
+  }).join("\n");
+};
 // An element and what's in it.
 export const within = (lines: readonly string[], reference: string): readonly string[] => {
   const start = lines.findIndex((line) => line.includes(` [${reference}]`));

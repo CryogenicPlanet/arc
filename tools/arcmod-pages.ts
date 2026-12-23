@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Script } from "node:vm";
 import { chromium, type BrowserContext, type ConnectOverCDPTransport, type ConsoleMessage, type Locator, type Page, type Request } from "playwright-core";
 import { parseStep, type Operation, type Step, type Target } from "./arcmod-operations";
-import { changes, done, failed, find, focus, framesIn, outline, pageLetters, readReference, shorten, within, withoutReferences, type Answer } from "./arcmod-text";
+import { changes, done, failed, emptyFrames, find, focus, framesIn, hideText, noteMissing, outline, pageNames, pageLetters, readReference, shorten, within, withOwnText, withoutReferences, type Answer } from "./arcmod-text";
 import { ordinaryPage, isRecord, type Client, type Json, type TabProxy } from "./tab-proxy";
 
 export interface Pages {
@@ -33,6 +33,8 @@ const mostChanges = 6000;
 // Longer than any wait inside a step, for the ones that Playwright doesn't end by itself.
 const stepWithin = 40_000;
 const scriptWithin = 60_000;
+// How long a command has to say how far it got when its tab goes.
+const partingWithin = 2000;
 const mostSteps = 50;
 const mostNotes = 5;
 // For a title, an address or a note from the page.
@@ -42,12 +44,14 @@ interface Tab {
   readonly name: string;
   readonly page: Page;
   // The page it shows, as the agent last saw it: which load of it, the loads of all its frames and the letters for each
-  // of those, by Playwright's names for the frames, and the outline.
-  shown: { readonly load: string; readonly loads: ReadonlyMap<string, string>; readonly letters: ReadonlyMap<string, string>; readonly lines: readonly string[] } | undefined;
+  // of those, by Playwright's names for the frames, which of these names are the page's own, and the outline.
+  shown: { readonly load: string; readonly own: ReadonlySet<string>; readonly loads: ReadonlyMap<string, string>; readonly letters: ReadonlyMap<string, string>; readonly lines: readonly string[] } | undefined;
   // What the page's dialogs and the like were answered with, since the agent last heard.
   readonly notes: string[];
   // The work on it, one thing after another.
   queue: Promise<unknown>;
+  // When it's closed, by anyone.
+  readonly ended: PromiseWithResolvers<void>;
 }
 interface Browser { readonly context: BrowserContext; readonly proxy: TabProxy; readonly client: Client; readonly closed: () => void }
 
@@ -101,11 +105,15 @@ const checkedAddress = (address: string): string => {
   if (!ordinaryPage(full) || URL.parse(full) === null) throw new Problem(`${address} was refused: these tabs only open web pages, by http or https.`);
   return full;
 };
+// Asks the page itself: one that ArcMod brought back as it was never says that it has loaded. By the clock, because a
+// tab in the background draws no frames.
+const loaded = async (page: Page, limit: number): Promise<void> => { await page.waitForFunction("document.readyState === 'complete'", undefined, { timeout: limit, polling: 100 }).catch(() => undefined); };
 const load = async (page: Page, address: string): Promise<void> => {
   await page.goto(address, { waitUntil: "domcontentloaded" });
-  await page.waitForLoadState("load", { timeout: 5000 }).catch(() => undefined);
+  await loaded(page, 5000);
 };
 
+const closedTab = "the tab was closed, maybe by the user";
 // Why Playwright couldn't do something, in words.
 const explain = (error: unknown): Problem => {
   if (error instanceof Problem) return error;
@@ -120,14 +128,23 @@ const explain = (error: unknown): Problem => {
     [/element is not visible/, "it isn't visible"],
     [/not an <input>|not editable|not a <select>|Not a checkbox/i, "it isn't that kind of field"],
     [/did not find some options/, "it has no such option"],
-    [/Target page, context or browser has been closed|Target closed/, "the tab was closed"],
+    [/Target page, context or browser has been closed|Target closed/, closedTab],
     [/waiting for (?:getBy|locator)/, "nothing on the page fits"],
     [/Timeout \d+ms exceeded/, "it took too long"],
   ];
   const [, reason = "it didn't work"] = reasons.find(([pattern]) => pattern.test(text)) ?? [];
-  const said = text.split("\n").map((line) => line.trim()).filter((line) => line !== "" && line !== "Call log:");
+  // Playwright quotes an element with its attributes, which can include what's filled in.
+  const said = text.replaceAll(/<input\b.*\/>/g, "<input>").split("\n").map((line) => line.trim()).filter((line) => line !== "" && line !== "Call log:");
   return new Problem(reason, [...new Set([said[0] ?? "", ...said.slice(-5)])].map((line) => short(line)).join("\n"));
 };
+
+// A field for a password, also while the page shows what's in it, if it says what it's for.
+const passwordField = 'input[type="password" i], input[autocomplete~="current-password" i], input[autocomplete~="new-password" i]';
+
+// An element by Playwright's reference. Playwright looks for the frame with the name in it, and doesn't know the old name
+// of a page that came back. Behind another part of a selector it only looks in the page itself.
+const byReference = (page: Page, reference: string, own: ReadonlySet<string>): Locator =>
+  page.locator(`${own.has(/^f\d+/.exec(reference)?.[0] ?? "") ? ":root >> " : ""}aria-ref=${reference}`);
 
 // What our script in the page says about dialogs and links to other apps (answerDialogs in tools/tab-proxy.ts).
 const isNote = (message: ConsoleMessage): boolean => message.type() === "warning" && /dialogs aren't shown|was ignored: it opens another app/.test(message.text());
@@ -141,22 +158,22 @@ const asFunction = (code: string): string => {
   try { return String(new Script(forms[1] ?? "")); } catch (error) { throw new Problem(`The script doesn't parse: ${firstLine(error)}`); }
 };
 
-export const explained = (error: unknown): string => explain(error).message;
+export const explained = (error: unknown): { readonly message: string; readonly detail: string | undefined } => { const { message, detail } = explain(error); return { message, detail }; };
 
 export const createPages = ({ connect, folder, upload }: PagesOptions): Pages => {
   const state: { browser?: Browser | undefined; attaching?: Promise<Browser> | undefined } = {};
   const tabs = new Map<string, Tab>();
   // Tabs went with a lost connection, and the agent hasn't heard yet.
-  const gone = { tabs: "" };
+  const gone = { tabs: "", times: 0 };
   const counts = { tabs: 0, pages: 0, pictures: 0 };
 
   const adopt = (page: Page): Tab => {
     const known = [...tabs.values()].find((tab) => tab.page === page);
     if (known !== undefined) return known;
-    const tab: Tab = { name: `t${counts.tabs += 1}`, page, shown: undefined, notes: [], queue: Promise.resolve() };
+    const tab: Tab = { name: `t${counts.tabs += 1}`, page, shown: undefined, notes: [], queue: Promise.resolve(), ended: Promise.withResolvers<void>() };
     tabs.set(tab.name, tab);
     const note = (text: string): void => { if (tab.notes.length < mostNotes) tab.notes.push(short(text)); };
-    page.on("close", () => { tabs.delete(tab.name); });
+    page.on("close", () => { tabs.delete(tab.name); tab.ended.resolve(); });
     page.on("crash", () => { note("The page crashed. Reload it."); });
     page.on("console", (message) => { if (isNote(message)) note(message.text()); });
     // Listening keeps the Mac's own window for choosing files from opening.
@@ -177,6 +194,9 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
     return await state.attaching;
   };
 
+  // What a command says that ArcMod's end cut short.
+  const brokeOff = (): string => `ArcMod quit or the connection to it broke off${gone.tabs === "" ? "" : `, and ${gone.tabs} went with it`}`;
+  const startAgain = " Once ArcMod is open, start again with open.";
   const names = (): string => [...tabs.keys()].join(", ");
   const tabCalled = (name: string): Tab => {
     const tab = tabs.get(name);
@@ -210,27 +230,45 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
       // A page that's just being replaced can't answer.
       const lines = await lookOnce(tab).catch((error: unknown) => { if (error instanceof Error && /context was destroyed|because of a navigation/i.test(error.message)) return undefined; throw error; });
       if (lines !== undefined) return lines;
-      await tab.page.waitForLoadState("domcontentloaded").catch(() => undefined);
+      await loaded(tab.page, 5000);
     }
     throw new Problem("The page keeps loading anew, so it can't be read yet. Try again.");
   };
+  // Nobody needs a password from an outline, and it would stay in the agent's transcript. What can't be asked about any
+  // more counts as a password.
+  const hidePasswords = async (page: Page, snapshot: string, own: ReadonlySet<string>): Promise<string> => {
+    const filledIn = await Promise.all(page.frames().map(async (frame) => await inTime(frame.locator(passwordField).evaluateAll((fields: readonly { readonly value: string }[]) => fields.some(({ value }) => value !== ""))).catch(() => true)));
+    if (!filledIn.includes(true)) return snapshot;
+    const hidden = await Promise.all(withOwnText(snapshot).map(async (reference) => await inTime(byReference(page, reference, own).evaluate((element: { readonly matches: (selector: string) => boolean }, selector) => element.matches(selector), passwordField, { timeout: 2000 })).catch(() => true) ? [reference] : []));
+    return hideText(snapshot, new Set(hidden.flat()));
+  };
+  // Going back can bring back a page as it was. Playwright isn't told about its frames then, so it can't read them.
+  const markMissingFrames = async (page: Page, snapshot: string, own: ReadonlySet<string>): Promise<string> => {
+    const missing = await Promise.all(emptyFrames(snapshot).map(async (reference) => {
+      const frame = await inTime(byReference(page, reference, own).elementHandle({ timeout: 2000 }).then(async (element) => await element?.contentFrame())).catch(() => undefined);
+      return frame === null ? [reference] : [];
+    }));
+    return noteMissing(snapshot, new Set(missing.flat()));
+  };
   const lookOnce = async (tab: Tab): Promise<readonly string[] | undefined> => {
-    const loaded = async (): Promise<string> => String(await inTime(tab.page.evaluate(() => performance.timeOrigin)));
-    const before = await loaded();
-    const snapshot = await tab.page.ariaSnapshot({ mode: "ai", timeout: answerWithin });
+    const loadOf = async (): Promise<string> => String(await inTime(tab.page.evaluate(() => performance.timeOrigin)));
+    const before = await loadOf();
+    const raw = await tab.page.ariaSnapshot({ mode: "ai", timeout: answerWithin });
+    const own = pageNames(raw);
+    const snapshot = await markMissingFrames(tab.page, await hidePasswords(tab.page, raw, own), own);
     // A frame can load another page by itself, and Playwright then counts from 1 again. One that has moved on since the
     // outline was made doesn't know the reference any more, and is left without references.
     const frames = await Promise.all([...framesIn(snapshot)].map(async ([frame, reference]) => {
-      const load = await inTime(tab.page.locator(`aria-ref=${reference}`).evaluate(() => performance.timeOrigin, undefined, { timeout: 2000 })).catch(() => undefined);
+      const load = await inTime(byReference(tab.page, reference, own).evaluate(() => performance.timeOrigin, undefined, { timeout: 2000 })).catch(() => undefined);
       return load === undefined ? [] : [[frame, String(load)] as const];
     }));
-    if (await loaded() !== before) return undefined;
+    if (await loadOf() !== before) return undefined;
     const loads = new Map(frames.flat());
     // The same frame of another page isn't the same one.
     const known = tab.shown?.load === before ? tab.shown : undefined;
     const letters = new Map([...loads].map(([frame, load]) => [frame, known?.loads.get(frame) === load ? known.letters.get(frame) ?? "" : pageLetters(counts.pages++)] as const));
     const lines = outline(snapshot, letters);
-    tab.shown = { load: before, loads, letters, lines };
+    tab.shown = { load: before, own, loads, letters, lines };
     return lines;
   };
   const about = async (tab: Tab): Promise<string> => `${short(await inTime(tab.page.title()).catch(() => ""))}\n${short(tab.page.url(), 1000)}`.trim();
@@ -243,7 +281,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
     if (elsewhere !== undefined && elsewhere !== tab) throw new Problem(`${target.reference} is on ${elsewhere.name}, not on ${tab.name}. Use one do for each tab.`);
     if (reference === undefined || elsewhere === undefined) throw stale(target.reference);
     const [frame] = [...tab.shown?.letters ?? []].find(([, letters]) => letters === reference.page) ?? [];
-    const locator = tab.page.locator(`aria-ref=${frame ?? ""}e${reference.number}`);
+    const locator = byReference(tab.page, `${frame ?? ""}e${reference.number}`, tab.shown?.own ?? new Set());
     if (await inTime(locator.count().catch(() => 0)) !== 1) throw stale(target.reference);
     return locator;
   };
@@ -294,7 +332,8 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
       await work();
       await Bun.sleep(300);
     } finally { page.off("request", listen); }
-    if (requests.some((request) => request.isNavigationRequest() && request.frame() === page.mainFrame())) await page.waitForLoadState("load", { timeout: 10_000 }).catch(() => undefined);
+    if (page.isClosed()) return;
+    if (requests.some((request) => request.isNavigationRequest() && request.frame() === page.mainFrame())) await loaded(page, 10_000);
     const data = requests.filter((request) => ["xhr", "fetch", "script"].includes(request.resourceType()));
     if (data.length === 0) return;
     await Promise.race([Promise.all(data.map(async (request) => { await (await request.response())?.finished(); })).catch(() => undefined), Bun.sleep(4000)]);
@@ -309,8 +348,10 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
         // Nothing of a web page is in this one's errors.
         const page = await context.newPage().catch((error: unknown) => { throw new Problem(firstLine(error).replace(/^.*?Protocol error \([\w.]+\): /, "")); });
         const tab = adopt(page);
+        const { times } = gone;
         return await inTurn(tab, stop, async () => {
           try { await load(page, address); } catch (error) {
+            if (gone.times !== times || page.isClosed()) throw error;
             await page.close().catch(() => undefined);
             const { message, detail } = explain(error);
             return failed(`${operation.url} wasn't opened: ${message}.`, detail);
@@ -381,6 +422,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
     const before = tab.shown ?? (await look(tab), tab.shown);
     const address = tab.page.url();
     const known = new Set(tabs.keys());
+    const { times } = gone;
     tab.notes.splice(0);
     const progress: { done: number; problem?: Problem } = { done: 0 };
     await settled(tab.page, async () => {
@@ -391,9 +433,13 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
       }
     });
     const { problem } = progress;
+    const lost = gone.times !== times;
+    const reason = lost ? brokeOff() : problem?.message.replace(/\.$/, "") ?? "";
     const says = problem === undefined ? `${tab.name}: did ${steps.length === 1 ? "it" : `all ${steps.length} steps`}.`
-      : `${tab.name}: step ${progress.done + 1} of ${steps.length}, "${written[progress.done] ?? ""}", failed: ${problem.message.replace(/\.$/, "")}.${progress.done === 0 ? "" : ` The ${progress.done === 1 ? "step" : `${progress.done} steps`} before it ${progress.done === 1 ? "was" : "were"} done.`}`;
+      : `${tab.name}: step ${progress.done + 1} of ${steps.length}, "${written[progress.done] ?? ""}", failed: ${reason}.${progress.done === 0 ? "" : ` The ${progress.done === 1 ? "step" : `${progress.done} steps`} before it ${progress.done === 1 ? "was" : "were"} done.`}`;
     const answer = problem === undefined ? done : failed;
+    if (lost) return { outcome: "not connected", says: `${says}${problem === undefined ? ` Then ${reason}.` : ""}${startAgain}` };
+    if (reason === closedTab) return failed(says);
     if (!tabs.has(tab.name)) return answer(`${says} The tab is closed now.`, problem?.detail);
     const lines = await look(tab);
     const opened = [...tabs.values()].filter(({ name }) => !known.has(name));
@@ -413,27 +459,35 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
   };
 
   const inTurn = (tab: Tab, stop: AbortSignal, work: () => Promise<Answer>): Promise<Answer> => {
-    const next = tab.queue.then(async () => { if (stop.aborted) throw new Problem("the command was stopped"); return await work(); });
+    const next = tab.queue.then(async () => { if (stop.aborted) throw new Problem("the command was stopped"); 
+      const parted = tab.ended.promise.then(async () => { await Bun.sleep(partingWithin); throw new Problem(closedTab); });
+      return await Promise.race([work(), parted]);
+    });
     tab.queue = next.catch(() => undefined);
     return next;
   };
 
   return {
     run: async (operation, stop) => {
+      const { times } = gone;
       try {
         // A tab that was lost with its connection isn't there, so only opening one asks for a connection.
         return await run(operation, stop);
       } catch (error) {
         if (error instanceof NotConnected) return { outcome: "not connected", says: error.message };
+        if (gone.times !== times) return { outcome: "not connected", says: `${operation.name} failed: ${brokeOff()}.${startAgain}` };
         const { message, detail } = explain(error);
         return failed(/[.!?]$/.test(message) ? message : `${operation.name} failed: ${message}.`, detail);
       }
     },
     lost: () => {
-      state.browser?.closed();
+      const { browser: open } = state;
       state.browser = undefined;
       if (tabs.size > 0) gone.tabs = names();
+      gone.times += 1;
+      for (const { ended } of tabs.values()) ended.resolve();
       tabs.clear();
+      open?.closed();
     },
     leave: async () => {
       const { browser: open } = state;

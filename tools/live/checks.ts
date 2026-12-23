@@ -2444,6 +2444,66 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     const uploaded = await say(one, "do", "t1", 'upload button "File" note.txt', "wait from the project");
     return uploaded.includes("did all 2 steps") ? await disturbed() : `the upload answered ${uploaded.slice(0, 400)}`;
   }));
+  report(await watch("arcmod: what's in a password field stays out of the outline, the changes and the errors", async () => {
+    const old = `<label>Old <input type=password value=first-secret></label>`;
+    await say(one, "script", "t1", `document.body.innerHTML = ${JSON.stringify(`<label>New <input type=password id=field placeholder="At least 8"></label>${old}${old}<label>Shown <input autocomplete=current-password value=third-secret></label>`)}`);
+    const page = await say(one, "read", "t1");
+    const filled = await say(one, "do", `fill ${find(page, 'textbox "New"')} second-secret`);
+    const unclear = await say(one, "do", "t1", 'fill textbox "Old" x');
+    const answers = `${page}${filled}${unclear}${await say(one, "read", "t1")}`;
+    if (/first-secret|second-secret|third-secret/.test(answers)) return `it's in: ${answers.slice(0, 1200)}`;
+    if (page.split("(filled in, hidden)").length !== 4 || !filled.includes("(filled in, hidden)") || !unclear.includes("several elements fit")) return `it answered ${answers.slice(0, 1200)}`;
+    return (await say(one, "script", "t1", "field.value")).includes("second-secret") ? await disturbed() : "the field wasn't filled in";
+  }));
+  report(await watch("arcmod: a frame that going back leaves out is named", async () => {
+    await say(one, "do", "t1", `goto ${site.url}/form?back`);
+    await say(one, "script", "t1", `document.body.innerHTML = '<iframe src="/next?inner"></iframe><button onclick="this.textContent=1+1">Add</button>'`);
+    await say(one, "do", "t1", "wait 1s");
+    const before = await say(one, "read", "t1");
+    if (!/- iframe \[[a-z]+\d+\]:\n/.test(before) || before.includes("is missing")) return `the frame isn't in the outline to begin with: ${before.slice(0, 400)}`;
+    const back = await say(one, "do", "t1", `goto ${site.url}/form?second`, "back");
+    if (!back.includes("what's in this frame is missing")) return `after back it answered ${back.slice(0, 500)}`;
+    // The page is as it was, so what the agent knew of it still holds.
+    const added = await say(one, "do", `click ${find(before, 'button "Add"')}`);
+    if (!added.includes('button "2"')) return `a reference from before answered ${added.slice(0, 400)}`;
+    if (find(await say(one, "read", "t1"), 'button "2"') === "none") return "the page has no references after going back";
+    await say(one, "do", "t1", `goto ${site.url}/form?second`);
+    return await disturbed();
+  }));
+  report(await watch("arcmod: closing its tab in the middle of a command ends the command", async () => {
+    const [, name = "none"] = /^Opened (t\d+)/.exec(await say(one, "open", `${site.url}/form?closing`)) ?? [];
+    const waiting = one.run(["do", name, "wait 1s", "wait Never there", "press Tab"]);
+    await Bun.sleep(2000);
+    const began = performance.now();
+    await tell('tell (first tab of front window whose URL contains "?closing") to close');
+    const { code, said } = await waiting;
+    if (performance.now() - began > 5000) return `it took ${Math.round(performance.now() - began)} ms`;
+    if (code !== 1 || !said.includes("step 2 of 3") || !said.includes("the tab was closed, maybe by the user")) return `it answered ${said.slice(0, 400)}`;
+    const next = await say(one, "read", name);
+    if (!next.includes(`There is no tab ${name}`)) return `the next command answered ${next.slice(0, 300)}`;
+    return await shown("?second") ? await disturbed() : "another tab went with it";
+  }));
+  report(await watch("arcmod: the same over MCP, with a question of its own", async () => {
+    const call = (id: number, name: string, given: Message): Message => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: given } });
+    const talking = one.run(["mcp"], { messages: [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "check", version: "1" } } },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      call(3, "open", { url: `${site.url}/form?mcp` }),
+      call(4, "script", { code: `document.body.innerHTML = ${JSON.stringify(shop)}` }),
+      call(5, "do", { steps: ['fill textbox "Name" Ada', 'click button "Save"', "wait Saved"] }),
+      call(6, "shot", {}),
+      call(7, "tabs", {}),
+    ] });
+    const wrong = await answerRemoteDebugging("Allow");
+    if (wrong !== undefined) return wrong;
+    const answers = (await talking).said.trim().split("\n");
+    const [, , , , done = "", picture = "", tabs = ""] = answers;
+    if (!done.includes("did all 3 steps") || !done.includes("Saved Ada")) return `do answered ${done.slice(0, 400)}`;
+    if (!/"type":"image","mimeType":"image\/png","data":"iVBOR/.test(picture)) return `shot answered ${picture.slice(0, 300)}`;
+    if (!tabs.includes("?mcp") || tabs.includes("?second")) return `tabs answered ${tabs.slice(0, 300)}`;
+    if (await waitFor(async () => await shown("?mcp") ? undefined : true, 8) === undefined) return "its tab stayed after the server ended";
+    return await disturbed();
+  }));
   report(await watch("arcmod: another agent is asked for by itself, and neither sees the other's tabs or yours", async () => {
     const opening = say(two, "open", `${site.url}/form?two`);
     const wrong = await answerRemoteDebugging("Allow");
@@ -2459,6 +2519,30 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     one.child.kill("SIGKILL");
     if (await waitFor(async () => await shown("?second") || await shown("?popup") ? undefined : true, 8) === undefined) return `its tabs stayed: ${(await pages()).map((page) => page.url).join(" ")}`;
     return await shown("?yours") ? await disturbed() : "your tab went with it";
+  }));
+  report(await watch("arcmod: quitting ArcMod in the middle of a command ends the command, and the next open works", async () => {
+    await say(two, "open", `${site.url}/form?quitting`);
+    const waiting = two.run(["do", "wait 1s", "wait Never there"]).then((answer) => ({ ...answer, at: performance.now() }));
+    await Bun.sleep(2000);
+    if (!await quit()) return "ArcMod didn't quit";
+    const quitAt = performance.now();
+    const { code, said, at } = await waiting;
+    if (at - quitAt > 4000) return `the command ended ${Math.round(at - quitAt)} ms after ArcMod`;
+    if (code !== 2 || !said.includes("step 2 of 2") || !said.includes("ArcMod quit or the connection to it broke off")) return `it answered ${said.slice(0, 400)}`;
+    const closed = await two.run(["open", `${site.url}/form?quitting`]);
+    if (closed.code !== 2 || !closed.said.includes("isn't open")) return `with ArcMod closed, open answered ${closed.said.slice(0, 300)}`;
+    rmSync(portFile, { force: true });
+    await start({ keepData: true, debuggingPort: false });
+    if (await waitFor(() => existsSync(portFile) || undefined, 10) === undefined) return "remote debugging didn't come back";
+    const opening = say(two, "open", `${site.url}/form?again`);
+    const wrong = await answerRemoteDebugging("Allow");
+    if (wrong !== undefined) return wrong;
+    const opened = await opening;
+    if (!opened.startsWith("Opened t") || !opened.includes("?again")) return `the next open answered ${opened.slice(0, 300)}`;
+    const holders = (): string => output(["pgrep", "-f", `arcmod.ts --hold --owner=.*"id":${two.child.pid},`]);
+    if (holders().split("\n").length !== 1) return `there are several holders: ${holders()}`;
+    two.child.kill("SIGKILL");
+    return await waitFor(() => holders() === "" ? true : undefined, 8) === undefined ? "its holder is still running" : undefined;
   }));
   two.child.kill("SIGKILL");
   observer.close();

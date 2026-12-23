@@ -79,15 +79,21 @@ if (import.meta.main) {
     if (!isRecord(request) || !Array.isArray(request.command)) continue;
     const command = request.command.map(String);
     void (async () => {
-      // An MCP server, which an agent starts without a shell: the messages go in, and it ends when each has its answer.
+      // An MCP server, which an agent starts without a shell: each message goes in when the one before has its answer.
       if (Array.isArray(request.messages)) {
         const server = Bun.spawn(command, { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
-        server.stdin.write(request.messages.map((message) => `${JSON.stringify(message)}\n`).join(""));
-        server.stdin.flush();
         const parts: string[] = [];
+        const messages = [...request.messages];
+        const next = (): boolean => {
+          if (messages.length === 0) return false;
+          server.stdin.write(`${JSON.stringify(messages.shift())}\n`);
+          server.stdin.flush();
+          return true;
+        };
+        next();
         for await (const chunk of server.stdout.pipeThrough(new TextDecoderStream())) {
           parts.push(chunk);
-          if (parts.join("").split("\n").length > request.messages.length) break;
+          if (chunk.endsWith("\n") && !next()) break;
         }
         void server.stdin.end();
         process.stdout.write(`${JSON.stringify({ id: request.id, code: await server.exited, said: parts.join("") })}\n`);

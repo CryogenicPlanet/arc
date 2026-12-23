@@ -46,6 +46,8 @@ arcmod mcp      ─┘                       └ tools/tab-proxy.ts    ┘
   runs in the holder.
 - **Uploads** come from the folder the agent's process is in, which macOS tells, not from the folder of the command, which
   the agent could change.
+- **When ArcMod quits or a tab is closed** in the middle of a command, the command ends within a few seconds, says which
+  step it was at, and says which of the two happened. The holder stays for the session, so the next `open` connects anew.
 - **What a page says** can't pass for ours. Titles, names and texts stay between the marks. Something in a page that looks
   like a reference (`Close [a5]`) gets round brackets, and a frame that loads another page gets new letters. Hidden
   characters go, and so does everything after 200,000 characters.
@@ -62,18 +64,23 @@ work, `arcmod-text.ts` shapes what the agent reads and `arcmod-session.ts` finds
 - Two conversations of one Codex process are told apart by a number they pass along. One that lies about it on purpose
   can reach the other's holder. Subagents of one Claude Code session share its tabs.
 - If the holder itself is killed, its tabs stay open.
-- After `back`, a page can return just as it was, but the outline then leaves out what's in its frames.
-- An outline shows what's in a password field, if the page can see it. So can a script.
+- After `back`, ArcMod can bring a page back just as it was. Playwright forgets the page's frames then and isn't told about
+  them again, so the outline says that their content is missing. `goto` with the page's address loads it anew.
+- Outlines, changes and errors only say that a password field is filled in. That covers fields of the type `password`, and
+  those that say they're for one while the page shows it. A script can still read them, and a page can write a password
+  somewhere else.
 - Codex's sandbox may stop commands from reaching the socket. Not tried. The MCP server runs outside the sandbox.
 - After `git pull`, a running holder keeps the old code until its session ends.
 - A program that runs detached (`nohup … &`, then the shell ends) has no agent above it, and is refused.
 
 ## Tested
 
-2026-12-23, in a validation build with the engine of the coming release: the 8 checks of the live group "arcmod command",
-the 22 of "Playwright in your browser", which shares the start-up code, and about 35 commands by hand on a local page,
-example.com and Wikipedia. Not tried: Claude Code or Codex themselves, Codex's sandbox, a page that needs a login, and
-ArcMod quitting or crashing in the middle of a command.
+2026-12-23, in a validation build with Arc Engine a4446f38, which the last full run before v0.3.0 tested: the 13 checks of
+the live group "arcmod command", the 22 of
+"Playwright in your browser", which shares the start-up code, about 35 commands by hand on a local page, example.com and
+Wikipedia, and the same walk over MCP with the official MCP client (`@modelcontextprotocol/sdk`) on the local page. Not
+tried: Claude Code or Codex themselves, Codex's sandbox, a page that needs a login, and ArcMod crashing, as opposed to
+quitting, in the middle of a command.
 
 ## `here`: the person's own tab (designed, not built)
 

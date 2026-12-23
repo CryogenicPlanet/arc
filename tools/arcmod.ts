@@ -74,7 +74,11 @@ const hold = async (owner: Owner, standIn: boolean): Promise<void> => {
     // The setting counts in the middle of a command too.
     const off = Promise.withResolvers<Answer>();
     const watching = setInterval(() => { if (!agentToolsEnabled(identity.bundleId)) off.resolve({ outcome: "not connected", says: turnedOff }); }, 500);
-    try { return await Promise.race([pages.run(operation, stop), off.promise]); } finally { clearInterval(watching); }
+    try {
+      const answer = await Promise.race([pages.run(operation, stop), off.promise]);
+      // A command can notice that its tabs are closing before this does.
+      return answer.outcome !== "done" && !agentToolsEnabled(identity.bundleId) ? { outcome: "not connected", says: turnedOff } : answer;
+    } finally { clearInterval(watching); }
   });
   const end = async (): Promise<never> => {
     state.ending ??= disconnect();

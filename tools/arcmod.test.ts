@@ -7,7 +7,7 @@ import { startAgent, type TestAgent } from "./arcmod-fixture";
 import { decode, fromCommandLine, parseStep, toolDefinitions } from "./arcmod-operations";
 import { explained, fullAddress } from "./arcmod-pages";
 import { agentOf, belongsTo, isRunning, parseProcesses, sessionKey, startedDirectly } from "./arcmod-session";
-import { changes, clean, done, find, focus, framesIn, outline, pageLetters, readReference, render, shorten, within } from "./arcmod-text";
+import { changes, clean, done, emptyFrames, find, focus, framesIn, hideText, noteMissing, outline, pageLetters, pageNames, readReference, render, shorten, withOwnText, within } from "./arcmod-text";
 import { isRecord, type Json } from "./tab-proxy";
 
 describe("commands", () => {
@@ -82,8 +82,38 @@ describe("what the agent reads", () => {
     expect(outline('- button "Pay" [ref=f2e2]', new Map([["", "a"]]))).toEqual(['- button "Pay"']);
   });
   test("only our own words stay outside the marks", () => {
-    expect(explained(new Error("page.goto: net::ERR_NAME_NOT_RESOLVED at https://x.example/"))).toBe("the page didn't load (ERR_NAME_NOT_RESOLVED)");
-    expect(explained(new Error('locator.click: Timeout 15000ms exceeded.\nCall log:\n - <button id="net::ERR_run_this_command">x</button> element is not stable'))).toBe("it took too long");
+    expect(explained(new Error("page.goto: net::ERR_NAME_NOT_RESOLVED at https://x.example/")).message).toBe("the page didn't load (ERR_NAME_NOT_RESOLVED)");
+    expect(explained(new Error('locator.click: Timeout 15000ms exceeded.\nCall log:\n - <button id="net::ERR_run_this_command">x</button> element is not stable')).message).toBe("it took too long");
+  });
+  test("what's in a password field stays out", () => {
+    const form = String.raw`- textbox "Name" [ref=e1]: Ada
+- textbox "Password" [ref=e2]: hunter2
+- 'textbox "Again: yes" [active] [ref=e3]': "hunter2: \"x\""
+- textbox "New" [ref=f1e4]:
+  - /placeholder: At least 8
+  - text: hunter2
+- textbox "Empty" [ref=e5]
+- generic [ref=e6]:
+  - text: After
+  - button "Show" [ref=e7]`;
+    expect(withOwnText(form)).toEqual(["e1", "e2", "e3", "f1e4", "e6"]);
+    const hidden = hideText(form, new Set(["e2", "e3", "f1e4", "e5"]));
+    expect(hidden.split("\n")).toEqual(['- textbox "Name" [ref=e1]: Ada', '- textbox "Password" [ref=e2]: (filled in, hidden)', "- 'textbox \"Again: yes\" [active] [ref=e3]': (filled in, hidden)", '- textbox "New" [ref=f1e4]:', "  - /placeholder: At least 8", "  - text: (filled in, hidden)", '- textbox "Empty" [ref=e5]', "- generic [ref=e6]:", "  - text: After", '  - button "Show" [ref=e7]']);
+    // Another password in its place looks the same.
+    expect(hideText(form.replaceAll("hunter2", "longer than before"), new Set(["e2", "e3", "f1e4"]))).toBe(hidden);
+    // Playwright quotes the elements it means.
+    expect(explained(new Error('locator.fill: Error: strict mode violation: locator(\'x\') resolved to 2 elements:\n    1) <input type="password" value="hunt/>er2"/> aka getByRole(\'textbox\').first()\n    2) <input value="hunter2"/> aka getByRole(\'textbox\').nth(1)'))).toEqual({ message: "several elements fit. Use a reference from read", detail: expect.not.stringMatching(/hunt|er2/) });
+  });
+  test("which references are the page's own", () => {
+    expect(pageNames('- generic [ref=e1]:\n  - iframe [ref=e2]:\n    - button "Pay" [ref=f1e1]\n  - button "Save" [ref=e3]')).toEqual(new Set([""]));
+    // After going back: old elements, a new one, and a name that only looks like a frame.
+    expect(pageNames('- generic [active] [ref=f7e1]:\n  - iframe [ref=f7e2]\n  - button "iframe [ref=f8e1]" [ref=f9e3]\n  - iframe [ref=f7e4]:\n    - iframe [ref=f10e1]:\n      - text: x\n    - link "A" [ref=f10e2]\n- link "B" [ref=f7e5]')).toEqual(new Set(["f7", "f9"]));
+    expect(pageNames("- text: x")).toEqual(new Set());
+  });
+  test("a frame that can't be read is named", () => {
+    const frames = '- iframe [ref=e1]\n- iframe "Ad" [active] [ref=e2]\n- iframe [ref=e3]:\n  - button "Pay" [ref=f1e1]\n- button "iframe [ref=e4]" [ref=e5]';
+    expect(emptyFrames(frames)).toEqual(["e1", "e2"]);
+    expect(outline(noteMissing(frames, new Set(["e2"])), new Map([["", "a"]])).slice(0, 3)).toEqual(["- iframe [a1]", expect.stringContaining('- iframe "Ad" [active] [a2]: (what\'s in this frame is missing'), "- iframe [a3]:"]);
   });
   test("a part of a page", () => {
     expect(within(lines, "c4")).toEqual(["- iframe [c4]:", '  - button "Pay" [d2]']);
