@@ -30,7 +30,7 @@ Our older tests only opened Developer Tools for an extension, which always gets 
 
 - **Done, in the next version:** the tools dock right, left, or at the bottom, or open in their own window, and remember which. Device mode works, and Inspect Elements needs one press.
 - **Done, in the next version:** when an extension moves a tab, its tools follow it.
-- **Done, not tested yet:** in Little Arc, the tools get their own window, as in Arc.
+- **Done, in the next version:** in Little Arc, the tools get their own window, as in Arc.
 
 ## Structural fixes
 
