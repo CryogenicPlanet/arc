@@ -26,6 +26,8 @@ const everyMenuCheck = "menu bar and Dock menu with a normal tab selected: nothi
 const everyClickCheck = "right-clicking everything with a normal tab selected: nothing is greyed out without a reason";
 const enabled = "the item isn't greyed out; what it does is only checked where another line says so";
 const pressed = "the item runs and no dialog, stray window or crash follows";
+// Arc asks for the flag each time it looks at the item (0x10031312c). Seen off with both engines on 2026-12-23.
+const cycleTab = none("ArcMod allows it", "hidden, without a key and off, because Arc's remote flag linear-tab-switcher-enabled is off without an account");
 const internal = "Arc's own message between two parts of the app after the press, not a second way in";
 
 // Routes of "same result by every route" name their way in themselves.
@@ -48,6 +50,7 @@ const menuBar = (item: EntryPoint): Cover => {
   if (title === "Quit Arc") return covered("no", "Quit asks first", "the question shows");
   if (title === "Set as Default Browser") return covered("ArcMod allows it", "Set as Default Browser can be chosen", "the item isn't greyed out; choosing it would change the Mac");
   if (title.endsWith("Trace")) return none("needs Arc's servers", "records a trace for Arc's developers; its state only exists for a signed-in user");
+  if (/^cycleTab(Forward|Backward):$/.test(item.route)) return cycleTab;
   if (item.route === "resetTab:") return covered(account, `only by key: ${title}`, "the pinned tab is back on its page");
   if (keyOnly.some(([, command]) => command === item.route)) return covered(account, `only by key: ${title}`, pressed);
   if (item.route === "expandPinnedSection:") return covered(account, "Expand Pinned Tabs brings them back", "the menu offers to collapse them again");
@@ -60,6 +63,7 @@ const rules: readonly Rule[] = [
   [/^Dock menu: (showAll|closeAll)LittleArcWindows$/, none("ArcMod allows it", "Arc leaves them out of the Dock menu while a remote flag is off, which it is without an account")],
   // Shortcuts. No check presses keys: a test that types could type into another app.
   [/^shortcut: .* (item[1-9]|space<N>|pane[1-4])$/, gap("ArcMod allows it", "switching by number: the command could be sent without keys")],
+  [/^shortcut: .* Cycle Tab (Forward|Backward)$|^app command: MainWindowController cycleTab(Forward|Backward):$/, cycleTab],
   [/^shortcut: /, covered("ArcMod allows it", "shortcuts: every one Arc ships is on its menu item", "the running menu has the same keys; what the item does is under the menu bar")],
   // Commands of the app and its windows, whoever's menu they are in.
   [/^app command: AppDelegate (showAll|closeAll)LittleArcWindows$/, none("ArcMod allows it", "only in the Dock menu, which leaves them out while a remote flag is off")],

@@ -526,7 +526,6 @@ const sharing: Group = { name: "sharing without an account", run: async (site, r
 // Items of Arc's menu file that the menu bar never shows. Duplicate has routes of its own above.
 export const keyOnly = [
   ["Collapse All Folders", "collapseAllFolders:"], ["Expand All Folders", "expandAllFolders:"], ["Rename Current Item", "rename:"],
-  ["Cycle Tab Forward", "cycleTabForward:"], ["Cycle Tab Backward", "cycleTabBackward:"],
   ["Tab Switcher (forward)", "cycleToNextRecentTab:"], ["Tab Switcher (backward)", "cycleToPreviousRecentTab:"],
   ["Reveal Current Tab", "focusSidebar:"], ["Exit", "exit:"], ["New ChatGPT Message…", "gptMessage:"], ["Reset Tab to Original URL", "resetTab:"],
 ] as const;
