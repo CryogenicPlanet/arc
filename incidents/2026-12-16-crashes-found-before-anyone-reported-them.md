@@ -2,7 +2,7 @@
 
 **SEV-2** · Found 2026-12-16 · Never in a release · Fixed before v0.2.0
 
-After [the Copy Link Address crash](2026-12-16-copy-link-address-crash.md), a review and new tests looked for more. Each of these could quit ArcMod:
+Each of these could quit ArcMod:
 
 | What you'd have done | Why it crashed |
 |---|---|
@@ -18,15 +18,32 @@ After [the Copy Link Address crash](2026-12-16-copy-link-address-crash.md), a re
 | Press a button in Chrome's appearance settings | It opens Chrome's side panel |
 | Run out of disk space | The warning belongs to Chrome's toolbar |
 
-## Why it happened
+## Detection
 
-They share one cause: Chromium expects a Chrome window, and Arc draws its own. [More on that](README.md#what-keeps-causing-these).
+**Our own review and automated tests.** After [the Copy Link Address crash](2026-12-16-copy-link-address-crash.md), we looked for more. Nobody had reported these.
 
-## What we fixed
+## Who is affected
 
-- **Done:** all eleven. The shared code for messages and dialogs is fixed in one place.
-- **Done:** a test for each, except the Developer Tools one. ArcMod now quits without asking about those edits, and so does Arc.
+**Nobody that we know of.** They were never in a release. Some were easy to reach, such as opening a second incognito window or a site that only works over HTTP. Others were rare, such as a full disk.
+
+## Five whys
+
+We didn't write down five whys for each one at the time. Most share these:
+
+1. **Why did they crash?** Chromium looked for a part of a Chrome window, and stopped when it wasn't there.
+2. **Why wasn't it there?** Arc draws its own windows.
+3. **Why hadn't we found these places?** We fixed crashes one at a time, and nobody had searched for the rest.
+4. **Why did our tests miss them?** None took these steps. We had written off the side panel as unreachable without pressing the buttons that open it.
+
+## Immediate fixes
+
+- **Done:** all eleven.
 - **Done:** "clear site data and reload" now reloads, and quitting twice during "Leave site?" no longer hangs.
+
+## Structural fixes
+
+- **Done:** the shared code for messages and dialogs is fixed in one place.
+- **Done:** a test for each, except the Developer Tools one. ArcMod now quits without asking about those edits, and so does Arc.
 
 ## Details
 

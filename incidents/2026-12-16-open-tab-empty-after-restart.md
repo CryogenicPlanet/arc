@@ -4,15 +4,17 @@
 
 After a restart, the tab you'd had open came back without a page or an address.
 
-## Who it affected
+## Detection
 
-People whose copy of ArcMod had two hidden Arc settings turned on. We don't know how many that is.
+**The maintainer reported it,** after seeing it twice.
 
-## How we found it
+Our test builds start with no saved settings, so they never had these two on.
 
-The maintainer ran into it twice, and could reproduce it the next day. Our test builds start with no saved settings, so they never had these two on.
+## Who is affected
 
-## Why it happened
+**Probably few people.** You need two hidden Arc settings turned on, and nothing in ArcMod lets you see or change them. After that, any restart does it. We don't know who has them on.
+
+## Five whys
 
 1. **Why was the tab empty?** Arc never asked the engine for its page.
 2. **Why not?** Two of Arc's hidden settings tell it to wait for the engine to hand the tabs back.
@@ -20,9 +22,12 @@ The maintainer ran into it twice, and could reproduce it the next day. Our test 
 4. **Why were the settings on?** Arc's code has them off, so the "on" came from Arc's online settings. We never found out how it got there.
 5. **Why did no test find it?** Test builds ran with different settings from the everyday app.
 
-## What we fixed
+## Immediate fixes
 
 - **Done, v0.2.0:** ArcMod turns both settings off at every start.
+
+## Structural fixes
+
 - **Done:** a test starts with both on, and checks that your tab comes back.
 
 **Still open:** other saved Arc settings may also differ between the everyday app and our test builds.

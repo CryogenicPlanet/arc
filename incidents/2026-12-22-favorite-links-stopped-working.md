@@ -6,26 +6,25 @@ In one favorite, links to other sites did nothing. Neither did New Tab in the pa
 
 We treated it as a SEV-1 at first, because links had stopped working and nobody knew why. We lowered it once we found the cause: it needs a split view opened from a favorite or pinned tab, it affects only that tab, and nothing is lost.
 
-## When it happened
+## Detection
 
-1. In a favorite or pinned tab, choose **Open Link in Split View**.
-2. Go to another tab, then come back.
-
-That tab was now broken. Normal tabs weren't affected.
-
-## Who it affected
-
-Probably anyone who did those two steps. That's a guess from reproducing it, and from one report.
-
-**Workaround:** use a normal tab for that site.
-
-## How we found it
-
-The maintainer ran into it on 2026-12-22 at 00:39 and recorded it.
+**The maintainer reported it,** on 2026-12-22 at 00:39, with a recording.
 
 Our split view test missed it because it started from a normal tab and only looked at the new page.
 
-## Why it happened
+## Who is affected
+
+**Few people.** You need all of this:
+
+1. Start in a favorite or pinned tab.
+2. Choose **Open Link in Split View**.
+3. Go to another tab, then come back.
+
+Only that tab breaks. Normal tabs are fine.
+
+**Workaround:** use a normal tab for that site.
+
+## Five whys
 
 1. **Why did links do nothing?** Chromium sends links, shortcuts, and full screen to the page's window. This page had no window.
 2. **Why didn't it have one?** When you open a split view from a favorite, Arc asks the engine for a copy of the page. Our copy was never put in a window.
@@ -33,13 +32,11 @@ Our split view test missed it because it started from a normal tab and only look
 4. **Why did we get that wrong?** We wrote it in October, in a batch of more than 100 methods. "Who owns the copy?" was an open question in our notes, and no recording of Arc's engine showed the answer.
 5. **Why did nothing notice?** Nothing checked that a page on screen has a window.
 
-## What we fixed
-
-**Right away**
+## Immediate fixes
 
 - **Done, v0.2.4:** the copy joins its page's window, as in Arc's engine.
 
-**So it can't come back**
+## Structural fixes
 
 - **Done, v0.2.4:** a page on screen that loses its window gets one back within a third of a second.
 - **Done, v0.2.4:** an incognito page is never added to an ordinary window. We found that gap on the way.

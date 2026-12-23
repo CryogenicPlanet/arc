@@ -67,13 +67,6 @@ Incidents before 2026-12-22 are all SEV-2, because we only had that one level.
 
 ## Writing a new one
 
-Make a file called `YYYY-MM-DD-what-broke.md` and add it to the table above. Write it for someone who uses ArcMod and has never seen its code. If it takes more than two or three minutes to read, cut it.
+Copy [TEMPLATE.md](TEMPLATE.md) to `YYYY-MM-DD-what-broke.md`, fill it in, and add a row to the table above. Write it for someone who uses ArcMod and has never seen its code. If it takes more than two or three minutes to read, cut it.
 
-1. **Title and first lines:** what you'd have noticed, and how bad it was. Under the title: severity, date found, which versions had it, and which version fixes it.
-2. **Who it affected.** ArcMod has no analytics, so say that it's a guess and what it's based on. Add a workaround if there is one.
-3. **How we found it,** and why our tests didn't.
-4. **Why it happened:** five whys, one or two sentences each. No function names.
-5. **What we fixed:** what we did right away, and what keeps it from coming back. Mark each one done, running, or planned.
-6. **Details,** last: commits, addresses in Arc's code, tables, timelines, and what isn't proven.
-
-An incident isn't closed until a test fails without the fix and passes with it. Leave out anything about what someone was browsing.
+An incident isn't closed until a test fails without the fix and passes with it. Leave out names, and anything about what someone was browsing.

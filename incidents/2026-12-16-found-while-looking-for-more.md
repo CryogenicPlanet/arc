@@ -2,8 +2,6 @@
 
 **SEV-2** · Found 2026-12-16 · Two were in v0.1.0 · Fixed in v0.2.0
 
-After [the missing icons](2026-12-16-icons-missing-after-restart.md) and [the dead tab](2026-12-16-tab-goes-dead.md), we looked for others of the same kind. Nobody had reported these.
-
 | Problem | Why | In v0.1.0? |
 |---|---|---|
 | A tab moved by an extension lost its icon, sound mark, and color | It started again from nothing | No |
@@ -11,9 +9,29 @@ After [the missing icons](2026-12-16-icons-missing-after-restart.md) and [the de
 | "Warn before quitting" did nothing | It only worked with an account | Yes |
 | Set as Default Browser was greyed out | Same | Yes |
 
-## What we fixed
+## Detection
 
-- **Done, v0.2.0:** all four, each with a test.
+**Our own review.** After [the missing icons](2026-12-16-icons-missing-after-restart.md) and [the dead tab](2026-12-16-tab-goes-dead.md), we looked for more of the same kind. Nobody had reported these.
+
+## Who is affected
+
+**Everyone who tried them, for the last two.** Those were in v0.1.0: you only had to turn on "Warn before quitting" or choose Set as Default Browser. The first two were never in a release.
+
+## Five whys
+
+We didn't write down five whys for each one at the time. What we know:
+
+1. **Why were the first two broken?** Chromium changed something, and nobody told Arc.
+2. **Why were the last two broken?** Arc only does them for signed-in people, and ArcMod has no account.
+3. **Why didn't we know?** We hadn't listed what Chromium changes on its own, or what signing in starts.
+
+## Immediate fixes
+
+- **Done, v0.2.0:** all four.
+
+## Structural fixes
+
+- **Done:** a test for each one.
 - **Done:** a new ArcMod can't be installed until its changes to Arc have passed the tests, not just its engine. One of our own fixes that day had broken the last open tab on an engine that had passed everything.
 
 ## Details

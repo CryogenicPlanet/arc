@@ -7,11 +7,17 @@
 - **Open Link in Little Arc** was missing.
 - **Open in Reading Mode** and **Create QR Code** were there, but did nothing.
 
-## How we found it
+## Detection
 
-By comparing every menu with Arc's engine. Our split view test pressed the item, but never looked for the page.
+**Our own review.** We compared every menu with Arc's engine. Nobody had reported it.
 
-## Why it happened
+Our split view test pressed the item, but never looked for the page.
+
+## Who is affected
+
+**Nobody that we know of,** because it was never in a release. It would have hit many people: you only have to right-click a link and choose where to open it.
+
+## Five whys
 
 1. **Why a Chrome window?** Chromium opened the link itself.
 2. **Why didn't Arc?** Our engine only asked Arc about links you click, not links from the menu.
@@ -19,9 +25,12 @@ By comparing every menu with Arc's engine. Our split view test pressed the item,
 4. **Why did the test miss it?** It only checked that no Chrome window appeared.
 5. **Why did nobody notice the missing item?** Nobody had compared the two menus.
 
-## What we fixed
+## Immediate fixes
 
 - **Done:** links from the menu ask Arc first. If Arc doesn't take an incognito link, nothing opens, so it can't land in a normal window.
+
+## Structural fixes
+
 - **Done:** a test compares each menu with Arc's, and looks for the page in the right kind of window.
 
 ## Details

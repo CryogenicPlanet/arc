@@ -4,11 +4,19 @@
 
 After you switched tabs, a video's full-screen button did nothing.
 
-## Who it affected
+## Detection
 
-The maintainer, in daily use. It still worked in a tab you had just opened.
+**The maintainer reported it.**
 
-## Why it happened
+Our test only tried a tab that had just opened, where it works.
+
+## Who is affected
+
+**The maintainer only,** because it was never in a release. It would have hit nearly everyone: you only have to switch tabs, then make a video full screen.
+
+**Workaround:** open the video in a new tab.
+
+## Five whys
 
 1. **Why was it refused?** Chromium only allows full screen for the page that has the keyboard.
 2. **Why didn't the page have it?** Arc tried to give it the keyboard, and Chromium's page view turned it down.
@@ -16,9 +24,12 @@ The maintainer, in daily use. It still worked in a tab you had just opened.
 4. **Why did our test miss it?** It only tried a new tab, where it works.
 5. **Why wasn't the window checked?** The test asked the page, which can think it's full screen when it isn't.
 
-## What we fixed
+## Immediate fixes
 
 - **Done:** our view passes the keyboard on to the page.
+
+## Structural fixes
+
 - **Done:** the test now needs the window to be full screen and filled with the video.
 
 ## Details

@@ -4,15 +4,17 @@
 
 A script that used `execute javascript` got no answer, or an error. The JavaScript never ran.
 
-## Who it affected
+## Detection
 
-People who control ArcMod with scripts. That's a guess from the code. We don't know if v0.1.0 had it too.
+**An old note of ours,** from October, which blamed Arc. When we looked again on 2026-12-21, Arc's own engine did run scripts.
 
-## How we found it
+None of our tests had tried it.
 
-A note from October mentioned it, but blamed Arc. When we looked again, Arc's own engine did run scripts. None of our tests had tried it.
+## Who is affected
 
-## Why it happened
+**Few people.** You have to write or run an AppleScript that uses `execute javascript`.
+
+## Five whys
 
 1. **Why was there no answer?** Before running a script, Arc checks whether the page has crashed. Our engine always said yes.
 2. **Why?** Arc's engine gives no status for a healthy page. Ours always gave one.
@@ -20,13 +22,11 @@ A note from October mentioned it, but blamed Arc. When we looked again, Arc's ow
 4. **Why did no test find it?** None ran JavaScript through Arc's app.
 5. **Why did we blame Arc?** The note said it failed on Arc's engine too, and nobody checked again.
 
-## What we fixed
-
-**Right away**
+## Immediate fixes
 
 - **Done, v0.2.3:** scripts run and give an answer. Because Arc never checked for permission, ArcMod only allows it when you turn on **Let apps run JavaScript in tabs**. It's off by default.
 
-**So it can't come back**
+## Structural fixes
 
 - **Done:** a group of tests for AppleScript.
 

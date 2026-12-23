@@ -6,19 +6,21 @@ Some websites only keep you signed in until you quit the browser. Arc keeps thos
 
 Most sites aren't like this, and kept you signed in.
 
-## Who it affected
+## Detection
 
-Probably anyone who uses a site that works this way, for example because "remember me" wasn't ticked. That's a guess: we tested it with cookies, not with a real account, and no report names a site.
-
-**Workaround:** tick "remember me" or "stay signed in" where a site offers it.
-
-## How we found it
-
-While reviewing [the second profile crash](2026-12-22-quits-at-launch-second-profile.md), we checked every setting Arc passes at launch. This was the second one our engine ignored.
+**Our own review.** While looking into [the second profile crash](2026-12-22-quits-at-launch-second-profile.md), we checked every setting Arc passes at launch. This was the second one our engine ignored. Nobody had reported it.
 
 Our tests missed it because they looked at tabs, icons, and Google sign-ins after a restart, and never at ordinary cookies.
 
-## Why it happened
+## Who is affected
+
+**Probably many people, on a few sites each.** All it takes is a site that keeps you signed in only until you quit, for example because "remember me" wasn't ticked, and then quitting ArcMod. An update counts as quitting too.
+
+We tested this with cookies, not with a real account.
+
+**Workaround:** tick "remember me" or "stay signed in" where a site offers it.
+
+## Five whys
 
 1. **Why were you signed out?** The cookie that held your sign-in was dropped at the restart.
 2. **Why was it dropped?** Chromium keeps cookies without an expiry date only when it's set to open where you left off. In our engine, it wasn't.
@@ -26,13 +28,11 @@ Our tests missed it because they looked at tabs, icons, and Google sign-ins afte
 4. **Why didn't we know?** Our notes had listed the unused settings as an open question since October, and nobody made it a task.
 5. **Why didn't a test find it?** When Google accounts signed out a week earlier, we tested that one cause. We didn't ask what else should survive a restart.
 
-## What we fixed
-
-**Right away**
+## Immediate fixes
 
 - **Done, in the next version:** the engine now opens where you left off, as Arc's does. Cookies, permissions, and tabs all come back as they do on Arc's own engine.
 
-**So it can't come back**
+## Structural fixes
 
 - **Done:** a test checks that such a cookie survives a quit. It fails on v0.2.4 and passes now.
 - **Done:** every launch setting Arc passes is on a list, with what our engine does with it.
