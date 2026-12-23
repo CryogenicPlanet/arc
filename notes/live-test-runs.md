@@ -45,11 +45,6 @@ Search again for `BrowserView::GetBrowserViewForBrowser`, `BrowserElementsViews:
   back, only Little Arc opens. Arc's own engine does the same, and the sidebar is back in the next ordinary window. The
   check used to look for the tabs without opening one. macOS passes the link on in about one start in four on the test
   Mac, so these checks are often "not tested".
-- **A page in Safari's engine that outlived its profile** (2026-12-23): found by our own tests, never reported. Leave a
-  Netflix or Spotify tab for another tab, come back, and delete its profile: the page went on running and playing sound
-  with no window, until ArcMod quit. Closing the tab the ordinary way was never affected. Fixed in `c68d58f`. Not tested:
-  closing such a tab during picture in picture, and a sign-in window with a video in full screen. We don't know what
-  still holds the page, or whether v0.2.5 did the same. The profile's empty folder goes at the next launch.
 - **Scrolling in incognito** (2026-12-17): reported, never reproduced. A long local page scrolled the same in both kinds of window. Real sites and a hand on a trackpad weren't tested.
 - **Archive Tab after selecting a background tab** (2026-12-21): works, and has a check.
 - **Agents followed your selected tab** (2026-12-21): Computer Use drives Arc's window, so it shares your selection. ArcMod's agent tools and Playwright address each page directly, and have a check.
