@@ -41,11 +41,38 @@ static IMP instead(NSString *owner, NSString *selector, IMP implementation) {
   return method ? method_setImplementation(method, implementation) : NULL;
 }
 
+// Links that open another app are noted and go no further, so that no check starts one.
+static NSMutableArray *appOpens;
+static BOOL noteOpen(NSArray<NSURL *> *urls) {
+  NSArray *others = @[@"maps", @"mailto", @"tel"];
+  for (NSURL *url in urls) if ([others containsObject:url.scheme.lowercaseString ?: @""]) {
+    dispatch_async(dispatch_get_main_queue(), ^{ [appOpens addObject:url.absoluteString]; });
+    return YES;
+  }
+  return NO;
+}
+static BOOL (*openAddress)(id, SEL, NSURL *);
+static BOOL noteAddress(id self, SEL command, NSURL *url) { return url && noteOpen(@[url]) ? YES : openAddress(self, command, url); }
+static void (*openConfigured)(id, SEL, NSURL *, id, void (^)(id, id));
+static void noteConfigured(id self, SEL command, NSURL *url, id configuration, void (^done)(id, id)) {
+  if (!url || !noteOpen(@[url])) openConfigured(self, command, url, configuration, done);
+  else if (done) done(nil, nil);
+}
+static void (*openWith)(id, SEL, NSArray *, NSURL *, id, void (^)(id, id));
+static void noteWith(id self, SEL command, NSArray *urls, NSURL *app, id configuration, void (^done)(id, id)) {
+  if (!noteOpen(urls)) openWith(self, command, urls, app, configuration, done);
+  else if (done) done(nil, nil);
+}
+
 __attribute__((constructor)) static void startEngineProbe(void) {
   if (!engineProbeRuns()) return;
   engineDelegates = [NSMapTable weakToWeakObjectsMapTable];
   engineCalls = [NSMutableArray new];
   engineCaptures = [NSMutableArray new];
+  appOpens = [NSMutableArray new];
+  openAddress = (BOOL (*)(id, SEL, NSURL *))instead(@"NSWorkspace", @"openURL:", (IMP)noteAddress);
+  openConfigured = (void (*)(id, SEL, NSURL *, id, void (^)(id, id)))instead(@"NSWorkspace", @"openURL:configuration:completionHandler:", (IMP)noteConfigured);
+  openWith = (void (*)(id, SEL, NSArray *, NSURL *, id, void (^)(id, id)))instead(@"NSWorkspace", @"openURLs:withApplicationAtURL:configuration:completionHandler:", (IMP)noteWith);
   setUiDelegate = (void (*)(id, SEL, id))instead(@"ArcWebContents", @"setUIDelegate:", (IMP)noteUiDelegate);
   initializeEngine = (NSInteger (*)(id, SEL, id))instead(@"ArcBrowserApplication", @"initialize:", (IMP)noteApplication);
   NSString *app = @"_TtC3ADK18WebContentChromium";
@@ -170,7 +197,6 @@ static NSDictionary *engineAnswer(NSDictionary *request) {
     giveKeyboard(next);
     return @{@"given": @YES};
   }
-  // Which window and view have the keyboard, as AppKit and the probe see it, and the order of the windows.
   // Sets the folder that every loaded profile downloads to.
   if ([action isEqual:@"downloadsTo"]) {
     NSURL *folder = [NSURL fileURLWithPath:request[@"path"] isDirectory:YES];
@@ -185,8 +211,39 @@ static NSDictionary *engineAnswer(NSDictionary *request) {
     }
     return @{@"profiles": set};
   }
+  // The settings of a profile that aren't at their default, in ordinary and in incognito windows. Only Arc Engine tells.
+  if ([action isEqual:@"changedSettings"]) {
+    NSMutableDictionary *changed = [NSMutableDictionary new];
+    [@[@"ordinary", @"incognito"] enumerateObjectsUsingBlock:^(NSString *kind, NSUInteger type, BOOL *stop) {
+      id context = ((id (*)(id, SEL, NSString *, NSUInteger))objc_msgSend)(engineApplication, NSSelectorFromString(@"getBrowserContext:type:"), request[@"profile"], type);
+      id preferences = context ? ((id (*)(id, SEL))objc_msgSend)(context, NSSelectorFromString(@"preferences")) : nil;
+      SEL settings = NSSelectorFromString(@"arcmodChangedSettings");
+      if ([preferences respondsToSelector:settings]) changed[kind] = ((id (*)(id, SEL))objc_msgSend)(preferences, settings);
+    }];
+    return changed;
+  }
+  // The links that would have opened another app.
+  if ([action isEqual:@"appOpens"]) {
+    NSArray *opened = appOpens.copy;
+    if (request[@"forget"]) [appOpens removeAllObjects];
+    return @{@"opened": opened, @"hooked": @(openAddress && openConfigured && openWith)};
+  }
+  // A person's click in the middle of the page on screen. One sent over the page protocol is marked as a tool's.
+  if ([action isEqual:@"clickPage"]) {
+    NSView *view = shownView(focusedWindow.contentView, ^BOOL(NSView *page) { return [NSStringFromClass(page.class) isEqual:@"RenderWidgetHostViewCocoa"]; });
+    if (!view) return @{@"clicked": @NO};
+    NSPoint place = [view convertPoint:NSMakePoint(NSMidX(view.bounds), NSMidY(view.bounds)) toView:nil];
+    NSEvent *(^mouse)(NSEventType, float) = ^(NSEventType type, float pressure) {
+      return [NSEvent mouseEventWithType:type location:place modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:view.window.windowNumber
+        context:nil eventNumber:0 clickCount:1 pressure:pressure];
+    };
+    [view mouseDown:mouse(NSEventTypeLeftMouseDown, 1)];
+    [view mouseUp:mouse(NSEventTypeLeftMouseUp, 0)];
+    return @{@"clicked": @YES};
+  }
   // Takes the keyboard from whatever has it in the window.
   if ([action isEqual:@"noKeyboard"]) return @{@"taken": @([focusedWindow makeFirstResponder:nil])};
+  // Which window and view have the keyboard, as AppKit and the probe see it, and the order of the windows.
   if ([action isEqual:@"keyboard"]) {
     NSMutableArray *order = [NSMutableArray new];
     for (NSWindow *window in NSApp.orderedWindows) if (window.visible && [NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) [order addObject:@(window.windowNumber)];

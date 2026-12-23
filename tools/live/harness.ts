@@ -33,7 +33,7 @@ export const waitFor = async <T>(read: () => Promise<T | undefined> | T | undefi
   }
 };
 
-const scratch = mkdtempSync(join(tmpdir(), "arcmod-live-"));
+export const scratch = mkdtempSync(join(tmpdir(), "arcmod-live-"));
 const appLog = join(scratch, "app.log");
 export const downloads = join(scratch, "downloads");
 const probeLibrary = join(scratch, "probe.dylib");
@@ -198,6 +198,8 @@ export const inPersonalDownloads = (): ReadonlySet<string> | undefined => {
     return undefined;
   }
 };
+// Keeps the test app away from the servers of Arc's own services.
+export const resolverRules = (): string => output(["/usr/libexec/PlistBuddy", "-c", "Print :ArcModHostResolverRules", join(app, "Contents/Info.plist")]);
 export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean>>; readonly link?: string; readonly googleUpdates?: boolean } = {}, tries = 3): Promise<void> => {
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
@@ -218,12 +220,11 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   // After a crash, macOS asks whether to reopen the windows, and that alert keeps the browser from starting. `restore`
   // is for a start after quit(), where the open tab has to come back as it does in the everyday app.
   output(["defaults", "write", bundleId, "ApplePersistenceIgnoreState", "-bool", options.restore === true ? "NO" : "YES"]);
-  const rules = output(["/usr/libexec/PlistBuddy", "-c", "Print :ArcModHostResolverRules", join(app, "Contents/Info.plist")]);
   rmSync(appLog, { force: true });
   // `googleUpdates`: leaves Chromium's own background downloads on, as in the everyday app; only for checking those.
   // `link`: started by opening a link, as when another app opens one while the browser isn't running.
   output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, ...(options.link === undefined ? [app] : ["-a", app, options.link]), "--args", marked, "--use-mock-keychain",
-    "--no-default-browser-check", "--disable-sync", ...(options.googleUpdates === true ? [] : ["--disable-background-networking"]), "--disable-backgrounding-occluded-windows", `--host-resolver-rules=${rules}`,
+    "--no-default-browser-check", "--disable-sync", ...(options.googleUpdates === true ? [] : ["--disable-background-networking"]), "--disable-backgrounding-occluded-windows", `--host-resolver-rules=${resolverRules()}`,
     ...(options.debuggingPort === false ? [] : ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`]), "--enable-unsafe-extension-debugging", "--enable-logging=stderr", ...(options.args ?? [])]);
   // Without the port, as the everyday app runs: only a window to wait for, and the checks can't use the page protocol.
   if (options.debuggingPort === false) {
@@ -380,3 +381,4 @@ export const cleanUp = async (): Promise<void> => {
 };
 export const appChanges = (): string => output(["/usr/libexec/PlistBuddy", "-c", "Print :ArcModAppChanges", join(app, "Contents/Info.plist")]);
 export const engineId = (): string => output(["dwarfdump", "--uuid", "--arch", "arm64", join(app, "Contents/Frameworks/ArcCore.framework/Versions/A/ArcCore")]).split(/\s+/)[1] ?? "unknown";
+export const arcsOwnEngine = "4C4C4499-5555-3144-A13D-AE6919D09C85"; // Arc 1.168.0

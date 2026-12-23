@@ -3,8 +3,9 @@
 // and pictures of a page.
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { appLinks } from "./app-links";
 import type { Group } from "./checks";
-import { attach, bundleId, closeTab, downloads, engineId, isRecord, openTab, output, probe, quit, shows, start, targets, tell, useProfile, userData, waitFor, watch, windows, type Json, type Page, type Target } from "./harness";
+import { arcsOwnEngine, attach, bundleId, closeTab, downloads, engineId, isRecord, openTab, output, probe, quit, resolverRules, scratch, shows, start, targets, tell, useProfile, userData, waitFor, watch, windows, type Json, type Page, type Target } from "./harness";
 
 type Tab = Page & { readonly target: Target };
 type Tools = { readonly worker: () => Promise<Page>; readonly clearDataPage: () => Promise<Tab | undefined> };
@@ -32,7 +33,6 @@ const elements = async (text: string, press = false): Promise<{ readonly found: 
   const reply = await probe({ do: "elements", text, ...(press ? { press } : {}) }, 10);
   return { found: (reply?.elements ?? []) as readonly Element[], pressed: reply?.pressed === true || reply?.pressed === 1 };
 };
-const arcsOwnEngine = "4C4C4499-5555-3144-A13D-AE6919D09C85"; // Arc 1.168.0
 
 const present = async (text: string): Promise<boolean> => (await elements(text)).found.length > 0;
 
@@ -382,7 +382,6 @@ const unloadedTab: Group = { name: "unloaded tab", run: async (site, report) => 
   }));
 } };
 
-// The downloads of an incognito window end with it. Chrome asks first; Arc closes the window without a question.
 const numbered: Group = { name: "a name with a hundred copies", run: async (site, report) => {
   await start();
   // Chromium numbers a name up to 100, and then adds the date. It shouldn't ask where to save.
@@ -401,6 +400,8 @@ const numbered: Group = { name: "a name with a hundred copies", run: async (site
   }));
 } };
 
+// The downloads of an incognito window end with it. Chrome asks first; Arc closes the window without a question. Neither
+// does Arc ask where to save them, as Chrome does in incognito.
 const incognitoDownload: Group = { name: "incognito download", run: async (site, report) => {
   const download = async (window: number): Promise<string | undefined> => {
     await probe({ do: "press", item: "File > New Incognito Window" });
@@ -674,4 +675,117 @@ const profilesAtLaunch: Group = { name: "profiles at launch", run: async (site, 
   }, () => existsSync(join(userData, "Profile 7")) ? "its folder is still there" : undefined);
 } };
 
-export const engineGroups = (tools: Tools): readonly Group[] => [frontWindow(tools), twoProfiles(tools), profilesAtLaunch, sharing, hiddenCursor, unloadedTab, numbered, incognitoDownload, deletedData(tools), sessionStorage, pictures];
+// Chromium's own UI code changes some settings by itself, for a UI that Arc doesn't have. The download bubble did, and so
+// each incognito download asked where to save it. Both lists were compared with Arc's own engine on 2026-12-22. A new name
+// here means that a Chromium update changes one more: find the code that does it and what it does without Chrome's UI,
+// compare with Arc's engine, and only then add the name.
+const changedInIncognito: Readonly<Record<string, boolean>> = {
+  "download.directory_upgrade": true,
+  "settings.a11y.enable_accessibility_image_labels": false,
+  "settings.a11y.enable_accessibility_image_labels_opt_in_accepted": false,
+  "settings.a11y.enable_ax_tree_fixing": false,
+};
+// Switches with the value they get.
+const switchesChanged: Readonly<Record<string, boolean>> = {
+  "accessibility.captions.headless_caption_enabled": false,
+  "extensions.alerts.initialized": true,
+  "omnibox.keyword_space_triggering_enabled": false,
+  "privacy_sandbox.first_party_sets_data_access_allowed_initialized": true,
+  "profile.content_settings.exceptions.has_migrated_local_network_access": true,
+  "profile.default_content_setting_values.has_migrated_local_network_access": true,
+  "safebrowsing.scout_reporting_enabled_when_deprecated": false,
+  "safety_hub.unused_site_permissions_revocation.migration_completed": true,
+  "saved_tab_groups.did_enable_shared_tab_groups_in_last_session": false,
+  "saved_tab_groups.specifics_to_data_migration": true,
+  "settings.force_google_safesearch": false,
+  "signin.allowed": false,
+  "sync.wiped_apps_and_app_settings_data": true,
+  "vertical_tabs.collapsed_state": false,
+};
+// Records, counters, dates and names. Their values differ from run to run, or can hold addresses.
+const othersChanged: ReadonlySet<string> = new Set(`
+  account_tracker_service_last_update aim_eligibility_service.aim_eligibility_response apps.shortcuts_arch apps.shortcuts_os_version
+  apps.shortcuts_version autofill.autofill_ai.opt_in_status autofill.last_version_deduped bookmark.storage_computation_last_update
+  commerce_daily_metrics_last_update_time countryid_at_install default_apps_install_state domain_diversity.last_reporting_timestamp
+  domain_diversity.last_reporting_timestamp_v4 download.default_directory enterprise_profile_guid
+  enterprise_search_aggregator_settings.template_url_data extensions.chrome_url_overrides extensions.last_chrome_version extensions.settings
+  gaia_cookie.changed_time gaia_cookie.hash gaia_cookie.last_list_accounts_binary_data gaia_cookie.periodic_report_time_2
+  gcm.product_category_for_subtypes google.services.signin_scoped_device_id in_product_help.recent_session_enabled_time
+  in_product_help.recent_session_start_times in_product_help.session_last_active_time in_product_help.session_number
+  in_product_help.session_start_time intl.selected_languages media_router.receiver_id_hash_token ntp.num_personal_suggestions
+  optimization_guide.hintsfetcher.hosts_successfully_fetched optimization_guide.previously_registered_optimization_types profile.avatar_index
+  profile.background_password_check profile.content_settings.exceptions.fedcm_idp_signin profile.content_settings.exceptions.local_network_access
+  profile.content_settings.pref_version profile.created_by_version profile.creation_time profile.exit_type
+  profile.managed.locally_parent_approved_extensions profile.managed.locally_parent_approved_extensions_migration_state
+  profile.managed_configuration.last_hash profile.managed_user_id profile.name profile_network_context_service.http_cache_finch_experiment_groups
+  safebrowsing.event_timestamps safebrowsing.metrics_last_log_time savefile.default_directory schedule_to_flush_to_disk
+  segmentation_platform.client_result_prefs segmentation_platform.uma_in_sql_start_time sessions.event_log sessions.session_data_status
+  signin.accounts_metadata_dict site_search_settings.template_url_data vertical_tabs.uncollapsed_width web_apps.did_migrate_default_chrome_apps
+  web_apps.last_preinstall_synchronize_version webauthn.touchid.metadata_secret
+`.trim().split(/\s+/));
+type Settings = Readonly<Record<string, boolean | null>>;
+const settingsByThemselves: Group = { name: "settings the engine changes", run: async (site, report) => {
+  // Arc's own engine is what the lists were compared with. It has no way to ask for them.
+  if (engineId() === arcsOwnEngine) return;
+  const read = async (): Promise<{ readonly ordinary: Settings; readonly incognito: Settings }> => {
+    const reply = await probe({ do: "changedSettings", profile: "Default" }, 10);
+    if (!isRecord(reply?.ordinary) || !isRecord(reply.incognito)) throw new Error("the engine doesn't tell its settings");
+    return { ordinary: reply.ordinary as Settings, incognito: reply.incognito as Settings };
+  };
+  const visit = async (path: string): Promise<void> => {
+    const page = await openTab(`${site.url}/${path}`);
+    await Bun.sleep(1500);
+    page.close();
+  };
+  const openIncognito = async (): Promise<void> => {
+    const before = (await browserWindows()).length;
+    await probe({ do: "press", item: "File > New Incognito Window" });
+    if (await waitFor(async () => (await browserWindows()).length > before ? true : undefined, 8) === undefined) throw new Error("no incognito window opened");
+    await visit("incognito");
+  };
+  const show = (names: readonly string[], settings: Settings): string => names.map((name) => settings[name] === null ? name : `${name} (${String(settings[name])})`).join(", ");
+  const unexpected = async (): Promise<{ readonly ordinary: string; readonly incognito: string }> => {
+    const { ordinary, incognito } = await read();
+    const differs = Object.keys(incognito).filter((name) => incognito[name] !== ordinary[name] && incognito[name] !== changedInIncognito[name] && !othersChanged.has(name));
+    const changed = Object.keys(ordinary).filter((name) => !othersChanged.has(name) && ordinary[name] !== switchesChanged[name]);
+    return { ordinary: show(changed, ordinary), incognito: show(differs, incognito) };
+  };
+  for (const [when, options] of [["a new profile", {}], ["a restart", { keepData: true, restore: true }]] as const) {
+    if (when === "a restart") await quit();
+    await start(options);
+    await visit("settings");
+    await openIncognito();
+    const found = await unexpected().catch((error: unknown) => ({ ordinary: String(error), incognito: String(error) }));
+    report(await watch(`the engine changes no other setting by itself (${when})`, async () => found.ordinary === "" ? undefined : `it changed: ${found.ordinary}`));
+    report(await watch(`incognito windows change no other setting (${when})`, async () => found.incognito === "" ? undefined : `they changed: ${found.incognito}`));
+  }
+} };
+
+// Chromium's built-in extensions let Google's sites ask the browser things, and open its features. Arc's own engine has no
+// Gemini helper. It does have Google Meet's; ours leaves that out on purpose (engine: arc/DIFF-ALLOWLIST.md).
+// A server on this Mac stands in for those sites, so nothing reaches Google.
+const googlesHelpers: Group = { name: "helpers for Google's sites", run: async (_site, report) => {
+  const [key, certificate] = [join(scratch, "stand-in.key"), join(scratch, "stand-in.pem")];
+  output(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=stand-in", "-keyout", key, "-out", certificate]);
+  const standIn = Bun.serve({ hostname: "127.0.0.1", port: 0, tls: { key: readFileSync(key, "utf8"), cert: readFileSync(certificate, "utf8") },
+    fetch: () => new Response("<!doctype html><title>stand-in</title>stand-in", { headers: { "content-type": "text/html" } }) });
+  const helpers = [
+    ["gemini.google.com", "admccjkmockfdflocgggjfgdacdodkdf", { type: "glicPrivate.getState" }],
+    ["www.google.com", "admccjkmockfdflocgggjfgdacdodkdf", { type: "glicPrivate.getState" }],
+    ...(engineId() === arcsOwnEngine ? [] : [["meet.google.com", "nkeimhogjdpnpccoofpliimaahmaaome", { method: "cpu.getInfo" }] as const]),
+  ] as const;
+  const names = helpers.map(([host]) => `MAP ${host} 127.0.0.1:${standIn.port}`).join(",");
+  await start({ args: [`--host-resolver-rules=${names},${resolverRules()}`, "--ignore-certificate-errors"] });
+  for (const [host, extension, message] of helpers) {
+    report(await watch(`a page on ${host} finds no helper`, async () => {
+      const page = await openTab(`https://${host}/`);
+      const title = await page.evaluate("document.title");
+      const answer = await page.evaluate(`globalThis.chrome?.runtime?.sendMessage===undefined?"none":new Promise((tell)=>{setTimeout(()=>tell("none"),5000);chrome.runtime.sendMessage(${JSON.stringify(extension)},${JSON.stringify(message)},(reply)=>tell(chrome.runtime.lastError?"none":"it answered "+JSON.stringify(reply).slice(0,160)))})`);
+      page.close();
+      return title !== "stand-in" ? `the stand-in didn't open: ${String(title)}` : answer === "none" ? undefined : String(answer);
+    }));
+  }
+  standIn.stop(true);
+} };
+
+export const engineGroups = (tools: Tools): readonly Group[] => [frontWindow(tools), twoProfiles(tools), profilesAtLaunch, sharing, hiddenCursor, unloadedTab, numbered, incognitoDownload, settingsByThemselves, googlesHelpers, deletedData(tools), sessionStorage, pictures, appLinks];
