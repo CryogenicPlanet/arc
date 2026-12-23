@@ -9,6 +9,7 @@ import type { Json as Message } from "../tab-proxy";
 import { addSpace, appSaid, attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
 import { callbackGroups } from "./callback-checks";
 import { devToolsGroups } from "./devtools-checks";
+import { engineGroups } from "./engine-checks";
 import { playwrightSession, reference, type PlaywrightSession } from "./playwright";
 import type { Result } from "./results";
 import type { Window } from "./harness";
@@ -2539,7 +2540,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, playwrightTools, withoutAccount, safeBrowsing, copying, screens, playerWindow, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension })];
+export const groups: readonly Group[] = [comingBack, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, playwrightTools, withoutAccount, safeBrowsing, copying, screens, playerWindow, contextMenus, pageRequests, forms, menuBar, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

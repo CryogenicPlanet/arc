@@ -10,7 +10,9 @@ The first link that opened another app, such as Zoom or Slack, worked. After tha
 
 **Automated test.** A test for Claude's tabs clicked the same link three times, on our engine and on Arc's. Only the first click worked on ours. Nobody had reported it.
 
-Our older tests never clicked a link to another app.
+**Why not sooner:** it had been out for two days, since v0.2.0, and in our engine for two months. Our older tests never clicked a link to another app.
+
+**Finding the cause took a few minutes.** Clicking three times on both engines showed that only ours stopped asking.
 
 ## Who is affected
 
@@ -34,14 +36,24 @@ Our older tests never clicked a link to another app.
 
 ## Structural fixes
 
-- **Running:** tests that click three times in a row, with Open, Cancel, and "Always open", from links, frames, forms, redirects, and new tabs.
+### Stop it from happening
+
+- **Running:** tests that click three times in a row, with Open, Cancel, and "Always open", from links, frames, forms, redirects, and new tabs. They pass with the fixes. We still have to see them fail on v0.2.4.
 - **Done:** we looked at every other value in our engine that is set once and never set back. None of the others causes a problem you'd run into.
 - **Planned:** when our notes mention a shared value, list everything that changes it before writing code.
+
+### Notice it sooner
+
+- **Running:** the same tests go into the full run that every new engine has to pass.
+
+### Do less harm
+
+Nothing is planned. Saying when a link is ignored would be wrong most of the time: Arc also stays quiet on purpose when a page tries it by itself.
 
 ## Details
 
 **Commits:** engine `e8a2f72a`, `cefe7147`, `d28c4735`, and `babc6cad`.
 
-Keeping Claude's tabs from opening apps took three tries. The first missed links that open a new page. The second missed a tab that is the first page after a start. The test for that last case hasn't run yet.
+Keeping Claude's tabs from opening apps took three tries. The first missed links that open a new page. The second missed a tab that is the first page after a start. Tests for all of these pass on a build with every fix (engine `7dff7ff7`).
 
 We checked 213 yes/no values in the engine, and 38 of them only ever change one way. [The full list](../notes/engine-searches-2026-12-22.md#values-that-are-set-once) says what each one does. One other is worth knowing: if the on-device AI service fails to load, it can't be tried again until ArcMod restarts. We left that as it is.
