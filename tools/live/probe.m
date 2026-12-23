@@ -289,13 +289,14 @@ static NSDictionary *browserState(id page) {
 }
 
 // A new Chromium profile, its deletion with the engine call that Arc's settings use, and its logins in Safari's engine.
-// The engine doesn't look at the object these are sent to.
+// Arc's own engine needs the object that the app started it with.
+static id engineApplication;
 static NSString *newProfile;
 static NSNumber *safariStoreExists, *safariLogins; // nil: not looked yet
 static NSArray *safariCookies;                    // each cookie's name, and its age in seconds
 static NSInteger clearings = -1;                  // what the engine said it cleared since "listen"
 static NSDictionary *safariData(NSDictionary *request) API_AVAILABLE(macos(14.0)) {
-  id application = [NSClassFromString(@"ArcBrowserApplication") alloc];
+  id application = engineApplication ?: [NSClassFromString(@"ArcBrowserApplication") alloc];
   NSString *step = request[@"step"], *profile = request[@"profile"];
   if ([step isEqual:@"make"]) {
     SEL create = NSSelectorFromString(@"createBrowserContext:isHidden:type:completion:error:");
@@ -304,8 +305,10 @@ static NSDictionary *safariData(NSDictionary *request) API_AVAILABLE(macos(14.0)
       newProfile = [[context valueForKey:@"id"] valueForKey:@"directoryBasename"];
     }, NULL);
   }
-  if ([step isEqual:@"delete"])
-    return @{@"deleted": @(((BOOL (*)(id, SEL, NSString *, NSError **))objc_msgSend)(application, NSSelectorFromString(@"deleteBrowserContext:error:"), profile, NULL))};
+  if ([step isEqual:@"delete"]) {
+    NSError *error = nil;  // Arc's own engine writes to it unasked
+    return @{@"deleted": @(((BOOL (*)(id, SEL, NSString *, NSError **))objc_msgSend)(application, NSSelectorFromString(@"deleteBrowserContext:error:"), profile, &error))};
+  }
   if ([step isEqual:@"listen"] && clearings < 0) {
     clearings = 0;
     [NSNotificationCenter.defaultCenter addObserverForName:@"ArcModBrowsingDataCleared" object:nil queue:nil usingBlock:^(NSNotification *note) { (void)note; clearings++; }];
@@ -348,8 +351,12 @@ static void addTexts(NSView *view, NSMutableArray *texts) {
   for (NSView *child in view.subviews) addTexts(child, texts);
 }
 
+#include "engine-probe.m"
+
 static NSDictionary *answer(NSDictionary *request) {
   NSString *action = request[@"do"];
+  NSDictionary *fromEngineProbe = engineAnswer(request);
+  if (fromEngineProbe) return fromEngineProbe;
   if ([action isEqual:@"windows"]) {
     NSMutableArray *windows = [NSMutableArray new];
     for (NSWindow *window in NSApp.windows) {
