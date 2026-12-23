@@ -8,7 +8,9 @@ Every download in an incognito window opened a Save panel, even with "ask where 
 
 **Automated test.** A new test for deleting a profile got stuck on the Save panel. Nobody had reported it.
 
-Our older tests only downloaded files in ordinary windows.
+**Why not sooner:** it had been out for two days, since v0.2.0. Our older tests only downloaded files in ordinary windows.
+
+**Finding the cause took about 20 minutes.** Running the same download on Arc's engine showed no panel, which pointed to a setting.
 
 ## Who is affected
 
@@ -30,10 +32,19 @@ Our older tests only downloaded files in ordinary windows.
 
 ## Structural fixes
 
+### Stop it from happening
+
 - **Done:** a test fails when an incognito download asks anything. It failed before the fix and passes now.
 - **Done:** we compared about 2,900 settings with Arc's engine. This was the only one that wrongly differed in incognito windows.
-- **Running:** a test that fails when the engine changes a setting we haven't reviewed.
+
+### Notice it sooner
+
+- **Running:** a test that fails when the engine changes a setting we haven't reviewed, in ordinary and incognito windows. It caught this one on the engine without the fix.
 - **Planned:** compare the default settings at each Chromium update.
+
+### Do less harm
+
+Nothing is planned. Pressing Save is all it took.
 
 ## Details
 

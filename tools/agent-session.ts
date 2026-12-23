@@ -40,6 +40,14 @@ export const agentToolsEnabled = (bundleId = "company.thebrowser.Browser.mod"): 
   }
 };
 
+// A build someone tries next to their everyday ArcMod. It can hold real sessions: its own data folder, and the Keychain.
+export const previewIdentity: SessionIdentity = {
+  appName: "ArcModPreview",
+  bundleId: "company.thebrowser.Browser.mod.preview",
+  displayName: "ArcModPreview",
+  agent: undefined,
+};
+
 export const sessionIdentity = (validation = false, agent?: string): SessionIdentity => {
   if (validation && agent !== undefined) throw new Error("--validation and --agent cannot be combined");
   if (agent !== undefined) {
@@ -75,11 +83,14 @@ export interface BuildOptions {
   readonly dist?: true;
   // Override the stamped ArcModVersion (e.g. v0.1.0 for release DMGs).
   readonly version?: string;
+  // The checkout that updates this ArcMod, when it's built from a temporary one (tools/release-build.ts).
+  readonly repository?: string;
 }
 
 export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
   let source = "/Applications/Arc.app";
   let validation = false;
+  let preview = false;
   let agent: string | undefined;
   let engine: string | undefined;
   let stageOnly = false;
@@ -87,16 +98,18 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
   let dist = false;
   let untested = false;
   let version: string | undefined;
+  let repository: string | undefined;
   const seen = new Set<string>();
   for (let index = 0; index < args.length; index++) {
     const flag = args[index]!;
-    if (!["--source", "--validation", "--agent", "--engine", "--stage-only", "--debug", "--dist", "--untested", "--version"].includes(flag)) {
+    if (!["--source", "--validation", "--preview", "--agent", "--engine", "--stage-only", "--debug", "--dist", "--untested", "--version", "--repository"].includes(flag)) {
       throw new Error(`unrecognized build argument: ${flag}`);
     }
     if (seen.has(flag)) throw new Error(`duplicate build argument: ${flag}`);
     seen.add(flag);
-    if (flag === "--validation" || flag === "--stage-only" || flag === "--debug" || flag === "--dist" || flag === "--untested") {
+    if (flag === "--validation" || flag === "--preview" || flag === "--stage-only" || flag === "--debug" || flag === "--dist" || flag === "--untested") {
       if (flag === "--validation") validation = true;
+      else if (flag === "--preview") preview = true;
       else if (flag === "--stage-only") stageOnly = true;
       else if (flag === "--debug") debug = true;
       else if (flag === "--untested") untested = true;
@@ -107,6 +120,7 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
     if (!value || value.startsWith("--")) throw new Error(`missing value for ${flag}`);
     if (flag === "--source") source = value;
     else if (flag === "--engine") engine = value;
+    else if (flag === "--repository") repository = value;
     else if (flag === "--version") {
       const trimmed = value.trim();
       if (!trimmed) throw new Error("missing value for --version");
@@ -116,7 +130,10 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
   if (dist && (validation || agent !== undefined || debug)) {
     throw new Error("--dist cannot be combined with --validation, --agent, or --debug");
   }
-  const session = sessionIdentity(validation, agent);
+  if (preview && (validation || agent !== undefined || debug || dist)) {
+    throw new Error("--preview cannot be combined with --validation, --agent, --debug or --dist");
+  }
+  const session = preview ? previewIdentity : sessionIdentity(validation, agent);
   return {
     source,
     session,
@@ -126,5 +143,6 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
     ...(dist ? { dist: true as const } : {}),
     ...(untested ? { untested: true as const } : {}),
     ...(version === undefined ? {} : { version }),
+    ...(repository === undefined ? {} : { repository }),
   };
 };

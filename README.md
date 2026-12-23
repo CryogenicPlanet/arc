@@ -118,6 +118,7 @@ ArcMod's own settings are in **Settings → ArcMod**:
 | **Group Today tabs with AI** | Turns on [Tidy Tabs](#tidy-tabs). |
 | **Shorten titles when you pin a tab** | Turns on Tidy Tab Titles. |
 | **Play Netflix and Spotify with Safari's engine** | See [Netflix and Spotify](#netflix-and-spotify). |
+| **Play Netflix and Spotify in the tab itself (beta)** | Plays them with Apple's FairPlay in a normal tab. Off by default. See [Netflix and Spotify](#netflix-and-spotify). |
 | **Sites** | The sites that play in Safari's engine. |
 | **Agent browser tools** | Lets coding agents use [ArcMod's agent tools](#agent-browser-tools). |
 
@@ -132,9 +133,16 @@ with Apple's FairPlay, inside the tab.
 - **You usually stay signed in.** The first time, ArcMod brings the site's cookies along. Some sites keep their login
   elsewhere and ask you to sign in once more. After that, Safari's engine keeps its own login for the site.
 - **Your extensions don't run there.**
+- **Spotify's "Normalize volume" has no effect**, as in Safari itself, so some songs are louder than others. That's the same
+  in the tab itself (below).
 - **Other services move when they have to.** If Disney+, Hulu, Crunchyroll or another known service can't play and never
   has in ArcMod, it moves to Safari's engine by itself. Otherwise ArcMod asks first. You can change the list in
   **Settings → ArcMod → Sites**.
+
+**Settings → ArcMod → Play Netflix and Spotify in the tab itself (beta)** plays both in the usual engine instead, with
+your extensions. It needs macOS 14 and takes effect when you reopen ArcMod. Netflix and Spotify, and no other site, then
+see Safari, so they may ask you to sign in again. If one of them refuses to play there, the tab switches to Safari's engine
+or offers to.
 
 On Arc's own engine, which Google signed for The Browser Company, everything plays in the usual engine.
 
@@ -212,7 +220,7 @@ Some things stay possible, because Claude couldn't work on your sites without th
   such as Zoom are ignored, but a page can get around that. Without asking you, it can start a new message in your mail
   app, and open any app you chose **Always open** for on that site. It can also make ArcMod ask on your window whether to
   open an app. If you see that question and didn't click such a link yourself, choose **Cancel**. Later versions refuse
-  this, unless you've just clicked in that tab yourself.
+  this unless you've just clicked in that tab yourself, except in a page that Claude opens in a new window.
 - **Claude can upload any file from the folder you started it in,** including hidden ones such as `.env`. It can't upload
   files from anywhere else. If you started it in your home folder, it can't upload any of those files.
 
@@ -339,16 +347,15 @@ You need Xcode Command Line Tools (`xcode-select --install`), [Bun](https://bun.
 git lfs install
 git clone https://github.com/CryogenicPlanet/arc.git
 cd arc
+git switch --detach "$(git describe --tags --abbrev=0 --match 'v*')"   # the latest release
 bun install
-bun tools/build-mod.ts --engine release --untested
+bun tools/build-mod.ts --engine release
 open -a ArcMod
 ```
 
 What just happened? The builder copied Arc 1.168.0, patched the copy, put Arc Engine in it, signed it on your Mac and
 installed it as `/Applications/ArcMod.app`. It takes about a minute the first time and a few seconds after that.
 
-- **`--untested` is for you, not the engine.** Each released engine has passed ArcMod's live tests, but the results stay on
-  the Mac that ran them, and the builder asks for them.
 - **Quit ArcMod before you rebuild.**
 - **The Keychain prompt comes back after each rebuild** unless this Mac has an Apple Development certificate, because
   macOS ties "Always Allow" to the build.
@@ -399,7 +406,11 @@ bun run test:live   # drives a test build on screen; needs an unlocked Mac
 ```
 
 `test:live` runs about 450 checks on a test build. A new engine or app change goes into the everyday ArcMod, or a
-release, only after it passes them; `build-mod.ts` enforces this.
+release, only after it passes them on your Mac; `build-mod.ts` enforces this, also for unreleased commits on `master`. A
+release has passed them, so its checkout builds right away. `--untested` skips the check.
+
+For FairPlay, `bun tools/live/fairplay/fetch.ts` downloads public test streams and `bun tools/live/fairplay/run.ts` plays
+them in the test build.
 
 - `bun tools/build-mod.ts --debug` keeps the build in `build/ArcMod.app`. Launch it with `tools/run-mod.sh --debug`.
 - Binary tests run against `bin/Arc.arm64` (Git LFS) and skip when it's missing.

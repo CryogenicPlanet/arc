@@ -7,6 +7,7 @@ import { existsSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { finalApp, runningAt } from "./build-paths";
+import { marked, takeTurn } from "./live/turn";
 
 const app = finalApp("ArcModValidation");
 const bundleId = "company.thebrowser.Browser.mod.validation";
@@ -21,7 +22,7 @@ const waitUntil = async (condition: () => boolean, seconds: number): Promise<boo
 };
 
 if (!existsSync(app)) throw new Error(`no test build at ${app}`);
-if (runningAt(app).length > 0) throw new Error("the test build is already running; quit it first");
+await takeTurn();
 
 // What Chromium's ListAccounts answers (google_apis/gaia/list_accounts_response.proto), with one signed-in account.
 const text = (tag: number, value: string): readonly number[] => [tag, value.length, ...Buffer.from(value)];
@@ -51,7 +52,7 @@ const quit = async (): Promise<void> => {
 };
 // Opens the test build, loads one page and quits. Chromium saves cookies every 30 seconds.
 const visit = async (path: string): Promise<void> => {
-  output(["open", "-g", app, "--args", "--use-mock-keychain", "--no-default-browser-check", "--disable-sync", `--host-resolver-rules=${resolverRules}`, `--gaia-url=${google}`]);
+  output(["open", "-g", app, "--args", marked, "--use-mock-keychain", "--no-default-browser-check", "--disable-sync", `--host-resolver-rules=${resolverRules}`, `--gaia-url=${google}`]);
   if (!(await waitUntil(() => runningAt(app).length > 0, 15))) throw new Error("the test build didn't start");
   await Bun.sleep(8000);
   output(["open", "-g", "-a", app, `${google}${path}`]);

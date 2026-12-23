@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>frames</title><body>
+<script>
+// Adds one frame after the other: another site, the listed site, another site again.
+window.seen=[];addEventListener('message',e=>seen.push(e.data));
+const add=u=>new Promise(r=>{const f=document.createElement('iframe');f.src=u;addEventListener('message',function on(e){if(e.source===f.contentWindow){removeEventListener('message',on);r(e.data)}});document.body.append(f)});
+window.go=async()=>{const own=location.origin,other=own.includes('localhost')?own.replace('localhost','127.0.0.1'):own.replace('127.0.0.1','localhost');
+ const out=[];for(const[i,u]of[other,own,other].entries())out.push(await add(`${u}/who.html?frame${i}-${Date.now()}`));return out};
+</script>

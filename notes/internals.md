@@ -36,12 +36,30 @@ repo as `../arc-engine`; its tests expect that layout rather than the `engine/` 
 - `codesign` appends a 16-byte load command without checking header room. If an inserted load command
   fills the padding, it overwrites the start of `__text` (SIGILL). `tools/insert-dylib.ts` reserves room.
 - Feature flags resolve default → LaunchDarkly → override. Overrides need no patch: the
-  `transientFeatureFlagOverrides` defaults key or `-transientFeatureFlagOverrides 'flag-a=false|flag-b=0'`.
+  `-transientFeatureFlagOverrides 'flag-a=false|flag-b=0'` launch argument. It counts for that launch only: ArcMod
+  saves its own flags (`ArcModFlagOverrides` in `mods/local/Launch.m`) in the defaults key of that name at every start,
+  and drops anything else there. Up to v0.2.4 it saved the argument too, so a flag tried once stayed on.
   ArcMod starts LaunchDarkly offline, so flags otherwise take their code defaults.
 - Arc's UI is The Composable Architecture (TCA) on top of `ADK`, an in-process DevTools client into
   Chromium. Chromium owns the run loop.
 - `sample <pid>` works on Arc without sudo. sandbox-exec denials aren't logged on this macOS, so check
   isolation by where data actually lands.
+
+### `NSAllowsArbitraryLoads` in Info.plist
+
+Arc has it, ArcMod keeps it, and Chrome has it too. It lets Apple's networking (NSURLSession, WKWebView, AVFoundation)
+use plain http. From the source, and a test of WebKit's media player alone, on 2026-12-23; ArcMod hasn't been run without
+the key:
+
+- **Normal tabs don't need it.** Chromium loads pages with its own network code, plain http ones too.
+- **The Safari view does**, for a page, redirect or media over plain http. With the key, WebKit's player also follows a
+  redirect from https to http, even to a private address. Without it, it refuses.
+- **Chromium's component updater may.** On a Mac it can download components, such as the Widevine module, through
+  NSURLSession (`background_downloader_mac.mm`), from the addresses Google's update server gives, which can be plain http.
+- **Arc's own code** uses NSURLSession, AVFoundation and WKWebView. No service in its strings has a plain http address, but
+  addresses that come from elsewhere aren't ruled out.
+
+So don't remove it without checking component updates, the Safari view and Arc's previews.
 
 ## Reverse-engineering assets
 

@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>who</title><script>
+window.who=async()=>({ua:navigator.userAgent,vendor:navigator.vendor,uad:'userAgentData'in navigator,chrome:typeof window.chrome,wk:typeof WebKitMediaKeys==='undefined'?'none':String(WebKitMediaKeys.isTypeSupported('com.apple.fps.2_0','video/mp4')),mms:'ManagedMediaSource'in window,platform:navigator.platform,brands:navigator.userAgentData?JSON.stringify(navigator.userAgentData.brands):'',
+ fps:await navigator.requestMediaKeySystemAccess('com.apple.fps',[{initDataTypes:['cenc'],videoCapabilities:[{contentType:'video/mp4; codecs="avc1.640028"'}]}]).then(a=>a.keySystem,e=>e.name),
+ wv:await navigator.requestMediaKeySystemAccess('com.widevine.alpha',[{initDataTypes:['cenc'],videoCapabilities:[{contentType:'video/mp4; codecs="avc1.640028"'}]}]).then(a=>a.keySystem,e=>e.name),
+ worker:await new Promise(r=>{const w=new Worker(URL.createObjectURL(new Blob(['postMessage(navigator.userAgent)'])));w.onmessage=e=>r(e.data);setTimeout(()=>r('no answer'),3000)}),
+ fetchUA:await(await fetch('/echo')).json()});
+if(parent!==window)who().then(x=>parent.postMessage({url:location.href,...x},'*'));
+</script><body style="background:#0a0">who

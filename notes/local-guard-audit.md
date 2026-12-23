@@ -44,5 +44,10 @@ ArcDocument ownership (`0x102982774`), document sharing permissions (`0x10298a20
 and the Max Tidy Tab Titles backend effect (`0x1029da0c4`) retain their checks.
 An optional user-ID read at `0x102a42998` already accepts nil and needs no patch.
 
+Sharing a folder, a space, several tabs or a split view keeps its checks too. ArcMod leaves the items out instead,
+because without an account they did nothing; `notes/local-mode.md` lists the addresses. The flag
+`override-super-copy-on-split-views-for-sharable-links` (getter `0x1013d813c`, called in `0x10297de14` and `0x10297e9c4`)
+must stay off: it opens a share route at `0x10297e744` that ArcMod doesn't close.
+
 Startup `0x1002357bc` selects a window animation; it is not a permission gate.
 `0x100235450` uses preferences/crash policy. Neither was modified.

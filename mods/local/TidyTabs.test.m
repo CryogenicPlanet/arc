@@ -2,9 +2,13 @@
 // Built and run by tools/test-tidy-tabs.ts with ARCMOD_TIDY_TEST, which limits the CLI search to a scratch folder.
 #import "TidyTabs.m"
 
+// Stands in for mods/local/ServicePolicy.m, which has its own test.
+bool ArcModShouldBlockHost(const char *host) { return host && strcmp(host, "www.filestackapi.com") == 0; }
+
 @interface ArcURLLoadConfiguration : NSObject
 @property (nonatomic, strong) NSURL *url;
 @property (nonatomic, strong) NSData *payloadData;
+@property (nonatomic, strong) NSURL *payloadFileURL;
 @end
 @implementation ArcURLLoadConfiguration
 @end
@@ -104,6 +108,14 @@ int main(void) {
 		[application loadUrl:Request(@"https://example.com/api/open-ai-chat-stream", @"groupTabs") withDelegate:nil];
 		[application cancelUrlLoad:nil];
 		Check(gEngineLoads == 3 && gEngineCancels == 1, @"other AI features and hosts take their usual path");
+		Recorder *refused = LoadRequest(Request(@"https://www.filestackapi.com/api/store/S3", @"trace"), 0);
+		Check(gEngineLoads == 3 && [refused.events isEqual:@[@"fail -105"]], @"Arc sends nothing to a blocked service");
+		ArcURLLoadConfiguration *plain = [ArcURLLoadConfiguration new];
+		plain.url = [NSURL URLWithString:@"https://www.filestackapi.com/favicon.ico"];
+		[application loadUrl:plain withDelegate:nil];
+		Check(gEngineLoads == 4, @"a load without data goes ahead");
+		plain.payloadFileURL = [NSURL fileURLWithPath:@"/dev/null"];
+		Check([LoadRequest(plain, 0).events isEqual:@[@"fail -105"]] && gEngineLoads == 4, @"nor a file");
 
 		// The fakes keep what they were asked, and answer with one good group plus things to drop.
 		NSString *answer = @"{\"groups\":[{\"name\":\" `First`\\nGroup \",\"tabs\":[1,3,1,99,0,-4]},{\"name\":\"Again\",\"tabs\":[1,2]},{\"name\":\"\",\"tabs\":[2,4]},{\"name\":\"Single\",\"tabs\":[4]}]}";

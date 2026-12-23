@@ -1,0 +1,64 @@
+<!doctype html><meta charset=utf-8><title>fair</title>
+<style>body{margin:0;background:#fff;height:3000px}#box{position:relative;width:640px;height:360px;margin:40px}video{width:100%;height:100%;display:block}
+#cap{position:absolute;left:20px;bottom:20px;width:200px;height:40px;background:#f0f}</style>
+<div id=box><video id=v playsinline></video><div id=cap></div></div>
+<script>
+const q=new URLSearchParams(location.search),v=document.getElementById('v');
+const S=window.S={log:[],keys:[],spc:0,ckc:0,events:[]};
+const note=(...a)=>S.log.push(a.map(String).join(' '));
+for(const e of['playing','pause','waiting','seeking','seeked','ended','error','encrypted','loadedmetadata','stalled','ratechange','volumechange'])v.addEventListener(e,()=>{S.events.push(e);if(e==='error')note('error',v.error&&v.error.code,v.error&&v.error.message)});
+const boxes=(b,at=0,end=b.length)=>{const d=new DataView(b.buffer,b.byteOffset),out=[];while(at+8<=end){let n=d.getUint32(at),t=String.fromCharCode(...b.subarray(at+4,at+8));if(n<8)break;out.push({t,at,n,whole:at+n<=end});at+=n}return out};
+const find=(b,path,at=0,end=b.length)=>{for(const x of boxes(b,at,end))if(x.t===path[0]){if(path.length===1)return x;const skip=x.t==='stsd'?16:x.t==='encv'?86:x.t==='enca'?36:8;return find(b,path.slice(1),x.at+skip,x.at+x.n)}};
+const b64=a=>btoa(String.fromCharCode(...a));
+const u32=n=>[n>>>24,n>>>16&255,n>>>8&255,n&255];
+const box=(t,...p)=>{const c=p.flatMap(x=>[...x]);return[...u32(c.length+8),...t.split('').map(c=>c.charCodeAt(0)),...c]};
+function pieces(b){const list=boxes(b).filter(x=>x.whole),first=list.findIndex(x=>x.t==='moof'||x.t==='sidx'||x.t==='styp');const init=b.slice(0,list[first].at),segs=[];let from=null;
+ for(const x of list.slice(first)){if(x.t==='moof')from=x.at;if(x.t==='mdat'&&from!==null){segs.push(b.slice(from,x.at+x.n));from=null}}return{init,segs}}
+async function keys(videoInit,mode){
+ const access=await navigator.requestMediaKeySystemAccess(q.get('ks')||'com.apple.fps',[{initDataTypes:['sinf','cenc'],videoCapabilities:[{contentType:'video/mp4; codecs="avc1.64001f"',robustness:''}],audioCapabilities:[{contentType:'audio/mp4; codecs="mp4a.40.2"',robustness:''}]}]);
+ note('access',access.keySystem);const mk=await access.createMediaKeys();
+ await mk.setServerCertificate(await(await fetch('/vectors/fairplay.cer')).arrayBuffer());
+ await v.setMediaKeys(mk);note('mediakeys');
+ if(mode==='clear')return;
+ const session=async(kidOver,keysOver)=>{const s=S.session=(keysOver||mk).createSession();S.messages=0;
+ // For cenc data WebKit's message is a JSON list with one request per key, and it wants the answers back the same way.
+ const ask=async body=>{const token=(await(await fetch('/vectors/token.txt')).text()).trim();
+  const r=await fetch('https://drm-fairplay-licensing.axprod.net/AcquireLicense',{method:'POST',headers:{'X-AxDRM-Message':q.has('refuse')&&!(q.get('refuse')==='once'&&S.tries>1)?'x':token,'content-type':'application/octet-stream'},body});
+  note('license',r.status);const c=new Uint8Array(await r.arrayBuffer());S.ckc=c.byteLength;if(!r.ok&&q.get('refuse')!=='pass')throw Error('refused');
+  // A license that WebKit itself refuses: the server's refusal can be empty.
+  return r.ok?c:crypto.getRandomValues(new Uint8Array(900))};
+ s.addEventListener('message',async e=>{S.messages++;S.spc=e.message.byteLength;const text=new TextDecoder().decode(e.message);let list=null;try{if(text[0]==='[')list=JSON.parse(text)}catch{}
+  if(list)note('list of',list.length,Object.keys(list[0]).join());
+  try{if(list){const out=[];for(const x of list)out.push({keyID:x.keyID,payload:b64(await ask(Uint8Array.from(atob(x.payload),c=>c.charCodeAt(0))))});await s.update(new TextEncoder().encode(JSON.stringify(out)))}
+   else await s.update(await ask(e.message));note('updated')}catch(x){note('update failed',x);if(String(x).includes('refused')){s.close();if(['close','once'].includes(q.get('refuse'))&&(S.tries=(S.tries||1)+1)<=4)setTimeout(()=>session(crypto.getRandomValues(new Uint8Array(16))),500)}}});
+ s.addEventListener('keystatuseschange',()=>{S.keys=[...s.keyStatuses].map(([,x])=>x)});
+ const sinf=find(videoInit,['moov','trak','mdia','minf','stbl','stsd','encv','sinf']);const body=videoInit.slice(sinf.at+8,sinf.at+sinf.n);
+ if(mode==='cenc'||kidOver){const tenc=find(videoInit,['moov','trak','mdia','minf','stbl','stsd','encv','sinf','schi','tenc']);const kid=kidOver||videoInit.slice(tenc.at+16,tenc.at+32);
+  const data=box('fpsd',box('fpsi',u32(0),[99,98,99,115]),box('fpsk',box('fkri',u32(0),kid)));
+  const pssh=box('pssh',u32(0),[0x94,0xCE,0x86,0xFB,7,0xFF,0x4F,0x43,0xAD,0xB8,0x93,0xD2,0xFA,0x96,0x8C,0xA2],u32(data.length),data);
+  await s.generateRequest('cenc',new Uint8Array(pssh));}
+ else await s.generateRequest('sinf',new TextEncoder().encode(JSON.stringify({sinf:[b64(body)]})));
+ note('requested')};
+ S.next=session;
+ // ?script=same|other|newkeys|blocked: closes the first session and asks again, then tells the test server how that went.
+ if(q.has('script')){const how=q.get('script'),within=(p,ms)=>Promise.race([p.then(()=>'done',x=>String(x)),new Promise(r=>setTimeout(r,ms,'never'))]);(async()=>{
+  await new Promise(r=>setTimeout(r,6000));const first={messages:S.messages,keys:S.keys,t:v.currentTime};const closing=await within(S.session.close(),4000);let other;
+  if(how==='newkeys'){other=await access.createMediaKeys();await other.setServerCertificate(await(await fetch('/vectors/fairplay.cer')).arrayBuffer());await within(v.setMediaKeys(other),3000)}
+  if(how==='blocked')await within(session(),2000);
+  const asking=await within(session(['other','blocked'].includes(how)?crypto.getRandomValues(new Uint8Array(16)):undefined,other),6000);await new Promise(r=>setTimeout(r,2500));
+  fetch('/report?'+encodeURIComponent(JSON.stringify({how,first,closing,asking,messages:S.messages,keys:S.keys,log:S.log.slice(4)})))})()}
+await session()}
+window.go=async()=>{const dir=q.get('dir')||'p',mode=q.get('mode')||'sinf';
+ const[vb,ab]=await Promise.all(['video-H264-720-2100k-video-avc1.mp4','audio-en-audio-en-mp4a.mp4'].map(async f=>new Uint8Array(await(await fetch(`/vectors/${dir}/${f}`)).arrayBuffer())));
+ const vp=pieces(vb),ap=pieces(ab);note('segments',vp.segs.length,ap.segs.length);
+ if(mode!=='none')await keys(vp.init,mode);
+ const ms=S.ms=new(q.has('mms')?ManagedMediaSource:MediaSource)();
+ if(q.has('mms')){v.disableRemotePlayback=true;v.srcObject=ms}else v.src=URL.createObjectURL(ms);
+ await new Promise(r=>ms.addEventListener('sourceopen',r,{once:true}));
+ const sv=ms.addSourceBuffer('video/mp4; codecs="avc1.64001f"'),sa=ms.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+ const add=async(sb,list)=>{for(const x of list){sb.appendBuffer(x);await new Promise((r,j)=>{sb.addEventListener('updateend',r,{once:true});sb.addEventListener('error',()=>j(Error('append')),{once:true})})}};
+ v.volume=.02;await Promise.all([add(sv,[vp.init,...vp.segs]),add(sa,[ap.init,...ap.segs])]);note('appended',v.buffered.length&&v.buffered.end(0));
+ await v.play();note('playing')};
+window.state=()=>{const p=v.getVideoPlaybackQuality();return{t:+v.currentTime.toFixed(2),paused:v.paused,ready:v.readyState,w:v.videoWidth,h:v.videoHeight,frames:p.totalVideoFrames,dropped:p.droppedVideoFrames,keys:S.keys,spc:S.spc,ckc:S.ckc,err:v.error&&v.error.message,log:S.log,dur:String(v.duration),events:S.events.slice(-12)}};
+if(!q.has('wait'))go().catch(e=>note('go failed',e&&e.name,e&&e.message));
+</script>
