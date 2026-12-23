@@ -1,6 +1,6 @@
 # Some websites signed you out when you quit ArcMod
 
-**SEV-2** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in the next version
+**SEV-2** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in v0.3.0
 
 Some websites only keep you signed in until you quit the browser. Arc keeps those sign-ins anyway. ArcMod dropped them, so you had to sign in to those sites again after every quit or update.
 
@@ -30,7 +30,7 @@ We tested this with cookies, not with a real account.
 
 ## Immediate fixes
 
-- **Done, in the next version:** the engine now opens where you left off, as Arc's does. Cookies, permissions, and tabs all come back as they do on Arc's own engine.
+- **Done, in v0.3.0:** the engine now opens where you left off, as Arc's does. Cookies, permissions, and tabs all come back as they do on Arc's own engine.
 
 ## Structural fixes
 

@@ -1,6 +1,6 @@
 # Every incognito download asked where to save it
 
-**SEV-3** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in the next version
+**SEV-3** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in v0.3.0
 
 Every download in an incognito window opened a Save panel, even with "ask where to save" turned off. Arc saves straight to your download folder. The download waited until you answered.
 
@@ -28,7 +28,7 @@ Every download in an incognito window opened a Save panel, even with "ask where 
 
 ## Immediate fixes
 
-- **Done, in the next version:** incognito windows follow your own setting.
+- **Done, in v0.3.0:** incognito windows follow your own setting.
 
 ## Structural fixes
 
@@ -39,7 +39,7 @@ Every download in an incognito window opened a Save panel, even with "ask where 
 
 ### Notice it sooner
 
-- **Done, in the next version:** a test that fails when the engine changes a setting we haven't reviewed, in ordinary and incognito windows. It caught this one on the engine without the fix, and passes with it.
+- **Done, in v0.3.0:** a test that fails when the engine changes a setting we haven't reviewed, in ordinary and incognito windows. It caught this one on the engine without the fix, and passes with it.
 - **Planned:** compare the default settings at each Chromium update.
 
 ### Do less harm
@@ -50,4 +50,4 @@ Nothing is planned. Pressing Save is all it took.
 
 **Commits:** engine `45ef31f9`; app `693092f`. The setting is `download.prompt_for_download`.
 
-The comparison also turned up a built-in "Gemini in Chrome" extension that Google's sites could look for. It's gone in the next version (engine `f3a7024a`). The other differences don't change anything you'd notice, except that Google Meet's CPU graph is probably missing. [The full list](../notes/engine-searches-2026-12-22.md#settings-compared-with-arcs-engine) has them all.
+The comparison also turned up a built-in "Gemini in Chrome" extension that Google's sites could look for. It's gone in v0.3.0 (engine `f3a7024a`). The other differences don't change anything you'd notice, except that Google Meet's CPU graph is probably missing. [The full list](../notes/engine-searches-2026-12-22.md#settings-compared-with-arcs-engine) has them all.

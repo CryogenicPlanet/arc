@@ -1,6 +1,6 @@
 # Paste and Match Style was greyed out on web pages
 
-**SEV-3** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in the next version
+**SEV-3** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in v0.3.0
 
 **Edit > Paste and Match Style** was greyed out while you were on a web page. In Arc it works. Ordinary Paste was fine.
 
@@ -26,7 +26,7 @@ Until then, the test passed when an item was greyed out and nothing happened.
 
 ## Immediate fixes
 
-- **Done, in the next version:** the page answers to both names.
+- **Done, in v0.3.0:** the page answers to both names.
 
 ## Structural fixes
 
