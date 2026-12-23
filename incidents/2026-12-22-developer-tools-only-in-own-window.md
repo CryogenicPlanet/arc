@@ -1,6 +1,6 @@
 # Developer Tools only opened in their own window
 
-**SEV-2** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in the next version
+**SEV-2** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in v0.3.0
 
 In Arc, Developer Tools open next to the page, and you can move them. In ArcMod they always opened in a separate window, and the menu to move them was missing. Device mode did nothing, and Inspect Elements needed two presses.
 
@@ -28,9 +28,9 @@ Our older tests only opened Developer Tools for an extension, which always gets 
 
 ## Immediate fixes
 
-- **Done, in the next version:** the tools dock right, left, or at the bottom, or open in their own window, and remember which. Device mode works, and Inspect Elements needs one press.
-- **Done, in the next version:** when an extension moves a tab, its tools follow it.
-- **Done, in the next version:** in Little Arc, the tools get their own window, as in Arc.
+- **Done, in v0.3.0:** the tools dock right, left, or at the bottom, or open in their own window, and remember which. Device mode works, and Inspect Elements needs one press.
+- **Done, in v0.3.0:** when an extension moves a tab, its tools follow it.
+- **Done, in v0.3.0:** in Little Arc, the tools get their own window, as in Arc.
 
 ## Structural fixes
 

@@ -1,6 +1,6 @@
 # Zoom and Slack links worked only once
 
-**SEV-2** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in the next version
+**SEV-2** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in v0.3.0
 
 The first link that opened another app, such as Zoom or Slack, worked. After that, every such link in every tab did nothing until you restarted ArcMod. Nothing told you why.
 
@@ -30,9 +30,9 @@ The first link that opened another app, such as Zoom or Slack, worked. After tha
 
 ## Immediate fixes
 
-- **Done, in the next version:** every click asks again, as in Arc.
-- **Done, in the next version:** links inside frames, forms, and redirects now show Arc's question. Before, Chrome's own question could stay hidden behind another tab.
-- **Done, in the next version:** the old bug also happened to stop pages in Claude's tabs from asking you over and over. Those pages now can't open other apps, unless you've just clicked in them yourself.
+- **Done, in v0.3.0:** every click asks again, as in Arc.
+- **Done, in v0.3.0:** links inside frames, forms, and redirects now show Arc's question. Before, Chrome's own question could stay hidden behind another tab.
+- **Done, in v0.3.0:** the old bug also happened to stop pages in Claude's tabs from asking you over and over. Those pages now can't open other apps, unless you've just clicked in them yourself.
 
 ## Structural fixes
 
@@ -44,7 +44,7 @@ The first link that opened another app, such as Zoom or Slack, worked. After tha
 
 ### Notice it sooner
 
-- **Done, in the next version:** the same tests are in the full run that every new engine has to pass.
+- **Done, in v0.3.0:** the same tests are in the full run that every new engine has to pass.
 
 ### Do less harm
 

@@ -1,6 +1,6 @@
 # Deleting cookies or a profile made ArcMod quit
 
-**SEV-2** · Found 2026-12-23 · Never in a release · Fixed in the next version
+**SEV-2** · Found 2026-12-23 · Never in a release · Fixed in v0.3.0
 
 If you deleted your cookies and site data, or a profile, ArcMod could quit right away. After deleting cookies, it could quit again just after you reopened it.
 
@@ -36,8 +36,8 @@ We've seen the crash on macOS 15. We haven't tried it on macOS 26.
 
 ## Immediate fixes
 
-- **Done, in the next version:** the engine starts Safari's engine first, and then asks.
-- **Done, in the next version:** ArcMod had the same fault in its own cleanup, 10 seconds after opening. It could have made ArcMod quit every time you opened it. That part was never installed anywhere.
+- **Done, in v0.3.0:** the engine starts Safari's engine first, and then asks.
+- **Done, in v0.3.0:** ArcMod had the same fault in its own cleanup, 10 seconds after opening. It could have made ArcMod quit every time you opened it. That part was never installed anywhere.
 
 ## Structural fixes
 

@@ -1,6 +1,6 @@
 # Stopping an update at the wrong moment broke ArcMod
 
-**SEV-2** · Found 2026-12-23 · In v0.1.0 to v0.2.5 · Fixed in the next version
+**SEV-2** · Found 2026-12-23 · In v0.1.0 to v0.2.5 · Fixed in v0.3.0
 
 If you build ArcMod from source and stopped an update in its very last moment, ArcMod was left half deleted and wouldn't open. Your tabs, Spaces, and logins weren't touched.
 
@@ -34,9 +34,9 @@ It isn't a SEV-1 because nothing is lost, and running the update again brings Ar
 
 ## Immediate fixes
 
-- **Done, in the next version:** the old app is only moved aside. It's deleted once the new one is in its place. If that fails, the old one comes back.
+- **Done, in v0.3.0:** the old app is only moved aside. It's deleted once the new one is in its place. If that fails, the old one comes back.
 
-An update always runs the updater you already have. So this helps from the first update you make after you get the next version.
+An update always runs the updater you already have. So this helps from the first update you make once you have v0.3.0.
 
 One gap is left. A forced kill or a power cut in exactly the moment between moving the old app aside and putting the new one in its place still leaves no ArcMod there. The old app is then beside it under a hidden name, and the new one is still in the source's `build` folder. Running the update again puts ArcMod back.
 
@@ -44,8 +44,8 @@ One gap is left. A forced kill or a power cut in exactly the moment between movi
 
 ### Stop it from happening
 
-- **Done, in the next version:** tests that stop the replacement, make it fail, and clear up after one that was stopped.
-- **Done, in the next version:** both updaters now replace the app in the same order.
+- **Done, in v0.3.0:** tests that stop the replacement, make it fail, and clear up after one that was stopped.
+- **Done, in v0.3.0:** both updaters now replace the app in the same order.
 
 ### Notice it sooner
 
@@ -58,7 +58,7 @@ Nothing to change. The test pointed straight at the step.
 
 ### Do less harm
 
-- **Done, in the next version:** the next update first puts back an app that a stopped one had moved aside, and removes what it left behind. Our first version of this did that too late: the update finished, but with Arc's own engine in place of ArcMod's. We found that before the release.
+- **Done, in v0.3.0:** the next update first puts back an app that a stopped one had moved aside, and removes what it left behind. Our first version of this did that too late: the update finished, but with Arc's own engine in place of ArcMod's. We found that before the release.
 
 We can't fix the updater people already have. That's why the workaround is on this page.
 
