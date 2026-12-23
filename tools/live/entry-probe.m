@@ -6,6 +6,7 @@
 
 static NSMenu *shownMenu;     // what the last menu to open was; none of them really opens
 static NSString *wantedItem;  // the item to press in the next menu, or nil to only list it
+static BOOL listHidden;       // also list items nobody sees, which are there for their shortcut
 static BOOL pressedItem;
 
 static NSString *shortcutOf(NSMenuItem *item) {
@@ -21,7 +22,7 @@ static BOOL listMenu(NSMenu *menu, NSString *prefix, NSString *wanted, NSMutable
   [menu update];
   for (NSInteger i = 0; i < menu.numberOfItems; i++) {
     NSMenuItem *item = [menu itemAtIndex:i];
-    if (item.separatorItem || item.hidden) continue;
+    if (item.separatorItem || (item.hidden && !listHidden)) continue;
     NSString *path = [prefix stringByAppendingString:item.title.length ? item.title : item.attributedTitle.string ?: @""];
     if (item.submenu) {
       // A submenu that is off can't be opened, whatever its items say.
@@ -30,7 +31,7 @@ static BOOL listMenu(NSMenu *menu, NSString *prefix, NSString *wanted, NSMutable
     } else if (!wanted) {
       id target = item.target ?: (item.action ? [NSApp targetForAction:item.action to:nil from:item] : nil);
       [found addObject:@{@"path": path, @"enabled": @(item.enabled), @"action": item.action ? NSStringFromSelector(item.action) : @"", @"target": target ? NSStringFromClass([target class]) : @"",
-        @"shortcut": shortcutOf(item), @"alternate": @(item.alternate), @"view": @(item.view != nil)}];
+        @"shortcut": shortcutOf(item), @"alternate": @(item.alternate), @"hidden": @(item.hidden), @"view": @(item.view != nil)}];
     } else if ([path isEqual:wanted] && item.enabled) {
       [menu performActionForItemAtIndex:i];
       return YES;
@@ -58,8 +59,11 @@ static BOOL popUpFromButton(NSMenu *menu, SEL command, NSMenuItem *item, NSPoint
   return NO;
 }
 
+// Front to back, then the ones NSApp.orderedWindows leaves out: it has no panels, and Little Arc can be one.
 static NSArray<NSWindow *> *shownWindows(NSString *wanted) {
-  return [NSApp.orderedWindows filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSWindow *window, NSDictionary *ignored) {
+  NSMutableOrderedSet *all = [NSMutableOrderedSet orderedSetWithArray:NSApp.orderedWindows];
+  [all addObjectsFromArray:NSApp.windows];
+  return [all.array filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSWindow *window, NSDictionary *ignored) {
     return window.visible && window.alphaValue > 0 && window.frame.size.width >= 20 && (!wanted.length || [NSStringFromClass(window.class) containsString:wanted]);
   }]];
 }
@@ -162,6 +166,32 @@ static void listTexts(NSView *view, NSMutableArray *found) {
   for (NSView *child in view.subviews) listTexts(child, found);
 }
 
+// Which Apple events reached the app since it started, such as "GURL/GURL" for a link and "aevt/odoc" for a file. macOS
+// often starts an app without the link it was meant to open, and then the app can't be blamed for not opening it.
+static NSMutableArray *events;
+static IMP dispatchEvent;
+static void noteEvent(const AppleEvent *event, NSString *after) {
+  DescType type; Size size; AEEventClass kind = 0; AEEventID name = 0;
+  AEGetAttributePtr(event, keyEventClassAttr, typeType, &type, &kind, sizeof kind, &size);
+  AEGetAttributePtr(event, keyEventIDAttr, typeType, &type, &name, sizeof name, &size);
+  NSString *(^text)(FourCharCode) = ^(FourCharCode code) { return [NSString stringWithFormat:@"%c%c%c%c", code >> 24, code >> 16 & 255, code >> 8 & 255, code & 255]; };
+  [events addObject:[NSString stringWithFormat:@"%@/%@%@", text(kind), text(name), after]];
+}
+static OSErr dispatched(id self, SEL command, const AppleEvent *event, AppleEvent *reply, SRefCon context) {
+  noteEvent(event, @"");
+  return ((OSErr (*)(id, SEL, const AppleEvent *, AppleEvent *, SRefCon))dispatchEvent)(self, command, event, reply, context);
+}
+static OSErr nobodyTook(const AppleEvent *event, AppleEvent *reply, SRefCon context) {
+  noteEvent(event, @" that nothing handles");
+  return errAEEventNotHandled;
+}
+__attribute__((constructor)) static void watchEvents(void) {
+  events = [NSMutableArray new];
+  AEInstallEventHandler(typeWildCard, typeWildCard, NewAEEventHandlerUPP(nobodyTook), 0, false);
+  Method method = class_getInstanceMethod(NSAppleEventManager.class, NSSelectorFromString(@"dispatchRawAppleEvent:withRawReply:handlerRefCon:"));
+  if (method) dispatchEvent = method_setImplementation(method, (IMP)dispatched);
+}
+
 NSDictionary *entryAnswer(NSDictionary *request) {
   static dispatch_once_t once;
   dispatch_once(&once, ^{ method_setImplementation(class_getInstanceMethod(NSMenu.class, @selector(popUpMenuPositioningItem:atLocation:inView:)), (IMP)popUpFromButton); });
@@ -170,7 +200,9 @@ NSDictionary *entryAnswer(NSDictionary *request) {
   // The menu bar, or the menu the Dock asks for.
   if ([action isEqual:@"menu"]) {
     NSMutableArray *items = [NSMutableArray new];
+    listHidden = [request[@"hidden"] boolValue];
     listMenu([request[@"menu"] isEqual:@"dock"] ? [NSApp.delegate applicationDockMenu:NSApp] : NSApp.mainMenu, @"", nil, items);
+    listHidden = NO;
     return @{@"items": items};
   }
   if ([action isEqual:@"everyMenu"]) return window ? @{@"menus": everyMenu(window)} : @{@"error": @"no such window"};
@@ -228,6 +260,7 @@ NSDictionary *entryAnswer(NSDictionary *request) {
     for (NSWindow *one in shownWindows(request[@"window"])) listTexts(one.contentView, found);
     return @{@"texts": found};
   }
+  if ([action isEqual:@"events"]) return @{@"events": [events copy]};
   // A page another device hands over (Handoff), as macOS gives it to the app.
   if ([action isEqual:@"handoff"]) {
     NSUserActivity *activity = [[NSUserActivity alloc] initWithActivityType:NSUserActivityTypeBrowsingWeb];
