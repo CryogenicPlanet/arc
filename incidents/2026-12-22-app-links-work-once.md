@@ -32,7 +32,7 @@ Our older tests never clicked a link to another app.
 
 - **Done, in the next version:** every click asks again, as in Arc.
 - **Done, in the next version:** links inside frames, forms, and redirects now show Arc's question. Before, Chrome's own question could stay hidden behind another tab.
-- **Done, in the next version:** the old bug also happened to stop pages in Claude's tabs from asking you over and over. Those pages now can't open other apps at all.
+- **Done, in the next version:** the old bug also happened to stop pages in Claude's tabs from asking you over and over. Those pages now can't open other apps, unless you've just clicked in them yourself.
 
 **So it can't come back**
 
@@ -46,4 +46,4 @@ Our older tests never clicked a link to another app.
 
 Keeping Claude's tabs from opening apps took three tries. The first missed links that open a new page. The second missed a tab that is the first page after a start. The test for that last case hasn't run yet.
 
-We checked 213 yes/no values in the engine, and 38 of them only ever change one way. One other is worth knowing: if the on-device AI service fails to load, it can't be tried again until ArcMod restarts. We left that as it is.
+We checked 213 yes/no values in the engine, and 38 of them only ever change one way. [The full list](../notes/engine-searches-2026-12-22.md#values-that-are-set-once) says what each one does. One other is worth knowing: if the on-device AI service fails to load, it can't be tried again until ArcMod restarts. We left that as it is.

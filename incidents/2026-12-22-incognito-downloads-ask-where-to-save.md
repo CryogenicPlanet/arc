@@ -41,4 +41,4 @@ Our older tests only downloaded files in ordinary windows.
 
 **Commits:** engine `45ef31f9`; app `693092f`. The setting is `download.prompt_for_download`.
 
-The comparison also turned up a built-in "Gemini in Chrome" extension that Google's sites could look for. It's gone in the next version (engine `f3a7024a`). The other differences don't change anything you'd notice.
+The comparison also turned up a built-in "Gemini in Chrome" extension that Google's sites could look for. It's gone in the next version (engine `f3a7024a`). The other differences don't change anything you'd notice, except that Google Meet's CPU graph is probably missing. [The full list](../notes/engine-searches-2026-12-22.md#settings-compared-with-arcs-engine) has them all.
