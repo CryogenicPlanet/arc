@@ -676,7 +676,7 @@ const profilesAtLaunch: Group = { name: "profiles at launch", run: async (site, 
 } };
 
 // Chromium's own UI code changes some settings by itself, for a UI that Arc doesn't have. The download bubble did, and so
-// each incognito download asked where to save it. Both lists were compared with Arc's own engine on 2026-12-22. A new name
+// each incognito download asked where to save it. The lists were compared with Arc's own engine on 2026-12-22 and 23. A new name
 // here means that a Chromium update changes one more: find the code that does it and what it does without Chrome's UI,
 // compare with Arc's engine, and only then add the name.
 const changedInIncognito: Readonly<Record<string, boolean>> = {
@@ -688,6 +688,7 @@ const changedInIncognito: Readonly<Record<string, boolean>> = {
 // Switches with the value they get.
 const switchesChanged: Readonly<Record<string, boolean>> = {
   "accessibility.captions.headless_caption_enabled": false,
+  "download.directory_upgrade": true,
   "extensions.alerts.initialized": true,
   "omnibox.keyword_space_triggering_enabled": false,
   "privacy_sandbox.first_party_sets_data_access_allowed_initialized": true,
@@ -705,22 +706,24 @@ const switchesChanged: Readonly<Record<string, boolean>> = {
 // Records, counters, dates and names. Their values differ from run to run, or can hold addresses.
 const othersChanged: ReadonlySet<string> = new Set(`
   account_tracker_service_last_update aim_eligibility_service.aim_eligibility_response apps.shortcuts_arch apps.shortcuts_os_version
-  apps.shortcuts_version autofill.autofill_ai.opt_in_status autofill.last_version_deduped bookmark.storage_computation_last_update
-  commerce_daily_metrics_last_update_time countryid_at_install default_apps_install_state domain_diversity.last_reporting_timestamp
-  domain_diversity.last_reporting_timestamp_v4 download.default_directory enterprise_profile_guid
+  apps.shortcuts_version autocomplete.retention_policy_last_version autofill.autofill_ai.opt_in_status autofill.last_version_deduped
+  bookmark.storage_computation_last_update commerce_daily_metrics_last_update_time countryid_at_install default_apps_install_state
+  domain_diversity.last_reporting_timestamp domain_diversity.last_reporting_timestamp_v4 download.default_directory enterprise_profile_guid
   enterprise_search_aggregator_settings.template_url_data extensions.chrome_url_overrides extensions.last_chrome_version extensions.settings
   gaia_cookie.changed_time gaia_cookie.hash gaia_cookie.last_list_accounts_binary_data gaia_cookie.periodic_report_time_2
   gcm.product_category_for_subtypes google.services.signin_scoped_device_id in_product_help.recent_session_enabled_time
   in_product_help.recent_session_start_times in_product_help.session_last_active_time in_product_help.session_number
-  in_product_help.session_start_time intl.selected_languages media_router.receiver_id_hash_token ntp.num_personal_suggestions
-  optimization_guide.hintsfetcher.hosts_successfully_fetched optimization_guide.previously_registered_optimization_types profile.avatar_index
-  profile.background_password_check profile.content_settings.exceptions.fedcm_idp_signin profile.content_settings.exceptions.local_network_access
-  profile.content_settings.pref_version profile.created_by_version profile.creation_time profile.exit_type
-  profile.managed.locally_parent_approved_extensions profile.managed.locally_parent_approved_extensions_migration_state
-  profile.managed_configuration.last_hash profile.managed_user_id profile.name profile_network_context_service.http_cache_finch_experiment_groups
-  safebrowsing.event_timestamps safebrowsing.metrics_last_log_time savefile.default_directory schedule_to_flush_to_disk
-  segmentation_platform.client_result_prefs segmentation_platform.uma_in_sql_start_time sessions.event_log sessions.session_data_status
-  signin.accounts_metadata_dict site_search_settings.template_url_data vertical_tabs.uncollapsed_width web_apps.did_migrate_default_chrome_apps
+  in_product_help.session_start_time intl.selected_languages media.engagement.schema_version media_router.receiver_id_hash_token
+  ntp.num_personal_suggestions optimization_guide.hintsfetcher.hosts_successfully_fetched optimization_guide.previously_registered_optimization_types
+  profile.avatar_index profile.background_password_check profile.content_settings.exceptions.fedcm_idp_signin
+  profile.content_settings.exceptions.local_network_access profile.content_settings.exceptions.media_engagement
+  profile.content_settings.exceptions.site_engagement profile.content_settings.pref_version profile.created_by_version profile.creation_time
+  profile.exit_type profile.last_engagement_time profile.managed.locally_parent_approved_extensions
+  profile.managed.locally_parent_approved_extensions_migration_state profile.managed_configuration.last_hash profile.managed_user_id profile.name
+  profile.password_hash_data_list profile_network_context_service.http_cache_finch_experiment_groups safebrowsing.event_timestamps
+  safebrowsing.metrics_last_log_time savefile.default_directory schedule_to_flush_to_disk segmentation_platform.client_result_prefs
+  segmentation_platform.uma_in_sql_start_time sessions.event_log sessions.session_data_status signin.accounts_metadata_dict
+  site_search_settings.template_url_data vertical_tabs.uncollapsed_width web_apps.did_migrate_default_chrome_apps
   web_apps.last_preinstall_synchronize_version webauthn.touchid.metadata_secret
 `.trim().split(/\s+/));
 type Settings = Readonly<Record<string, boolean | null>>;
