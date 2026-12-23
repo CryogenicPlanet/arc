@@ -6,7 +6,7 @@
 //   bun tools/live/entry-coverage.ts --table  one line for each way in
 import policy from "../../resources/local-shortcut-policy.json";
 import routing from "../../resources/shortcut-menu-routing.json";
-import { features, panes } from "./entries";
+import { features, keyOnly, panes } from "./entries";
 import { findEntryPoints, type EntryPoint } from "./entry-points";
 import { arcMenus } from "./known-menus";
 
@@ -32,7 +32,13 @@ const internal = "Arc's own message between two parts of the app after the press
 const byRoute = new Map(features.flatMap((feature) => feature.routes.map((route) => [route.entry, `${feature.name} by ${route.entry}`] as const)));
 const local = new Set(policy.selectors);
 const servers = new Set([...routing.serviceOrIntegration, "newNote:", "newEasel:", "newNoteInSplitView:", "peekEmail:", "joinLiveMeeting:", "openResources:"]);
-const skipped = /Quit Arc|Hide|Default Browser|Force Refresh|Record Trace|Speaking|Full Screen/;
+// "menu bar" presses none of these. The ones after Full Screen are in the Help menu, which it leaves alone.
+const skipped = /Quit Arc|Hide|Default Browser|Force Refresh|Record Trace|Speaking|Full Screen|Copy Arc Info|Essential Keyboard Shortcuts|Getting Started|Open Task Manager|Restore Data|Reveal Arc Data/;
+// What Arc calls an item while it runs, where its menu file has another name.
+const shownAs: Readonly<Record<string, string>> = {
+  "Clear Unpinned Tabs": "Clear Today", "Collapse Pinned Section": "Collapse Pinned Tabs", "Toggle Developer Mode": "Turn off Developer Mode for this site",
+  "View Archive": "View Archive…", "View Downloads": "View Downloads…", "View Library": "Open Library…", "View Media": "View Media…",
+};
 
 // In the running app the check's name has the menu it is in: "menu bar: File > New Window".
 const menuBar = (item: EntryPoint): Cover => {
@@ -42,7 +48,11 @@ const menuBar = (item: EntryPoint): Cover => {
   if (title === "Quit Arc") return covered("no", "Quit asks first", "the question shows");
   if (title === "Set as Default Browser") return covered("ArcMod allows it", "Set as Default Browser can be chosen", "the item isn't greyed out; choosing it would change the Mac");
   if (title.endsWith("Trace")) return none("needs Arc's servers", "records a trace for Arc's developers; its state only exists for a signed-in user");
-  return skipped.test(title) ? covered(account, everyMenuCheck, enabled) : covered(account, `menu bar: … ${title}`, pressed);
+  if (item.route === "resetTab:") return covered(account, `only by key: ${title}`, "the pinned tab is back on its page");
+  if (keyOnly.some(([, command]) => command === item.route)) return covered(account, `only by key: ${title}`, pressed);
+  if (item.route === "expandPinnedSection:") return covered(account, "Expand Pinned Tabs brings them back", "the menu offers to collapse them again");
+  if (item.route === "openInCurrentSpace:") return covered(account, "Little Arc, then move the page to the sidebar", "the page is in the main window");
+  return skipped.test(title) ? covered(account, everyMenuCheck, enabled) : covered(account, `menu bar: … ${shownAs[title] ?? title}`, pressed);
 };
 
 // First match wins. Keep the patterns as narrow as the sentence next to them.

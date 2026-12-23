@@ -5,7 +5,7 @@
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { browserWindows, clickLink, linkOpens, markOf, rightClick, selectTab, selectWithMouse, shownPage, splitIsShown, tabId, tabPlaces, withPlaces, type Group, type TabPlace } from "./checks";
+import { browserWindows, clickLink, linkOpens, markOf, rightClick, selectTab, selectWithMouse, shownPage, splitIsShown, tabId, tabPlaces, unexpectedWindow, withPlaces, type Group, type TabPlace } from "./checks";
 import { finalApp } from "../build-paths";
 import { bundleId, closeTab, isVisible, openFromOutside, openTab, probe, quit, start, targets, tell, waitFor, watch, windows } from "./harness";
 import menuInventory from "../../resources/shortcut-menu-inventory.json";
@@ -512,4 +512,60 @@ const sharing: Group = { name: "sharing without an account", run: async (site, r
   }));
 } };
 
-export const entryGroups: readonly Group[] = [everyMenu, ...sameResult, sharing, startedByLink, fromOutside, settingsPanes, scripting];
+// Items of Arc's menu file that the menu bar never shows. Duplicate has routes of its own above.
+export const keyOnly = [
+  ["Collapse All Folders", "collapseAllFolders:"], ["Expand All Folders", "expandAllFolders:"], ["Rename Current Item", "rename:"],
+  ["Cycle Tab Forward", "cycleTabForward:"], ["Cycle Tab Backward", "cycleTabBackward:"],
+  ["Tab Switcher (forward)", "cycleToNextRecentTab:"], ["Tab Switcher (backward)", "cycleToPreviousRecentTab:"],
+  ["Reveal Current Tab", "focusSidebar:"], ["Exit", "exit:"], ["New ChatGPT Message…", "gptMessage:"], ["Reset Tab to Original URL", "resetTab:"],
+] as const;
+// These wait for more keys, which a check doesn't press, so what they leave open goes with a new start.
+const waitsForKeys: ReadonlySet<string> = new Set(["Rename Current Item", "Tab Switcher (forward)", "Tab Switcher (backward)", "New ChatGPT Message…"]);
+const onlyByKey: Group = { name: "menu items only a key starts", run: async (site, report) => {
+  await withPlaces(site);
+  for (const [title, command] of keyOnly.filter(([, one]) => one !== "resetTab:")) report(await watch(`only by key: ${title}`, async () => {
+    // The check before opened links, each in a tab of its own.
+    for (const tab of (await tabs()).filter((one) => one.place === "unpinned")) await script(`tell front window to tell (first tab whose id is "${tab.id}") to close`);
+    (await openTab(`${site.url}/menu?${markOf(normal)}`)).close();
+    const id = await tell("get id of active tab of front window");
+    await probe({ do: "focus", window: "Arc.BrowserWindow" });
+    const front = await tell("get URL of active tab of front window");
+    const refused = await pressKeyOnly(command);
+    if (refused !== undefined) return refused;
+    await Bun.sleep(1200);
+    record({ onlyByKey: title, front, after: await tell("get URL of active tab of front window"), windows: await windows() });
+    const stray = await unexpectedWindow();
+    if (stray !== undefined) return stray;
+    if (!waitsForKeys.has(title)) return await allTabsWork(id);
+    await withPlaces(site);
+    return undefined;
+  }));
+  report(await watch("only by key: Reset Tab to Original URL", async () => {
+    await withPlaces(site);
+    await selectTab(await tabId(tabPlaces[1]));
+    const page = await shownPage(markOf(tabPlaces[1]));
+    if (page === undefined) return "the pinned tab doesn't come on screen";
+    await page.evaluate("setTimeout(()=>{location='/next?left'});1");
+    page.close();
+    const left = await shownPage("/next?left");
+    if (left === undefined) return "the pinned tab didn't leave its page";
+    left.close();
+    await probe({ do: "focus", window: "Arc.BrowserWindow" });
+    const refused = await pressKeyOnly("resetTab:");
+    if (refused !== undefined) return refused;
+    const back = await shownPage(markOf(tabPlaces[1]));
+    back?.close();
+    return back === undefined ? "the pinned tab didn't go back to its page" : await allTabsWork(await tell("get id of active tab of front window"));
+  }));
+  report(await watch("Expand Pinned Tabs brings them back", async () => {
+    await withPlaces(site);
+    await probe({ do: "focus", window: "Arc.BrowserWindow" });
+    const offered = async (item: string): Promise<boolean> => await waitFor(async () => itemsOf(await probe({ do: "menu" }, 20)).some((one) => one.path === item && one.enabled) ? true : undefined, 5) === true;
+    if (!await press("View > Collapse Pinned Tabs")) return "Collapse Pinned Tabs is greyed out or missing";
+    if (!await offered("View > Expand Pinned Tabs")) return "no Expand Pinned Tabs after collapsing them";
+    if (!await press("View > Expand Pinned Tabs")) return "Expand Pinned Tabs is greyed out";
+    return await offered("View > Collapse Pinned Tabs") ? await allTabsWork(await tell("get id of active tab of front window")) : "they stayed collapsed";
+  }));
+} };
+
+export const entryGroups: readonly Group[] = [everyMenu, ...sameResult, sharing, startedByLink, fromOutside, settingsPanes, scripting, onlyByKey];
