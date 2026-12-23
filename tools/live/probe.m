@@ -436,7 +436,7 @@ static NSDictionary *answer(NSDictionary *request) {
     for (NSWindow *window in NSApp.windows) {
       if (!window.visible || window.frame.size.width < 20 || window.alphaValue == 0) continue;
       [windows addObject:@{@"number": @(window.windowNumber), @"class": NSStringFromClass(window.class), @"title": window.title ?: @"",
-        @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"attached": @(window.sheetParent != nil || window.parentWindow != nil),
+        @"x": @(window.frame.origin.x), @"y": @(window.frame.origin.y), @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"attached": @(window.sheetParent != nil || window.parentWindow != nil),
         @"fullScreen": @((window.styleMask & NSWindowStyleMaskFullScreen) != 0)}];
     }
     return @{@"windows": windows};
@@ -517,6 +517,16 @@ static NSDictionary *answer(NSDictionary *request) {
       return @{@"sent": @([NSApp sendAction:command to:window from:item] || [window tryToPerform:command with:item])};
     }
     return @{@"sent": @NO};
+  }
+  if ([action isEqual:@"place"]) {
+    for (NSWindow *window in NSApp.windows) {
+      if (!window.visible || ![NSStringFromClass(window.class) isEqual:request[@"window"]]) continue;
+      [window setFrame:NSMakeRect([request[@"x"] doubleValue], [request[@"y"] doubleValue], [request[@"width"] doubleValue], [request[@"height"] doubleValue]) display:YES];
+      // Arc saves the size when a person's resize ends.
+      if ([window respondsToSelector:NSSelectorFromString(@"windowDidEndLiveResize")]) ((void (*)(id, SEL))objc_msgSend)(window, NSSelectorFromString(@"windowDidEndLiveResize"));
+      return @{@"placed": @YES};
+    }
+    return @{@"placed": @NO};
   }
   if ([action isEqual:@"clipboard"]) {
     NSPasteboard *board = testPasteboard(nil, nil);

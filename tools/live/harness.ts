@@ -11,7 +11,7 @@ import { forgetWindows } from "./saved-state";
 import { hasTurn, marked, takeTurn } from "./turn";
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
-export type Window = { readonly class: string; readonly title: string; readonly width: number; readonly height: number; readonly sheet: boolean; readonly attached: boolean; readonly fullScreen: boolean; readonly number: number };
+export type Window = { readonly class: string; readonly title: string; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly sheet: boolean; readonly attached: boolean; readonly fullScreen: boolean; readonly number: number };
 export type MenuItem = { readonly path: string; readonly enabled: boolean };
 export type Target = { readonly id: string; readonly type: string; readonly url: string; readonly webSocketDebuggerUrl: string };
 
@@ -443,9 +443,9 @@ export const addSpace = (profileName: string): void => {
   // Only what this Mac shows; the rest of the file is for Arc's sync.
   writeFileSync(file, JSON.stringify(isRecord(sidebar) ? { ...sidebar, sidebar: change(sidebar.sidebar) } : sidebar));
 };
-// Opens an address the way another app does, which Arc shows in a Little Arc window.
+// Opens addresses or files, all at once, the way another app does, which Arc shows in a Little Arc window.
 // By path: a Mac that keeps other copies of the test build (same bundle id) may hand the link to one of those.
-export const openFromOutside = (url: string): void => { output(["open", "-g", "-a", app, url]); };
+export const openFromOutside = (...what: readonly string[]): void => { output(["open", "-g", "-a", app, ...what]); };
 
 export const cleanUp = async (): Promise<void> => {
   await stop();

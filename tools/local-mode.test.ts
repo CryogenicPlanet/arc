@@ -5,7 +5,7 @@ import { patchLocalMode } from "./patch-local-mode";
 import { hostResolverRules } from "./service-policy";
 import { shortcutBridge, shortcutBridgeOffset, shortcutBridgeSymbol } from "./shortcut-bridge";
 import { localCloseBridge, localCloseBridgeOffset } from "./local-close-bridge";
-import { littleArcBridge, littleArcBridgeAddress, littleArcVariable } from "./little-arc-bridge";
+import { littleArcBridge, littleArcBridgeAddress, littleArcDecisionName, littleArcPlaceName, littleArcReplaceName } from "./little-arc-bridge";
 import { savedIconsBridge, savedIconsBridgeAddress } from "./saved-icons-bridge";
 
 const littleArcBridgeOffset = Number(littleArcBridgeAddress - 0x100000000n);
@@ -24,8 +24,8 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
     expect(Bun.hash(original)).toBe(originalDigest);
     const changed: number[] = [];
     original.forEach((byte, i) => { if (byte !== patched[i]) changed.push(i); });
-    expect(changed.length).toBe(447);
-    expect(changed.every((i) => i === 0x186b3ec || (i >= 0x11b52c && i < 0x11b530) || i === 0x11b564 || i === 0x1af800 || i === 0x31cb04 || (i >= 0x313cd0 && i < 0x313cd4) || (i >= shortcutBridgeOffset && i < shortcutBridgeOffset + shortcutBridge.length) || (i >= localCloseBridgeOffset && i < localCloseBridgeOffset + localCloseBridge.length) || (i >= 0x2a3ade8 && i < 0x2a3adec) || (i >= 0x2ab2f48 && i < 0x2ab2f4c) || (i >= 0x2a75744 && i < 0x2a75770) || (i >= 0x2a7cb60 && i < 0x2a7cb64) || (i >= littleArcBridgeOffset && i < littleArcBridgeOffset + littleArcBridge.length) || (i >= 0x2dd24ac && i < 0x2dd24b0) || (i >= 0x23113c && i < 0x231140) || (i >= savedIconsBridgeOffset && i < savedIconsBridgeOffset + savedIconsBridge.length) || (i >= 0xdab528 && i < 0xdab52c) || i === 0x143426c || (i >= 0x1f5f79c && i < 0x1f5f7a4) || (i >= 0x1eee7f0 && i < 0x1eee7f4) || (i >= 0x29ce544 && i < 0x29ce548) || (i >= 0x1dd7c6c && i < 0x1dd7c70) || (i >= 0x290c870 && i < 0x290c874) || (i >= 0x2a98a78 && i < 0x2a98a7c) || (i >= 0xf81a9c && i < 0xf81aa0) || (i >= 0xfcc078 && i < 0xfcc07c) || sharing.some((at) => i >= at && i < at + 4))).toBe(true);
+    expect(changed.length).toBe(649);
+    expect(changed.every((i) => i === 0x186b3ec || (i >= 0x11b52c && i < 0x11b530) || i === 0x11b564 || i === 0x1af800 || i === 0x31cb04 || (i >= 0x313cd0 && i < 0x313cd4) || (i >= shortcutBridgeOffset && i < shortcutBridgeOffset + shortcutBridge.length) || (i >= localCloseBridgeOffset && i < localCloseBridgeOffset + localCloseBridge.length) || (i >= 0x2a3ade8 && i < 0x2a3adec) || (i >= 0x2ab2f48 && i < 0x2ab2f4c) || (i >= 0x2a75744 && i < 0x2a75770) || (i >= 0x2a7cc08 && i < 0x2a7cc0c) || (i >= 0x2a7b68c && i < 0x2a7b690) || (i >= 0x2a7b424 && i < 0x2a7b428) || (i >= littleArcBridgeOffset && i < littleArcBridgeOffset + littleArcBridge.length) || (i >= 0x2dd24ac && i < 0x2dd24b0) || (i >= 0x23113c && i < 0x231140) || (i >= savedIconsBridgeOffset && i < savedIconsBridgeOffset + savedIconsBridge.length) || (i >= 0xdab528 && i < 0xdab52c) || i === 0x143426c || (i >= 0x1f5f79c && i < 0x1f5f7a4) || (i >= 0x1eee7f0 && i < 0x1eee7f4) || (i >= 0x29ce544 && i < 0x29ce548) || (i >= 0x1dd7c6c && i < 0x1dd7c70) || (i >= 0x290c870 && i < 0x290c874) || (i >= 0x2a98a78 && i < 0x2a98a7c) || (i >= 0xf81a9c && i < 0xf81aa0) || (i >= 0xfcc078 && i < 0xfcc07c) || sharing.some((at) => i >= at && i < at + 4))).toBe(true);
     // The new call must destroy the optional session, and the branch must reach local bootstrap.
     const target = (offset: number): number => {
       const immediate = patched.readUInt32LE(offset) & 0x3ffffff;
@@ -49,30 +49,45 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
     expect(patched.readUInt32LE(0x11b564)).toBe(0x52800000);
     expect(savedIconsBridgeOffset).toBeGreaterThanOrEqual(littleArcBridgeOffset + littleArcBridge.length);
     expect(savedIconsBridgeOffset + savedIconsBridge.length).toBeLessThanOrEqual(0x4154000);
-    // Little Arc: the site branches to the bridge; one Little Arc by default, Arc's own check when the variable is set.
-    expect(target(0x2a7cb60)).toBe(littleArcBridgeOffset);
-    expect(target(littleArcBridgeOffset + 4)).toBe(0x35ad864); // getenv stub
-    expect(target(littleArcBridgeOffset + 0x18)).toBe(0x8314);
-    expect(target(littleArcBridgeOffset + 0x20)).toBe(0x2a7cbe0);
-    expect(target(littleArcBridgeOffset + 0x34)).toBe(0x82d0);
-    expect(target(littleArcBridgeOffset + 0x3c)).toBe(0x2a7cb78);
-    expect(patched.subarray(0x2a7cb64, 0x2a7cb78)).toEqual(original.subarray(0x2a7cb64, 0x2a7cb78));
-    expect(patched.subarray(littleArcBridgeOffset + 64, littleArcBridgeOffset + 64 + littleArcVariable.length).toString()).toBe(littleArcVariable);
+    // Little Arc: which window takes a link, and whether it's replaced, are asked of the dylib by name; without it the
+    // code goes on as Arc's.
+    expect(target(0x2a7cc08)).toBe(littleArcBridgeOffset);
+    expect(patched.readUInt32LE(littleArcBridgeOffset)).toBe(original.readUInt32LE(0x2a7cc08));
+    expect(target(littleArcBridgeOffset + 3 * 4)).toBe(0x35ad624); // dlsym stub
+    expect(target(littleArcBridgeOffset + 7 * 4)).toBe(0x227b774);
+    expect(target(littleArcBridgeOffset + 18 * 4)).toBe(0x8314);
+    expect(target(littleArcBridgeOffset + 20 * 4)).toBe(0x2a7cbe0);
+    expect(target(littleArcBridgeOffset + 22 * 4)).toBe(0x2a7cc0c);
+    expect(target(0x2a7b68c)).toBe(littleArcBridgeOffset + 23 * 4);
+    expect(target(littleArcBridgeOffset + 24 * 4)).toBe(0x2a7b690);
+    expect(target(littleArcBridgeOffset + 27 * 4)).toBe(0x35ad624);
+    expect(target(littleArcBridgeOffset + 34 * 4)).toBe(0x2a7b6e0);
+    expect(patched.readUInt32LE(0x2a7b424) >>> 26).toBe(0x25); // still a call
+    expect(target(0x2a7b424)).toBe(littleArcBridgeOffset + 36 * 4);
+    expect(target(littleArcBridgeOffset + 38 * 4)).toBe(0x2a7d260); // the call it was
+    expect([41, 45, 48, 50].map((index) => target(littleArcBridgeOffset + index * 4))).toEqual([0x35ad624, 0x227b774, 0x2275b50, 0x227dd04]);
+    // Conditional branches and adr: signed 19-bit distances in instructions.
+    const near = (index: number): number => index + ((patched.readInt32LE(littleArcBridgeOffset + index * 4) << 8) >> 13);
+    expect([4, 14, 23, 28, 33, 42].map(near)).toEqual([22, 22, 25, 34, 24, 56]);
+    const named = (index: number): string => {
+      const start = littleArcBridgeOffset + near(index) * 4;
+      return patched.toString("ascii", start, patched.indexOf(0, start));
+    };
+    expect([named(1), named(25), named(39)]).toEqual([littleArcDecisionName, littleArcReplaceName, littleArcPlaceName]);
+    const mod = readFileSync(join(import.meta.dir, "../mods/hello/ArcMod.m"), "utf8");
+    for (const name of [littleArcDecisionName, littleArcReplaceName, littleArcPlaceName]) expect(mod).toMatch(new RegExp(`visibility\\("default"\\), used\\)\\) (long|void) ${name}\\(`));
     expect(original.subarray(littleArcBridgeOffset, littleArcBridgeOffset + littleArcBridge.length).every((byte) => byte === 0)).toBe(true);
     // In __TEXT's file-backed padding: after the last section (__eh_frame ends 0x41526d8), before the segment's end.
     expect(littleArcBridgeOffset).toBeGreaterThanOrEqual(0x41526d8);
     expect(littleArcBridgeOffset + littleArcBridge.length).toBeLessThanOrEqual(0x4154000);
-    // adr/adrp+add targets: the variable name and the two metadata addresses.
+    // The adrp+add target: the metadata the destroy helper takes.
     const adrpAdd = (offset: number): number => {
       const adrp = patched.readUInt32LE(offset), add = patched.readUInt32LE(offset + 4);
       const immediate = ((adrp >>> 29) & 3) | (((adrp >>> 5) & 0x7ffff) << 2);
       const pages = immediate & 0x100000 ? immediate - 0x200000 : immediate;
       return (offset & ~0xfff) + pages * 4096 + ((add >>> 10) & 0xfff);
     };
-    const adr = patched.readUInt32LE(littleArcBridgeOffset);
-    expect(littleArcBridgeOffset + ((((adr >>> 5) & 0x7ffff) << 2) | ((adr >>> 29) & 3))).toBe(littleArcBridgeOffset + 64);
-    expect(adrpAdd(littleArcBridgeOffset + 0xc)).toBe(0x29f7828);
-    expect(adrpAdd(littleArcBridgeOffset + 0x24)).toBe(0x2264844);
+    expect(adrpAdd(littleArcBridgeOffset + 15 * 4)).toBe(0x2264844);
     expect(target(0x1af800)).toBe(0x1af868);
     expect(target(0x31cb04)).toBe(0x31cb50);
     expect(target(0x1f5f7a0)).toBe(0x1f5f89c);

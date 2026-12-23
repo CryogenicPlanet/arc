@@ -1,6 +1,6 @@
 // What the live tests do. Each group starts from a fresh test profile. Add a check here for every bug that reaches the
 // everyday ArcMod, and make it look at the visible result.
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -81,6 +81,7 @@ export const serve = () => Bun.serve({
     // Draws once, so a picture that Chromium drops isn't replaced by the next frame.
     if (path === "/webgl") return html("webgl", `<style>html{background:#123}body{margin:0}canvas{width:100vw;height:100vh;display:block}</style><canvas id=c width=1600 height=1000></canvas><script>window.lost=0;window.hidden=0;c.addEventListener('webglcontextlost',()=>lost++);document.addEventListener('visibilitychange',()=>{if(document.hidden)window.hidden++});const g=c.getContext('webgl2');g.clearColor(0x70/255,0xc0/255,0x20/255,1);g.clear(g.COLOR_BUFFER_BIT)</script>`);
     if (path === "/film") return html("film", `<style>html{background:#123}</style><canvas id=c width=320 height=180></canvas><video id=v width=320 muted autoplay></video><script>const x=c.getContext('2d');setInterval(()=>{x.fillStyle='#e02080';x.fillRect(0,0,320,180)},50);v.srcObject=c.captureStream()</script>`);
+    if (path === "/tone") return html("tone", "<script>window.ticks=0;setInterval(()=>ticks++,100);window.tone=new AudioContext();const o=tone.createOscillator(),g=tone.createGain();g.gain.value=0.0005;o.connect(g).connect(tone.destination);o.start()</script>");
     if (path === "/menu") return html("menus", menuPage);
     // For pop-ups: a page with frames of its own site, sandboxed, of another port and of a subdomain, and what the site gets.
     if (path === "/bank") {
@@ -1643,6 +1644,160 @@ const appleScript: Group = { name: "AppleScript", run: async (site, report) => {
   }));
 } };
 
+// Little Arc with links from other apps. A page must never keep running where nobody can reach it: with One Little Arc on,
+// three links opened together left two of them loaded, with sound, in no window and no tab (SEV-2, 2026-12-23).
+const littleArc: Group = { name: "One Little Arc", run: async (site, report) => {
+  const link = (name: string): string => `${site.url}/next?${name}`;
+  const pages = async (): Promise<readonly Target[]> => (await targets()).filter((one) => one.url.startsWith(site.url) || one.url.startsWith("file:"));
+  const littleArcs = async (): Promise<number> => (await windows()).filter((window) => window.class === "Arc.LittleBrowserWindow").length;
+  const nameOf = (target: Target): string => target.url.split(/[?/]/).at(-1) ?? target.url;
+  // The pages on screen, and any that run without being on one. No tab is open in these checks, so those are lost.
+  const look = async (): Promise<{ readonly shown: readonly string[]; readonly hidden: readonly string[] }> => {
+    const found = await Promise.all((await pages()).map(async (target) => [nameOf(target), await isVisible(target)] as const));
+    return { shown: found.filter(([, visible]) => visible).map(([name]) => name).toSorted(), hidden: found.filter(([, visible]) => !visible).map(([name]) => name) };
+  };
+  // Waits for exactly these pages, then looks again: a page that only closes for a moment, or late, counts as wrong.
+  const only = async (...names: readonly string[]): Promise<string | undefined> => {
+    const wanted = names.toSorted().join(", ");
+    const right = async (): Promise<string | undefined> => {
+      const { shown, hidden } = await look();
+      if (hidden.length > 0) return `${hidden.join(", ")} runs in no window and no tab`;
+      if (shown.join(", ") !== wanted) return `on screen: ${shown.join(", ") || "nothing"}, not ${wanted}`;
+      const count = await littleArcs();
+      return count === names.length ? undefined : `${count} Little Arcs for ${names.length} pages`;
+    };
+    await waitFor(async () => await right() === undefined ? true : undefined, 12);
+    await Bun.sleep(1500);
+    return await right();
+  };
+  const open = (...what: readonly string[]): void => openFromOutside(...what);
+  // Windows that came together may not cover each other exactly, or it looks as if only the last one opened.
+  const apart = async (): Promise<string | undefined> => {
+    const corners = (await windows()).filter((window) => window.class === "Arc.LittleBrowserWindow").map((window) => `${window.x},${window.y + window.height}`);
+    return new Set(corners).size === corners.length ? undefined : `Little Arcs at the same place: ${corners.join("; ")}`;
+  };
+  const settle = async (name: string): Promise<string | undefined> => { open(link(name)); return await only(name); };
+
+  await start();
+  report(await watch("three links at once: each has a Little Arc", async () => { open(link("one"), link("two"), link("three")); return await only("one", "two", "three") ?? await apart(); }));
+  report(await watch("then one more link: it takes the place of one of them", async () => {
+    await Bun.sleep(1500);
+    open(link("four"));
+    if (await waitFor(async () => (await look()).shown.includes("four") ? true : undefined, 10) === undefined) return "it isn't on screen";
+    await Bun.sleep(2500);
+    const { shown, hidden } = await look();
+    return hidden.length > 0 ? `${hidden.join(", ")} runs in no window and no tab` : shown.length === 3 && await littleArcs() === 3 ? undefined : `on screen: ${shown.join(", ")}`;
+  }));
+
+  await start();
+  const folder = mkdtempSync(join(tmpdir(), "arcmod-live-"));
+  const files = ["one.html", "two.html", "three.html"].map((name) => join(folder, name));
+  for (const file of files) writeFileSync(file, `<title>${file}</title>a file`);
+  report(await watch("three files at once: each has a Little Arc", async () => { open(...files); return await only("one.html", "two.html", "three.html") ?? await apart(); }));
+  rmSync(folder, { recursive: true, force: true });
+
+  await start();
+  report(await watch("a link, then another: the second takes the place of the first", async () => {
+    const first = await settle("first");
+    if (first !== undefined) return first;
+    const place = async (): Promise<string> => (await windows()).filter((window) => window.class === "Arc.LittleBrowserWindow").map((window) => [window.x, window.y, window.width, window.height].join(" ")).join("; ");
+    // Arc opens one around the pointer, so put it somewhere else first.
+    await probe({ do: "place", window: "Arc.LittleBrowserWindow", x: 90, y: 140, width: 820, height: 610 });
+    await Bun.sleep(1000);
+    const before = await place();
+    const second = await settle("second");
+    if (second !== undefined) return second;
+    const after = await place();
+    return before === after ? undefined : `the window was at ${before}, the new one is at ${after}`;
+  }));
+  report(await watch("New Little Arc opens its own window and leaves the page alone", async () => {
+    const pressed = await probe({ do: "press", item: "File > New Little Arc Window" }, 8);
+    if (pressed?.pressed !== true && pressed?.pressed !== 1) return `the menu item can't be used: ${JSON.stringify(pressed)}`;
+    if (await waitFor(async () => await littleArcs() === 2 ? true : undefined, 6) === undefined) return `there are ${await littleArcs()} Little Arcs, not 2`;
+    await Bun.sleep(1500);
+    const { shown, hidden } = await look();
+    return shown.join(", ") === "second" && hidden.length === 0 ? undefined : `on screen: ${shown.join(", ")}; not: ${hidden.join(", ")}`;
+  }));
+  report(await watch("a link in Little Arc that opens a new page leaves the page it's on", async () => {
+    const page = (await pages())[0];
+    if (page === undefined) return "Little Arc's page is gone";
+    await probe({ do: "focus", window: "Arc.LittleBrowserWindow" });
+    const opener = await attach(page.webSocketDebuggerUrl);
+    await opener.send("Runtime.evaluate", { expression: `{const a=document.createElement('a');a.href=${JSON.stringify(link("blank"))};a.target='_blank';document.body.append(a);a.click()}`, userGesture: true });
+    opener.close();
+    if (await waitFor(async () => (await look()).shown.includes("blank") ? true : undefined, 8) === undefined) return "it didn't open";
+    await Bun.sleep(2000);
+    const { shown, hidden } = await look();
+    const blank = (await pages()).find((target) => nameOf(target) === "blank");
+    if (blank !== undefined) await closeTab(blank);
+    await Bun.sleep(1500);
+    return hidden.length > 0 || shown.join(", ") !== "blank, second" ? `on screen: ${shown.join(", ")}; not: ${hidden.join(", ")}` : undefined;
+  }));
+  report(await watch("a site's pop-up from Little Arc leaves its page open", async () => {
+    const page = (await pages())[0];
+    if (page === undefined) return "Little Arc's page is gone";
+    const opener = await attach(page.webSocketDebuggerUrl);
+    await opener.send("Runtime.evaluate", { expression: `void open(${JSON.stringify(link("popup"))},'p','width=420,height=320')`, userGesture: true });
+    opener.close();
+    if (await waitFor(async () => (await look()).shown.includes("popup") ? true : undefined, 8) === undefined) return "no pop-up opened";
+    await Bun.sleep(2000);
+    const { shown } = await look();
+    return shown.join(", ") === "popup, second" ? undefined : `on screen: ${shown.join(", ")}`;
+  }));
+
+  // Asks the pages themselves, not the windows: each counts and plays a very quiet tone.
+  await start({ args: ["--autoplay-policy=no-user-gesture-required"] });
+  report(await watch("three links one after the other: only the last page still runs and plays sound", async () => {
+    const pulse = async (target: Target): Promise<readonly number[]> => {
+      const page = await attach(target.webSocketDebuggerUrl);
+      const at = await page.evaluate("[window.ticks??0, window.tone?.currentTime??0]");
+      page.close();
+      return Array.isArray(at) ? at.map(Number) : [];
+    };
+    for (const name of ["a", "b", "c"]) {
+      openFromOutside(`${site.url}/tone?${name}`);
+      if (await waitFor(async () => (await look()).shown.includes(name) ? true : undefined, 10) === undefined) return `${name} isn't on screen`;
+      await Bun.sleep(3000);
+    }
+    const all = (await targets()).filter((target) => target.url.includes("/tone?"));
+    const before = await Promise.all(all.map(pulse));
+    await Bun.sleep(2000);
+    const after = await Promise.all(all.map(pulse));
+    const running = all.filter((_, at) => (after[at]?.[0] ?? 0) > (before[at]?.[0] ?? 0)).map(nameOf).toSorted();
+    const playing = all.filter((_, at) => (after[at]?.[1] ?? 0) > (before[at]?.[1] ?? 0)).map(nameOf).toSorted();
+    return running.join() === "c" && playing.join() === "c" ? undefined : `running: ${running.join(", ") || "none"}; playing sound: ${playing.join(", ") || "none"}`;
+  }));
+
+  await start();
+  report(await watch("two links a second apart: neither runs unseen", async () => {
+    open(link("first"));
+    await Bun.sleep(1000);
+    open(link("second"));
+    if (await waitFor(async () => (await look()).shown.includes("second") ? true : undefined, 10) === undefined) return "the second isn't on screen";
+    await Bun.sleep(3000);
+    const { hidden } = await look();
+    return hidden.length > 0 ? `${hidden.join(", ")} runs in no window and no tab` : undefined;
+  }));
+  report(await watch("a link a minute later takes the place of the last", async () => {
+    const before = (await look()).shown.length;
+    await Bun.sleep(60_000);
+    open(link("later"));
+    if (await waitFor(async () => (await look()).shown.includes("later") ? true : undefined, 10) === undefined) return "it isn't on screen";
+    await Bun.sleep(2500);
+    const { shown, hidden } = await look();
+    return hidden.length > 0 ? `${hidden.join(", ")} runs in no window and no tab` : shown.length === before ? undefined : `${shown.length} pages on screen after ${before}`;
+  }));
+
+  await start({ settings: { ArcModLittleArcPerLink: true } });
+  report(await watch("setting off: a Little Arc for each link", async () => {
+    const first = await settle("first");
+    if (first !== undefined) return first;
+    await Bun.sleep(1500);
+    open(link("second"));
+    return await only("first", "second");
+  }));
+} };
+
 // Agents drive pages by their DevTools target (ArcMod's agent tools and Playwright), not by whichever tab you have
 // selected. Computer Use on Arc's window followed your selection instead (notes/computer-use-concurrency-2026-10-25.md).
 // These check an agent's page stays its own while you use the browser: same URL in two tabs, and Little Arc.
@@ -2869,7 +3024,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, playwrightTools, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
+export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, agentPages, developerTools, playwrightTools, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

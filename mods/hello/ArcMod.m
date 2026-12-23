@@ -4,6 +4,7 @@
 
 #import <AppKit/AppKit.h>
 #import <CoreServices/CoreServices.h>
+#import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <sys/xattr.h>
@@ -241,16 +242,130 @@ static BOOL ArcModApplyAppName(void) {
 	return !failed;
 }
 
-// One Little Arc (the default): every link reuses the open Little Arc. Off: Arc's own behavior, which reuses one
-// only for the same site. The patched decision in Arc reads ARCMOD_LITTLE_ARC_PER_LINK (tools/little-arc-bridge.ts);
-// it's set and read on the main thread.
+// One Little Arc (the default): a link replaces the page in Little Arc. Off: Arc's own behavior, a Little Arc for each
+// link. Agent builds have their own windows and never close an agent's page, so they keep Arc's too.
 static BOOL ArcModOneLittleArc(void) {
 	return ![NSUserDefaults.standardUserDefaults boolForKey:ArcModLittleArcPerLinkKey];
 }
 
-static void ArcModApplyLittleArcSetting(void) {
-	if (ArcModOneLittleArc()) unsetenv("ARCMOD_LITTLE_ARC_PER_LINK");
-	else setenv("ARCMOD_LITTLE_ARC_PER_LINK", "1", 1);
+// Called from Arc's patched code (tools/little-arc-bridge.ts), on the main thread, for each open Little Arc when a link
+// or New Little Arc needs one: 0 = not this window, 1 = this window, 2 = decide as Arc does.
+//
+// Links and files opened together must not replace each other: Arc handles them one after another, so a Little Arc that
+// opened since the first of them is left alone. A link belongs with the one before it if it comes within a second.
+__attribute__((visibility("default"), used)) long ArcModLittleArcForRequest(const void *sessionType, const uint8_t *windowEntryPoint,
+	const void *entryPointType, const void *requestEntryPoint);
+__attribute__((visibility("default"), used)) long ArcModLittleArcReplaces(const uint64_t *windowState, uint8_t *newSession);
+__attribute__((visibility("default"), used)) void ArcModPlaceLittleArc(uint8_t *session, const uint8_t *sessionType, const void *entryPointType, const NSSize *defaultSize);
+static BOOL gLittleArcReplaces;
+static const uint8_t *gLittleArcSessionType;
+static NSRect gFirstLittleArcFrame; // of the links that came together, and how many came after the first
+static NSUInteger gLittleArcsAfterFirst;
+static CFAbsoluteTime gLastLittleArcLink, gFirstLittleArcLink;
+static NSMutableSet<NSNumber *> *gReplacedLittleArcs; // when each was opened
+
+// Which case of LittleBrowserEntryPoint this is, or -1 if Swift can't be asked.
+static int ArcModLittleArcEntryPoint(const void *entryPoint, const void *type) {
+	static unsigned (*enumCase)(const void *, const void *);
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ enumCase = (unsigned (*)(const void *, const void *))dlsym(RTLD_DEFAULT, "swift_getEnumCaseMultiPayload"); });
+	return enumCase ? (int)enumCase(entryPoint, type) : -1;
+}
+
+long ArcModLittleArcForRequest(const void *sessionType, const uint8_t *windowEntryPoint, const void *entryPointType, const void *requestEntryPoint) {
+	gLittleArcReplaces = NO;
+	int entryPoint = ArcModLittleArcEntryPoint(requestEntryPoint, entryPointType);
+	if (entryPoint < 0 || ArcModAgentSession().length || !ArcModOneLittleArc()) return 2;
+	// LittleBrowserEntryPoint: 0-2 carry a link (from a page, another app, a floating window); 3-6 are New Little Arc
+	// (menu, menu bar, shortcut, sidebar), 7 a site's popup, 8 a dragged tab. Only a link takes a place, and only from a
+	// link: a Little Arc that someone opened to type in is left to them.
+	if (entryPoint > 2) return 2;
+	int openedBy = ArcModLittleArcEntryPoint(windowEntryPoint, entryPointType);
+	if (openedBy < 0 || openedBy > 2) return 0;
+	// A link on the page in Little Arc must not close the page it's on.
+	if (entryPoint == 0 && [NSStringFromClass(NSApp.keyWindow.class) isEqualToString:@"Arc.LittleBrowserWindow"]) return 0;
+	// LittleBrowserSession's field offsets are in its type's metadata: entryPoint at 0x14, startTime (a Date) at 0x1c.
+	const uint8_t *session = windowEntryPoint - *(const int32_t *)((const uint8_t *)sessionType + 0x14);
+	CFAbsoluteTime opened = *(const double *)(session + *(const int32_t *)((const uint8_t *)sessionType + 0x1c));
+	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+	if (now - gLastLittleArcLink > 1) gFirstLittleArcLink = now - 1;
+	gLastLittleArcLink = now;
+	// One that a link already took the place of: still closing, or kept because the person chose to stay on its page.
+	if ([gReplacedLittleArcs containsObject:@(opened)]) return 0;
+	gLittleArcReplaces = opened < gFirstLittleArcLink;
+	if (gLittleArcReplaces) [gReplacedLittleArcs = gReplacedLittleArcs ?: [NSMutableSet set] addObject:@(opened)];
+	gLittleArcSessionType = sessionType;
+	return gLittleArcReplaces;
+}
+
+// The open Little Arc whose state this is. Its first field is the window's ID, a Swift String, which is also the
+// NSWindow's identifier. Only the layout of a string of Swift's own is read here; Arc's IDs are that.
+static NSWindow *ArcModLittleArcWindow(const uint64_t *windowState) {
+	uint64_t length = windowState[0] & 0xffffffffffff, object = windowState[1];
+	if (object >> 60 & 7 || length == 0 || length > 200) return nil;
+	const void *text = (const uint8_t *)(object & 0x0fffffffffffffff) + 32;
+	NSString *identifier = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
+	for (NSWindow *window in NSApp.windows)
+		if ([NSStringFromClass(window.class) isEqualToString:@"Arc.LittleBrowserWindow"] && [window.identifier isEqualToString:identifier]) return window;
+	return nil;
+}
+
+// Arc opens a new Little Arc where its session's preferredFrame says: a CGSize? (its tag is at 16), then which point goes
+// where (a CGPoint at 24 and, at 40, 0 for the window's center). For a link that is the pointer, and no size, which means
+// the size of the last one. The size stays Arc's: with one given here, the window came up as big as the screen.
+static NSPoint ArcModLittleArcCenter(const uint8_t *session, const uint8_t *sessionType) {
+	NSPoint center;
+	memcpy(&center, session + *(const int32_t *)(sessionType + 0x18) + 24, sizeof(NSPoint));
+	return center;
+}
+
+static void ArcModCenterLittleArc(uint8_t *session, const uint8_t *sessionType, NSRect frame) {
+	uint8_t *preferred = session + *(const int32_t *)(sessionType + 0x18);
+	NSPoint center = NSMakePoint(NSMidX(frame), NSMidY(frame));
+	memcpy(preferred + 24, &center, sizeof(NSPoint));
+	preferred[40] = 0;
+}
+
+// Asked right after a window said yes: 1 = close it and open a Little Arc for the link, 0 = use it as it is. The new one
+// opens where the old one was.
+long ArcModLittleArcReplaces(const uint64_t *windowState, uint8_t *newSession) {
+	if (!gLittleArcReplaces) return 0;
+	gLittleArcReplaces = NO;
+	NSWindow *window = ArcModLittleArcWindow(windowState);
+	if (window && !(window.styleMask & NSWindowStyleMaskFullScreen)) {
+		ArcModCenterLittleArc(newSession, gLittleArcSessionType, window.frame);
+		if (gLittleArcsAfterFirst == 0) gFirstLittleArcFrame = window.frame;
+	}
+	return 1;
+}
+
+// Called for every new session, before the function above. Links that come together would all open around the pointer,
+// one exactly over the other, so each goes 24 points right and down from the one before. At the edge of the screen
+// they go on from its other side. One as big as the screen has nowhere to go.
+void ArcModPlaceLittleArc(uint8_t *session, const uint8_t *sessionType, const void *entryPointType, const NSSize *defaultSize) {
+	static CFAbsoluteTime last;
+	int entryPoint = ArcModLittleArcEntryPoint(session + *(const int32_t *)(sessionType + 0x14), entryPointType);
+	if (entryPoint < 0 || entryPoint > 1 || ArcModAgentSession().length || !ArcModOneLittleArc()) return;
+	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+	gLittleArcsAfterFirst = now - last > 1 ? 0 : gLittleArcsAfterFirst + 1;
+	last = gLastLittleArcLink = now;
+	NSString *lastSize = [NSUserDefaults.standardUserDefaults stringForKey:@"LittleBrowserWindow_size"];
+	NSSize size = lastSize ? NSSizeFromString(lastSize) : *defaultSize;
+	if (gLittleArcsAfterFirst == 0) {
+		NSPoint center = ArcModLittleArcCenter(session, sessionType);
+		gFirstLittleArcFrame = NSMakeRect(center.x - size.width / 2, center.y - size.height / 2, size.width, size.height);
+		return;
+	}
+	NSPoint middle = NSMakePoint(NSMidX(gFirstLittleArcFrame), NSMidY(gFirstLittleArcFrame));
+	NSScreen *screen = NSScreen.mainScreen;
+	for (NSScreen *one in NSScreen.screens) if (NSPointInRect(middle, one.frame)) { screen = one; break; }
+	if (!screen) return;
+	NSRect area = NSInsetRect(screen.visibleFrame, 16, 16); // the margin Arc keeps
+	CGFloat across = MAX(area.size.width - size.width, 1), down = MAX(area.size.height - size.height, 1), step = 24.0 * gLittleArcsAfterFirst;
+	CGFloat left = MIN(MAX(NSMinX(gFirstLittleArcFrame) - NSMinX(area), 0), across), top = MIN(MAX(NSMaxY(area) - NSMaxY(gFirstLittleArcFrame), 0), down);
+	left = fmod(left + step, across);
+	top = fmod(top + step, down);
+	ArcModCenterLittleArc(session, sessionType, NSMakeRect(NSMinX(area) + left, NSMaxY(area) - top - size.height, size.width, size.height));
 }
 
 // Read by tools/agent-mcp.ts (through tools/agent-session.ts) before it opens an agent browser.
@@ -272,7 +387,6 @@ static BOOL ArcModAppleScriptJavaScriptOn(void) {
 
 static void ArcModSetOneLittleArc(BOOL one) {
 	[NSUserDefaults.standardUserDefaults setBool:!one forKey:ArcModLittleArcPerLinkKey];
-	ArcModApplyLittleArcSetting();
 }
 
 // Setters shared by the ArcMod menu and Settings → ArcMod.
@@ -585,28 +699,6 @@ static void ArcModWatchLaunch(void) {
 		gLaunch.restored = YES;
 		ArcModLaunchChanged();
 	}];
-}
-
-static void ArcModConsolidateLittleWindows(NSWindow *preferred) {
-	// Agent bundles have their own sidebar and ordinary browser windows. Never
-	// apply the human's singleton Little Arc policy to an agent's navigation.
-	if (ArcModAgentSession().length || !ArcModOneLittleArc()) return;
-	if (![NSStringFromClass(preferred.class) isEqualToString:@"Arc.LittleBrowserWindow"]) return;
-	// A profile change uses Arc's native close-old/create-new path. Keep its chosen
-	// profile and new window; synchronously retire any previous Little Arc so there
-	// can be one, including when the native lifecycle close is still pending.
-	for (NSWindow *window in NSApp.windows) {
-		if (window != preferred && [NSStringFromClass(window.class) isEqualToString:@"Arc.LittleBrowserWindow"]) {
-			ArcModLog(@"single Little Arc: closing previous window after native profile replacement");
-			[window close];
-		}
-	}
-	if ([NSBundle.mainBundle.bundleIdentifier hasSuffix:@".validation"]) {
-		NSUInteger count = 0;
-		for (NSWindow *window in NSApp.windows)
-			if (window.isVisible && [NSStringFromClass(window.class) isEqualToString:@"Arc.LittleBrowserWindow"]) count++;
-		ArcModLog(@"validation: %lu visible Little Arc window(s)", (unsigned long)count);
-	}
 }
 
 static void ArcModInstallMenu(void) {
@@ -1300,7 +1392,7 @@ static NSView *ArcModBuildSettingsPane(void) {
 		]),
 		ArcModSettingsLabel(@"Little Arc", 13, NSFontWeightSemibold, NSColor.labelColor),
 		ArcModSettingsGroup(@[
-			ArcModSettingsRow(@"One Little Arc", @"Links reuse the open Little Arc window. Off: Arc's behavior, a new Little Arc unless the link is for the same site. Turning it back on closes extra Little Arcs.",
+			ArcModSettingsRow(@"One Little Arc", @"A link replaces the page in Little Arc. Links opened together each get their own. Off: Arc's behavior, a Little Arc for each link.",
 				ArcModSettingsSwitch(ArcModOneLittleArc(), @selector(setOneLittleArc:), !agent)),
 		]),
 		ArcModSettingsLabel(@"Tidy Tabs", 13, NSFontWeightSemibold, NSColor.labelColor),
@@ -1875,7 +1967,6 @@ __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModEnsureSingleInstance();
 	ArcModNoteNewInstall();
 	ArcModEnsureKeychainProfile();
-	ArcModApplyLittleArcSetting();
 	ArcModAddLaunchSwitches();
 	ArcModInstallSettingsPane();
 	ArcModInstallTidyTabs();
@@ -1949,7 +2040,6 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		[[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(__unused NSNotification *quit) { gQuitting = YES; }];
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModOfferImport(60); });
 		[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *event) {
-			ArcModConsolidateLittleWindows(event.object);
 			ArcModInstallWindowBadge(event.object);
 		}];
 	}];
