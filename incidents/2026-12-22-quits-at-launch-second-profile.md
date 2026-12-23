@@ -55,7 +55,9 @@ cd ~/Library/Application\ Support/ArcMod/User\ Data && cp "Local State" "Local S
 
 **Commits:** engine `71c78158` (v0.2.5) and `34526cb7` (v0.3.0); app `06fd2b0` and `bd7c023`.
 
-**Not proven:** that Arc's own engine starts in both cases. Its code loads every profile (`0x2d3d020`), but we haven't run it that far. v0.2.0, v0.2.2, and v0.2.3 weren't tested either.
+**Arc's own engine starts in both cases.** We ran ArcMod's app on it on 2026-12-23, with a second profile added to the test data. The same test makes v0.2.4 quit at launch in both.
+
+**Not tested:** v0.2.0, v0.2.2, and v0.2.3.
 
 **What Arc passes at launch** (`0x1004ad314`, called from `0x1000035a4`):
 
