@@ -171,6 +171,20 @@ static NSDictionary *engineAnswer(NSDictionary *request) {
     return @{@"given": @YES};
   }
   // Which window and view have the keyboard, as AppKit and the probe see it, and the order of the windows.
+  // Sets the folder that every loaded profile downloads to.
+  if ([action isEqual:@"downloadsTo"]) {
+    NSURL *folder = [NSURL fileURLWithPath:request[@"path"] isDirectory:YES];
+    NSArray *attributes = ((NSArray *(*)(id, SEL))objc_msgSend)(engineApplication, NSSelectorFromString(@"availableBrowserContextAttributes"));
+    NSMutableArray *set = [NSMutableArray new];
+    for (NSString *profile in [attributes valueForKey:@"directoryBasename"]) {
+      id context = ((id (*)(id, SEL, NSString *, NSUInteger))objc_msgSend)(engineApplication, NSSelectorFromString(@"getBrowserContext:type:"), profile, 0);
+      id preferences = context ? ((id (*)(id, SEL))objc_msgSend)(context, NSSelectorFromString(@"preferences")) : nil;
+      if (!preferences) continue;
+      ((void (*)(id, SEL, NSURL *))objc_msgSend)(preferences, NSSelectorFromString(@"setDownloadFilePath:"), folder);
+      [set addObject:profile];
+    }
+    return @{@"profiles": set};
+  }
   // Takes the keyboard from whatever has it in the window.
   if ([action isEqual:@"noKeyboard"]) return @{@"taken": @([focusedWindow makeFirstResponder:nil])};
   if ([action isEqual:@"keyboard"]) {

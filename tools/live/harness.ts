@@ -2,7 +2,7 @@
 // A check fails if the browser crashes, if Chromium writes a crash report while it keeps running, if the app stops
 // answering, or if the visible result is wrong. Asking only the page isn't enough: a page can report full screen or
 // picture-in-picture while the window shows nothing.
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { finalApp, runningAt } from "../build-paths";
@@ -181,6 +181,23 @@ const freePort = async (): Promise<void> => {
   process.kill(Number(pid), "SIGKILL");
   if (await waitFor(() => portOwner() === "" ? true : undefined, 10) === undefined) throw new Error(`an earlier test app (${pid}) still holds port ${port}`);
 };
+// The tests' downloads never go to the person's own Downloads folder: 101 copies of test.zip had piled up in one by
+// 2026-12-22, and after 100 Chromium stops numbering and asks where to save. Set through Arc's own setting, because
+// Browser.setDownloadBehavior only lasts as long as its connection. A profile made later has to be set by its check.
+export const keepDownloadsHere = async (): Promise<void> => {
+  mkdirSync(downloads, { recursive: true });
+  const profiles = (await probe({ do: "downloadsTo", path: downloads }))?.profiles;
+  if (!Array.isArray(profiles) || profiles.length === 0) throw new Error("the test's download folder couldn't be set, so its downloads would go to your own");
+};
+const personalDownloads = join(homedir(), "Downloads");
+// undefined: macOS doesn't let this process look.
+export const inPersonalDownloads = (): ReadonlySet<string> | undefined => {
+  try {
+    return new Set(readdirSync(personalDownloads));
+  } catch {
+    return undefined;
+  }
+};
 export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean>>; readonly link?: string; readonly googleUpdates?: boolean } = {}, tries = 3): Promise<void> => {
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
@@ -189,6 +206,7 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   await freePort();
   if (options.keepData !== true) {
     rmSync(data, { recursive: true, force: true });
+    rmSync(downloads, { recursive: true, force: true });
     output(["defaults", "delete", bundleId]);
     // Or macOS opens an earlier run's windows on a start with `restore`.
     const left = forgetWindows(bundleId);
@@ -212,6 +230,7 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
     if (await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 25) === undefined) throw new Error("the test build didn't open a window");
     await Bun.sleep(1500);
     await probe({ do: "focus" });
+    await keepDownloadsHere();
     return;
   }
   // A window restored with only pinned tabs has no loaded page yet, so this asks for the port, not for pages.
@@ -223,9 +242,7 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   if (ready === undefined) throw new Error(`the test build didn't open a window (${processId() === undefined ? "it isn't running" : `it has ${(await windows()).length} windows and ${(await targets()).length} pages`})`);
   await Bun.sleep(1500);
   await probe({ do: "focus" });
-  const browser = await browserPage();
-  await browser.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
-  browser.close();
+  await keepDownloadsHere();
 };
 
 // What ArcMod logged since the last start.

@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Group } from "./checks";
-import { attach, bundleId, closeTab, engineId, isRecord, openTab, output, probe, quit, shows, start, targets, tell, useProfile, userData, waitFor, watch, windows, type Json, type Page, type Target } from "./harness";
+import { attach, bundleId, closeTab, downloads, engineId, isRecord, openTab, output, probe, quit, shows, start, targets, tell, useProfile, userData, waitFor, watch, windows, type Json, type Page, type Target } from "./harness";
 
 type Tab = Page & { readonly target: Target };
 type Tools = { readonly worker: () => Promise<Page>; readonly clearDataPage: () => Promise<Tab | undefined> };
@@ -383,6 +383,24 @@ const unloadedTab: Group = { name: "unloaded tab", run: async (site, report) => 
 } };
 
 // The downloads of an incognito window end with it. Chrome asks first; Arc closes the window without a question.
+const numbered: Group = { name: "a name with a hundred copies", run: async (site, report) => {
+  await start();
+  // Chromium numbers a name up to 100, and then adds the date. It shouldn't ask where to save.
+  const copies = ["test.zip", ...Array.from({ length: 100 }, (_, index) => `test (${index + 1}).zip`)];
+  for (const name of copies) writeFileSync(join(downloads, name), "old");
+  report(await watch("a download whose name has a hundred copies gets another name without a question", async () => {
+    const page = await openTab(`${site.url}/hundred`);
+    await page.evaluate("location='/file.zip';1");
+    const added = await waitFor(() => readdirSync(downloads).find((name) => name.endsWith(".zip") && !copies.includes(name)), 8);
+    page.close();
+    const asked = await questions();
+    if (asked !== "") return `it asks something: ${asked}`;
+    if (added === undefined) return "no new file";
+    if (copies.some((name) => readFileSync(join(downloads, name), "utf8") !== "old")) return "an older copy was replaced";
+    return /^test - \d{4}-\d\d-\d\dT.*\.zip$/.test(added) ? undefined : `the file is called ${added}`;
+  }));
+} };
+
 const incognitoDownload: Group = { name: "incognito download", run: async (site, report) => {
   const download = async (window: number): Promise<string | undefined> => {
     await probe({ do: "press", item: "File > New Incognito Window" });
@@ -656,4 +674,4 @@ const profilesAtLaunch: Group = { name: "profiles at launch", run: async (site, 
   }, () => existsSync(join(userData, "Profile 7")) ? "its folder is still there" : undefined);
 } };
 
-export const engineGroups = (tools: Tools): readonly Group[] => [frontWindow(tools), twoProfiles(tools), profilesAtLaunch, sharing, hiddenCursor, unloadedTab, incognitoDownload, deletedData(tools), sessionStorage, pictures];
+export const engineGroups = (tools: Tools): readonly Group[] => [frontWindow(tools), twoProfiles(tools), profilesAtLaunch, sharing, hiddenCursor, unloadedTab, numbered, incognitoDownload, deletedData(tools), sessionStorage, pictures];

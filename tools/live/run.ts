@@ -5,7 +5,7 @@
 // ArcMod with another engine, so an engine that hasn't passed can't be installed by accident.
 import { flagValue } from "../build-paths";
 import { groups, withSite } from "./checks";
-import { appChanges, cleanUp, engineId, pagesWithoutWindow, waitFor } from "./harness";
+import { appChanges, cleanUp, engineId, inPersonalDownloads, pagesWithoutWindow, waitFor } from "./harness";
 import { excuse } from "./known";
 import { extensionAnswers, saveResults, type Result } from "./results";
 import { takeTurn } from "./turn";
@@ -22,11 +22,15 @@ await takeTurn();
 const results: Result[] = [];
 const report = (raw: Result): void => {
   if (only !== undefined && !raw.name.includes(only)) return;
+  record(raw);
+};
+const record = (raw: Result): void => {
   const reason = excuse(raw);
   const result: Result = reason === undefined ? raw : { ...raw, outcome: "known", detail: `${raw.detail} (${reason})` };
   results.push(result);
   console.log(`${result.outcome === "pass" ? "  ok  " : result.outcome.toUpperCase().padEnd(6)} ${result.name}${result.detail === "" ? "" : ` — ${result.detail}`}${result.answers === undefined || result.answers.length === 0 ? "" : ` (the extension took ${result.answers.join(", ")} ms)`}`);
 };
+const ownFiles = inPersonalDownloads();
 const selected = groups.filter((group) => named.length === 0 || named.includes(group.name));
 try {
   await withSite(async (site) => {
@@ -38,6 +42,9 @@ try {
       report({ name: `${group.name}: every page on screen belongs to a window`, outcome: settled === true ? "pass" : "wrong", detail: settled === true ? "" : `none owns ${(await pagesWithoutWindow()).join(", ")}` });
     }
   });
+  const landed = [...inPersonalDownloads() ?? []].filter((name) => ownFiles?.has(name) === false);
+  if (ownFiles === undefined) console.log("\n(macOS doesn't let this process look into ~/Downloads, so it can't tell whether a check left a file there)");
+  if (landed.length > 0) record({ name: "nothing lands in your own Downloads folder", outcome: "wrong", detail: `new in ~/Downloads: ${landed.join(", ")}` });
 } finally {
   await cleanUp();
 }
