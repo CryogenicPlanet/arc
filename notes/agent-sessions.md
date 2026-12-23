@@ -157,7 +157,13 @@ v0.2.4, over Chromium's user-enabled remote debugging. The checks are the live g
 - `alert`, `confirm` and `prompt` show an `_NSAlertPanel` sheet on the window, also for a background tab. The sheet
   stays after `Page.handleJavaScriptDialog`, and after its tab closes. That also happens in the tab on screen, so it
   isn't about agents. An HTTP password prompt shows a sheet too.
-- File pickers, permission questions and unknown link types from a background tab showed nothing.
+- File pickers and permission questions from a background tab showed nothing.
+- Pages that a site asks to load ahead of time (speculation rules) never ran early here. In a background tab they weren't
+  even fetched. On screen they were fetched early but opened as a normal load, with the proxy's scripts in them. The proxy
+  turns the feature off for its tabs anyway, since such a page would start before those scripts are there.
+- Back, by the tool or by the page's own `history.back()`, loads the page again, with the scripts in it.
+- When the browser is killed during a call, the open calls are answered within 35 ms. The next one says that ArcMod isn't
+  open, and works again once it's open and allowed.
 - `Network.setBlockedURLs` doesn't stop a page from going to a web-accessible extension page. The proxy closes the tab
   when it gets there, which is too late for a script the agent registered earlier (`Page.addScriptToEvaluateOnNewDocument`),
   so every such script first checks what page it's in. Seen on 645a480 with a test extension: the script ran in its page
@@ -175,6 +181,30 @@ v0.2.4, over Chromium's user-enabled remote debugging. The checks are the live g
   of the same site. The proxy only takes numbers that the browser named to that session, and only in `DOM.resolveNode`.
 - A new tab belongs to the agent only if the browser says that one of its pages opened it (`openerId`). Its address
   isn't enough, since the person can open the same one.
+- `Page.windowOpen` doesn't say which frame asked, so a pop-up's tab always goes to its address by `location.href` from a
+  blank page. The site then sees `Sec-Fetch-Site: cross-site` and gets no `SameSite=Strict` cookie. On 4bd12a1 a pop-up
+  from a sandboxed frame, a subdomain's or another port's arrived with `none` and that cookie, like a typed address.
+- Picture-in-picture floats over the person's own tab: a form as a window of 500x434, a video as one of 320x160. ArcMod
+  also starts it without a click, through the media session's `enterpictureinpicture`, when the person leaves the tab.
+  A script in every page refuses both. That isn't enough: a `javascript:` link to a named window, and a pop-up that
+  ArcMod opens itself, hand over the browser's own functions from a page no script of ours ran in. So a second script,
+  in a script world of the proxy's, closes such a window when it opens. A video that isn't in the page sends no event
+  that this script can see, so after a page's first pop-up the proxy also closes it from outside every 500 ms.
+- A link that opens another app takes one of two ways. A page that goes there by itself, or a new tab opened there, is
+  Arc's own business: an alert on the window, "“site” wants to open “app”", whatever tab it came from. Cancel, or Open, and
+  the agent's tab works again. A server's redirect or a frame is Chromium's: its question stays inside that tab, which
+  takes no clicks until it's answered, and `mailto:` opens the mail app without any question or click. All measured with
+  an agent's tab in the background.
+- After **Always open**, Arc's alert no longer comes for that site and app. An agent's page on the same site then opened
+  the app by `window.open`, without any question or click. On another site the alert still came.
+- The proxy's own script world stops what the page's `navigation` object reports: `location`, links, a refresh, forms.
+  Four ways remain: a redirect, a frame that starts at such an address, a new tab that does, and another site's frame that
+  moves the page. I found no debugging command that refuses those. By the source, `Fetch` could stop the redirect (not
+  tried), but not the other three. The refusal belongs in the engine, for tabs made by `Target.createTarget` and pages
+  they open.
+- A person's own background tab asks over the tab on screen too, on Arc Engine and on Arc's. On Arc's, so do a redirect
+  and a frame. So that isn't a fault of Arc Engine. But Arc Engine v0.2.4 only asks once per launch, and later links to
+  apps do nothing, the person's own included. Arc's asks each time.
 - The proxy's address has a secret in it, and `ps -Eww` shows other programs' environments. Playwright gets it through an open
   file without a name, one client can connect at a time, and the secret is taken out of everything Playwright writes.
 - Playwright writes to any `filename` in its working folder, so it doesn't get the project as one. Names are only

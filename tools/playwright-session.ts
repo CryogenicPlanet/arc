@@ -121,11 +121,11 @@ export const onlyKnownTools = (message: Json, withCode: boolean): Json => {
 const outputFile = (files: string, name: string): string | undefined => {
   const file = resolve(files, name);
   if (name === "" || file === files || !inside(files, file)) return undefined;
-  // Follows links in the part that exists already.
+  // Follows links in the part that exists already. Some names can't be looked up at all, such as very long ones.
   const real = (path: string): string => {
     try { return realpathSync(path); } catch { return lstatSync(path, { throwIfNoEntry: false }) === undefined ? join(real(dirname(path)), basename(path)) : "/"; }
   };
-  return inside(realpathSync(files), real(file)) ? file : undefined;
+  try { return inside(realpathSync(files), real(file)) ? file : undefined; } catch { return undefined; }
 };
 // A tool call as Playwright may get it, or why it doesn't. Files to upload are copied into the session's folder, so that
 // nothing else is open to Playwright.

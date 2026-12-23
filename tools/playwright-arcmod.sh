@@ -6,7 +6,8 @@
 unset CDPATH
 bun=$1
 case "$bun" in /*) shift ;; *) echo "Usage: $0 /absolute/path/to/bun" >&2; exit 1 ;; esac
-project=$(/bin/pwd -P)
+project=$(/bin/pwd -P 2>/dev/null)
+[ -n "$project" ] && [ -d "$project" ] || { echo "The folder this was started in is gone" >&2; exit 1; }
 repo=$(cd "$(/usr/bin/dirname "$0")/.." && /bin/pwd -P) || exit 1
 user=$(/usr/bin/id -un)
 case "$user" in ""|*[!A-Za-z0-9._-]*) echo "Can't find the home folder of $user" >&2; exit 1 ;; esac

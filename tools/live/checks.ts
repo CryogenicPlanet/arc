@@ -77,6 +77,18 @@ export const serve = () => Bun.serve({
     if (path === "/webgl") return html("webgl", `<style>html{background:#123}body{margin:0}canvas{width:100vw;height:100vh;display:block}</style><canvas id=c width=1600 height=1000></canvas><script>window.lost=0;window.hidden=0;c.addEventListener('webglcontextlost',()=>lost++);document.addEventListener('visibilitychange',()=>{if(document.hidden)window.hidden++});const g=c.getContext('webgl2');g.clearColor(0x70/255,0xc0/255,0x20/255,1);g.clear(g.COLOR_BUFFER_BIT)</script>`);
     if (path === "/film") return html("film", `<style>html{background:#123}</style><canvas id=c width=320 height=180></canvas><video id=v width=320 muted autoplay></video><script>const x=c.getContext('2d');setInterval(()=>{x.fillStyle='#e02080';x.fillRect(0,0,320,180)},50);v.srcObject=c.captureStream()</script>`);
     if (path === "/menu") return html("menus", menuPage);
+    // For pop-ups: a page with frames of its own site, sandboxed, of another port and of a subdomain, and what the site gets.
+    if (path === "/bank") {
+      const { port, searchParams } = new URL(request.url);
+      const frame = (host: string, name: string, more = ""): string => `<iframe ${more} src="http://${host}/bank-frame?name=${name}&at=${port}"></iframe>`;
+      const page = `<a target=_blank href="/bank-seen?itself">itself</a>${frame(`bank.localhost:${port}`, "sandboxed", 'sandbox="allow-popups"')}${frame(`ads.bank.localhost:${port}`, "subdomain")}${frame(`bank.localhost:${searchParams.get("other") ?? port}`, "port")}`;
+      return new Response(`<!doctype html><title>bank</title>${page}`, { headers: { "content-type": "text/html", "set-cookie": "strict=yes; SameSite=Strict; HttpOnly" } });
+    }
+    if (path === "/bank-frame") {
+      const { searchParams } = new URL(request.url);
+      return html("frame", `<a target=_blank href="http://bank.localhost:${searchParams.get("at")}/bank-seen?${searchParams.get("name")}">${searchParams.get("name")}</a>`);
+    }
+    if (path === "/bank-seen") return html("seen", `<p>strict cookie: ${request.headers.get("cookie")?.includes("strict=") ?? false}; site: ${request.headers.get("sec-fetch-site")}</p>`);
     if (path === "/go") return new Response(null, { status: 302, headers: { location: new URL(request.url).searchParams.get("to") ?? "/" } });
     if (path === "/with-icon") return html("icon", `<link rel=icon href="${new URL(request.url).searchParams.get("at") ?? ""}">`);
     if (path === "/pinned") return html("pinned", "<link rel=icon href=/red.png>");
@@ -1489,6 +1501,58 @@ const playwrightTools: Group = { name: "Playwright in your browser", run: async 
     if (!listed.includes("?looking") || !event.includes("got the pop-up")) return `the agent didn't get the pop-up: ${event.slice(0, 200)}`;
     await Bun.sleep(1000);
     return await disturbed();
+  }));
+  report(await watch("Playwright: a pop-up from any frame reaches the site as another page's", async () => {
+    const other = serve();
+    try {
+      await one.tool("browser_navigate", { url: `${site.url.replace("127.0.0.1", "bank.localhost")}/bank?other=${other.port}` });
+      for (const name of ["itself", "sandboxed", "subdomain", "port"]) {
+        await one.tool("browser_click", { element: name, target: reference(await one.tool("browser_snapshot"), `link "${name}"`) });
+        const text = await waitFor(async () => {
+          const found = await one.run(`async page => { const popup = page.context().pages().find(other => other.url().endsWith("/bank-seen?${name}")); return await popup?.locator("p").textContent({ timeout: 1000 }) }`);
+          return found.includes("strict cookie") ? found : undefined;
+        }, 8);
+        if (text?.includes("strict cookie: false; site: cross-site") !== true) return `the one from ${name} came with ${text?.slice(0, 100) ?? "nothing"}`;
+      }
+      await one.run("async page => { for (const other of page.context().pages()) if (other.url().includes('/bank-seen')) await other.close() }");
+      return await disturbed();
+    } finally { await other.stop(true); }
+  }));
+  report(await watch("Playwright: a page can't float a window over your tab", async () => {
+    await one.tool("browser_navigate", { url: `${site.url}/form?one` });
+    const film = "const canvas = document.createElement('canvas'), pen = canvas.getContext('2d'); setInterval(() => pen.fillRect(0, 0, 99, 99), 50); const film = document.createElement('video'); film.muted = true; film.srcObject = canvas.captureStream(10); await film.play();";
+    // The last two get the browser's own functions from a pop-up, before any script of ours is there.
+    const lift = "const link = document.createElement('a'); link.target = 'lift'; link.href = 'javascript:void(opener.lifted = { form: DocumentPictureInPicture.prototype.requestWindow, film: HTMLVideoElement.prototype.requestPictureInPicture })'; link.click(); await new Promise(done => setTimeout(done, 300)); if (!window.lifted) throw 'nothing lifted';";
+    const ways: readonly (readonly [string, string, boolean])[] = [
+      ["a form", "await documentPictureInPicture.requestWindow({ width: 500, height: 400 });", true],
+      ["a form, by a fresh frame", "const frame = document.createElement('iframe'); document.body.append(frame); await frame.contentWindow.DocumentPictureInPicture.prototype.requestWindow.call(documentPictureInPicture);", true],
+      ["a video", `${film} await film.requestPictureInPicture();`, true],
+      ["a video, by a fresh frame", `${film} const frame = document.createElement('iframe'); document.body.append(frame); await frame.contentWindow.HTMLVideoElement.prototype.requestPictureInPicture.call(film);`, true],
+      ["a form, by a pop-up", `${lift} await window.lifted.form.call(documentPictureInPicture, { width: 500, height: 400 });`, false],
+      ["a video, by a pop-up", `if (!window.lifted) throw 'nothing lifted'; ${film} await window.lifted.film.call(film);`, false],
+    ];
+    for (const [name, script, refuses] of ways) {
+      await one.run(`page => page.evaluate(() => { window.outcome = ''; document.body.innerHTML = '<button>go</button>'; document.querySelector('button').onclick = () => { (async () => { ${script} })().then(() => { window.outcome = 'opened' }, error => { window.outcome = String(error) }) } })`);
+      await one.run("page => page.click('button')");
+      const outcome = await waitFor(async () => /opened|Error|lifted/.exec(await one.run("page => page.evaluate(() => window.outcome)")) === null ? undefined : await one.run("page => page.evaluate(() => window.outcome)"), 5) ?? "";
+      if (refuses && !outcome.includes("was refused")) return `${name} answered ${outcome.slice(0, 200)}`;
+      if (!refuses && !outcome.includes("opened")) return `${name} didn't even open, so this checks nothing: ${outcome.slice(0, 200)}`;
+      const floating = async (): Promise<readonly string[]> => (await windows()).filter((window) => window.class !== "Arc.BrowserWindow").map((window) => window.class);
+      if (await waitFor(async () => (await floating()).length === 0 ? true : undefined, 1.5) === undefined) return `${name} stays on screen: ${(await floating()).join(", ")}`;
+    }
+    return await disturbed();
+  }));
+  // Only the ways that Arc's own alert is for. Chromium opens the mail app without asking after a redirect or in a frame.
+  report(await watch("Playwright: a page's link to your mail app doesn't ask over your tab", async () => {
+    for (const script of ["location.href = 'mailto:nobody@example.invalid'", "const link = document.createElement('a'); link.href = 'mailto:nobody@example.invalid'; document.body.append(link); link.click()"]) {
+      await one.tool("browser_navigate", { url: `${site.url}/form?one` });
+      await one.run(`page => page.evaluate(() => { ${script} })`);
+      await Bun.sleep(2000);
+      const problem = await disturbed();
+      if (problem !== undefined) { await probe({ do: "dismiss" }); return problem; }
+    }
+    const said = await one.tool("browser_console_messages");
+    return said.includes("opens another app") ? undefined : `the agent isn't told why nothing happened: ${said.slice(0, 200)}`;
   }));
   report(await watch("Playwright: your tab and cookies can't be reached", async () => {
     const seen = await one.run("page => page.context().pages().map(other => other.url()).join(' ')");

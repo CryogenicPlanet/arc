@@ -200,10 +200,18 @@ Some things stay possible, because Claude couldn't work on your sites without th
 
 - **One Allow lasts for the whole Claude session.** You aren't asked again for each site or each action.
 - **Claude's tabs share cookies and site storage with yours.** If Claude signs out, empties a cart, or changes a setting
-  on a site, your own tabs of that site notice.
+  on a site, your own tabs of that site notice. What Claude leaves in a site's storage, or what a page that misleads
+  Claude makes it leave there, can still affect your own tabs of that site later, also after the session has ended.
 - **Permissions you gave a site count in Claude's tabs too.** If you let a site use your location, camera, or microphone,
   Claude can use them on that site. The same goes for a site you let read the clipboard. Copy, cut, and paste
-  keys are refused, but a page's own **Copy** button can still replace what's on your clipboard.
+  keys are refused, but a page's own **Copy** button can still replace what's on your clipboard. Saved permissions can
+  also include files and folders on this Mac that you let a site open or change.
+- **Your extensions run in Claude's tabs too.** Claude can see and click what they show in a page, such as a password
+  manager's menu.
+- **A page in Claude's tabs can open some of your other apps.** Its ordinary links to apps such as Zoom are ignored, but
+  a page can get around that. Without asking you, it can start a new message in your mail app, and open any app you chose
+  **Always open** for on that site. It can also make ArcMod ask on your window whether to open an app. If you see that
+  question and didn't click such a link yourself, choose **Cancel**.
 - **Claude can upload any file from the folder you started it in,** including hidden ones such as `.env`. It can't upload
   files from anywhere else. If you started it in your home folder, it can't upload any of those files.
 
@@ -218,7 +226,9 @@ A few things work differently from a browser of Claude's own:
 - Downloads go to your Downloads folder. Claude isn't told about them, so waiting for one doesn't work.
 - `browser_run_code_unsafe` isn't offered, because it runs code outside the page. `browser_evaluate` runs code in the page.
 - Pop-ups open as ordinary background tabs. The page that opened one can't talk to it, so sign-in pop-ups may not finish.
-  A form that would open its answer in a new tab opens it in the same tab instead.
+  A form that would open its answer in a new tab opens it in the same tab instead. A site can't tell which part of a
+  page opened a pop-up, so it may not recognize your login until Claude reloads or follows a link there.
+- Pages can't use picture-in-picture, because that window would float over your own tabs.
 - A site that asks for a password with the browser's own prompt still shows that prompt on your window.
 - While your Mac is very busy, background tabs get slow and a click can fail. Claude can try again.
 - ArcMod needs at least one window with a tab open. Claude doesn't open a window for you.

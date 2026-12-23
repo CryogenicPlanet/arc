@@ -182,7 +182,7 @@ const serve = async ({ identity, cli, withCode, projectPath }: {
   // The setting counts at once, also in the middle of a call or while ArcMod is asking.
   setInterval(() => { if (link.active() && !agentToolsEnabled(identity.bundleId)) void turnOff(); }, 500);
 
-  const callTool = async (message: Readonly<Record<string, unknown>>): Promise<void> => {
+  const handleTool = async (message: Readonly<Record<string, unknown>>): Promise<void> => {
     const { id } = message;
     calls.add(id);
     const checked = checkedCall(message, { project, folder, withCode });
@@ -198,6 +198,11 @@ const serve = async ({ identity, cli, withCode, projectPath }: {
     calls.delete(id);
     explain(id, reason);
   };
+  // Whatever goes wrong, the agent gets an answer.
+  const callTool = (message: Readonly<Record<string, unknown>>): Promise<void> => handleTool(message).catch((error: unknown) => {
+    unwanted.delete(message.id);
+    if (calls.delete(message.id)) explain(message.id, `The call failed before it reached the browser: ${error instanceof Error ? error.message : String(error)}`);
+  });
   const parse = (line: string): unknown => { try { return JSON.parse(line); } catch { return undefined; } };
 
   void (async () => {

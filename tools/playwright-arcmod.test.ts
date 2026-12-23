@@ -169,16 +169,18 @@ describe("what a tab brings along", () => {
     await Bun.sleep(350);
     expect(sent("Target.createTarget").slice(1).map((message) => message.params)).toEqual([{ url: "about:blank", background: true, newWindow: false, browserContextId: "default" }]);
     expect(agent.events.at(-1)).toMatchObject({ method: "Target.attachedToTarget", params: { targetInfo: { targetId: "tab2", openerId: tab } } });
-    expect(sent("Page.navigate")).toMatchObject([{ sessionId: "session-tab2", params: { url: "https://example.com/dropped" } }]);
+    // Never as if the person typed the address: the page's own site gets to know too that some frame sent the tab there.
+    expect(sent("Page.navigate")).toEqual([]);
+    expect(sent("Runtime.evaluate")).toMatchObject([{ sessionId: "session-tab2", params: { expression: 'location.href = "https://example.com/dropped"' } }]);
     // Dialogs are taken care of before the page loads.
     const order = browser.received.filter((message) => message.sessionId === "session-tab2").map((message) => message.method);
-    expect(order).toEqual(["Page.enable", "Page.addScriptToEvaluateOnNewDocument", "Page.navigate"]);
-    // Another site can tell that a page sent it there. A frame's pop-up belongs to the page around the frame.
+    expect(order).toEqual(["Page.enable", "Page.addScriptToEvaluateOnNewDocument", "Page.addScriptToEvaluateOnNewDocument", "Page.setPrerenderingAllowed", "Runtime.evaluate"]);
+    // A frame's pop-up belongs to the page around the frame.
     proxy.fromBrowser({ method: "Target.attachedToTarget", sessionId: session, params: { sessionId: "frame", targetInfo: { targetId: "frame", type: "iframe", url: "https://ads.example/" } } });
     await popUp(proxy, agent, "frame", "https://bank.example/");
     await Bun.sleep(350);
-    expect(sent("Page.navigate")).toHaveLength(1);
-    expect(sent("Runtime.evaluate")).toMatchObject([{ sessionId: "session-tab3", params: { expression: 'location.href = "https://bank.example/"' } }]);
+    expect(sent("Page.navigate")).toEqual([]);
+    expect(sent("Runtime.evaluate").slice(1)).toMatchObject([{ sessionId: "session-tab3", params: { expression: 'location.href = "https://bank.example/"' } }]);
     expect(agent.events.at(-1)).toMatchObject({ params: { targetInfo: { targetId: "tab3", openerId: tab } } });
     // One that's still waiting when the session ends isn't opened any more.
     await popUp(proxy, agent, session, "https://example.com/late");
@@ -352,6 +354,64 @@ describe("what a tab brings along", () => {
     expect(refused(await agent.ask("Runtime.evaluate", { expression: "1", contextId: 6 }, session))).toContain("Cannot find context");
     // Streams too are named for the whole browser.
     expect(refused(await agent.ask("IO.read", { handle: "blob:someone-elses" }, session))).toContain("Invalid stream");
+  });
+
+  test("a page's links to other apps are stopped in the proxy's own world, and the agent is told", async () => {
+    const { client, sent } = setUp();
+    await open(client());
+    const sources = sent("Page.addScriptToEvaluateOnNewDocument").map((message) => isRecord(message.params) ? { source: String(message.params.source), own: message.params.worldName !== undefined } : { source: "", own: false });
+    const run = (source: string, url: string, cancelable = true): { readonly stopped: boolean; readonly said: string } => {
+      const listeners: ((event: object) => void)[] = [], said: string[] = [], stopped: string[] = [];
+      const window = { addEventListener: () => undefined, navigation: { addEventListener: (_: string, listener: (event: object) => void) => { listeners.push(listener); } } };
+      new Function("window", "console", "HTMLFormElement", "DOMException", "location", "self", source)(window, { warn: (line: string) => { said.push(line); } }, class {}, Error, { href: "https://example.com/" }, { origin: "https://example.com" });
+      listeners.forEach((listener) => { listener({ cancelable, destination: { url }, preventDefault: () => { stopped.push(url); } }); });
+      return { stopped: stopped.length > 0, said: said.join() };
+    };
+    const page = sources.find(({ own }) => !own)?.source ?? "", guard = sources.find(({ own }) => own)?.source ?? "";
+    for (const url of ["zoommtg://join?pwd=1", "mailto:a@example.com", "ZOOMMTG:x", "httpsx:y"]) {
+      expect(run(guard, url).stopped).toBe(true);
+      expect(run(page, url).said).toContain("opens another app");
+      // The rest of the address can be private, and the console ends up in a file.
+      expect(run(page, url).said).not.toContain("pwd");
+    }
+    for (const url of ["https://example.com/", "http://a", "about:blank", "blob:https://a/1", "data:text/html,x", "javascript:1", "chrome-extension://a/b"]) {
+      expect(run(guard, url).stopped).toBe(false);
+      expect(run(page, url).said).toBe("");
+    }
+  });
+  test("floating windows are closed from a script world of the proxy's own", async () => {
+    const { browser, proxy, client, sent } = setUp();
+    const agent = client();
+    const tab = await open(agent);
+    const session = `session-${tab}`;
+    await Bun.sleep(0);
+    const guard = sent("Page.addScriptToEvaluateOnNewDocument").map((message) => message.params).find((params) => isRecord(params) && String(params.worldName).startsWith("guard-"));
+    if (!isRecord(guard)) throw new Error("no guard");
+    expect(String(guard.source)).toContain("closeFloating");
+    expect(sent("Page.setPrerenderingAllowed")).toMatchObject([{ sessionId: session, params: { isAllowed: false } }]);
+    const events = agent.events.length;
+    const world = (id: number, name: unknown): void => { proxy.fromBrowser({ method: "Runtime.executionContextCreated", sessionId: session, params: { context: { id, uniqueId: `unique-${id}`, origin: "https://example.com", name, auxData: { isDefault: false } } } }); };
+    world(8, guard.worldName);
+    world(9, guard.worldName);
+    proxy.fromBrowser({ method: "Runtime.executionContextDestroyed", sessionId: session, params: { executionContextId: 9 } });
+    // The agent doesn't hear of it, can't run anything in it and can't take the script away.
+    expect(agent.events.slice(events).filter((event) => event.method === "Runtime.executionContextCreated")).toEqual([]);
+    expect(refused(await agent.ask("Runtime.evaluate", { expression: "1", contextId: 8 }, session))).toContain("Cannot find context");
+    browser.results["Page.addScriptToEvaluateOnNewDocument"] = { identifier: "9" };
+    await agent.ask("Page.addScriptToEvaluateOnNewDocument", { source: "" }, session);
+    for (const identifier of ["1", "2", undefined]) expect(refused(await agent.ask("Page.removeScriptToEvaluateOnNewDocument", { identifier }, session))).toContain("Script not found");
+    expect(await agent.ask("Page.removeScriptToEvaluateOnNewDocument", { identifier: "9" }, session)).toMatchObject({ result: {} });
+    // Nothing runs until a page tries to open a pop-up, and nothing after the session.
+    const sweeps = (): readonly unknown[] => sent("Runtime.evaluate").map((message) => message.params);
+    await Bun.sleep(700);
+    expect(sweeps()).toEqual([]);
+    await popUp(proxy, agent, session, "about:blank", false);
+    await Bun.sleep(700);
+    expect(sweeps()).toEqual([{ expression: "closeFloating()", uniqueContextId: "unique-8" }]);
+    await proxy.leave(agent);
+    const count = sweeps().length;
+    await Bun.sleep(700);
+    expect(sweeps()).toHaveLength(count);
   });
 
   test("editing keys only edit", async () => {
@@ -575,7 +635,7 @@ describe("tool calls", () => {
     symlinkSync(join(project, "new"), join(folder.files, "dangling"));
     for (const name of ["browser_console_messages", "browser_evaluate", "browser_find", "browser_network_requests", "browser_network_request", "browser_take_screenshot", "browser_snapshot"]) {
       expect(call(name, { filename: "shot.png" })).toEqual({ name, arguments: { filename: join(folder.files, "shot.png") } });
-      for (const filename of [join(project, ".claude/settings.json"), "../config.json", "..", "", ".", "/", "out/new", "dangling", "out/../../x", 7]) expect(String(call(name, { filename }))).toContain("was refused");
+      for (const filename of [join(project, ".claude/settings.json"), "../config.json", "..", "", ".", "/", "out/new", "dangling", "out/../../x", "x".repeat(300), "a\0b", `${"y/".repeat(2000)}z`, 7]) expect(String(call(name, { filename }))).toContain("was refused");
     }
     expect(call("browser_snapshot", { filename: "sub/a/b.md" })).toMatchObject({ arguments: { filename: join(folder.files, "sub/a/b.md") } });
   });
@@ -734,6 +794,25 @@ describe("the MCP server", () => {
     expect(plain.stderr.toString()).toContain("playwright-arcmod.sh");
     expect(Bun.spawnSync([start, "bun"], { cwd: scratch, stderr: "ignore" }).exitCode).toBe(1);
   }, 30_000);
+
+  test("a call always gets an answer, and a folder that's gone isn't ours instead", async () => {
+    await browser("odd");
+    const project = join(scratch, "odd-project");
+    mkdirSync(project);
+    const one = session("odd", project);
+    const { output } = await one.where();
+    for (const filename of ["x".repeat(300), "a\0b"]) expect(await one.ask("tools/call", { name: "browser_snapshot", arguments: { filename } })).toContain("was refused");
+    // Anything that breaks on the way: here the folder for uploads is gone.
+    writeFileSync(join(project, "upload.txt"), "");
+    rmSync(join(dirname(String(output)), "uploads"), { recursive: true });
+    expect(await one.ask("tools/call", { name: "browser_file_upload", arguments: { paths: ["upload.txt"] } })).toContain("The call failed before it reached the browser");
+    expect(await one.ask("tools/call", { name: "browser_navigate" })).toContain("targetId");
+    const gone = join(scratch, "gone");
+    mkdirSync(gone);
+    const late = Bun.spawnSync(["/bin/sh", "-c", `cd "${gone}" && rmdir "${gone}" && exec "${start}" "${process.execPath}" --validation`], { stdin: "ignore", timeout: 5000 });
+    expect(late.exitCode).toBe(1);
+    expect(late.stderr.toString()).toContain("is gone");
+  }, 20_000);
 
   test("Playwright's endpoint is a secret, for one client", async () => {
     await browser("secret");

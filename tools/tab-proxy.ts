@@ -53,6 +53,9 @@ const onOrdinaryPages = (source: string): string =>
 // Only parses. A source that isn't a whole script could close the block early.
 const isWholeScript = (source: string): boolean => { try { return new Script(source) instanceof Script; } catch { return false; } };
 
+// The address of a link that opens another app.
+const otherApp = /^(?!(?:https?|data|blob|about|javascript|file|filesystem|arc|devtools|chrome[\w-]*):)([a-z][a-z0-9+.-]*):/i;
+
 // ArcMod shows a page's dialogs as a sheet on the person's window, whatever tab they come from, and the sheet stays
 // there after Playwright answers. So these tabs answer their own dialogs, with Cancel, and say so in the console.
 const answerDialogs = `(() => {
@@ -61,6 +64,19 @@ const answerDialogs = `(() => {
   answer("confirm", false, "answered Cancel");
   answer("prompt", null, "answered Cancel");
   answer("print", undefined, "ignored");
+  // Picture-in-picture floats above every window, so a page could show a sign-in form over the person's own tab.
+  const refuse = (owner, name) => {
+    if (!owner || !(name in owner)) return;
+    const Refusal = DOMException, refused = Promise.reject.bind(Promise);
+    Object.defineProperty(owner, name, { configurable: false, writable: false, value() { return refused(new Refusal("Picture-in-picture was refused: it would cover the windows of the person using this browser", "NotAllowedError")); } });
+  };
+  refuse(window.DocumentPictureInPicture?.prototype, "requestWindow");
+  refuse(window.HTMLVideoElement?.prototype, "requestPictureInPicture");
+  // The script below stops such a link, but the agent doesn't see what it writes to the console.
+  window.navigation?.addEventListener("navigate", (event) => {
+    const [, scheme] = ${otherApp}.exec(event.destination.url) ?? [];
+    if (scheme !== undefined && event.cancelable) console.warn("The link to " + scheme + ": was ignored: it opens another app, and ArcMod would ask the person using this browser about it");
+  });
   // The page's own handlers run, for example to save a draft, but can't make the browser ask "Leave site?".
   window.addEventListener("beforeunload", (event) => {
     event.preventDefault = () => undefined;
@@ -84,6 +100,25 @@ const answerDialogs = `(() => {
   const { submit } = HTMLFormElement.prototype;
   HTMLFormElement.prototype.submit = function () { keepHere(this); submit.call(this); };
 })()`;
+
+// A page can still get the browser's own functions from a pop-up, which no script of ours reaches in time. So this runs in
+// a script world that the page can't touch, and closes what they open. A video that isn't in the page gives no sign that
+// it left, so the proxy also calls this from outside.
+const closeFloating = `(() => {
+  const close = () => {
+    window.documentPictureInPicture?.window?.close();
+    document.exitPictureInPicture().catch(() => undefined);
+  };
+  window.documentPictureInPicture?.addEventListener("enter", close);
+  window.addEventListener("enterpictureinpicture", close, true);
+  globalThis.closeFloating = close;
+  // For a link that opens another app, ArcMod asks on the person's window, whatever tab it's in. This stops the page's own
+  // links and scripts. It hears nothing of a server's redirect, a new frame or tab that starts at such an address, or
+  // another site's frame that moves the page.
+  window.navigation?.addEventListener("navigate", (event) => { if (event.cancelable && ${otherApp}.test(event.destination.url)) event.preventDefault(); });
+})()`;
+// How often, once a page has tried to open a pop-up.
+const sweepEvery = 500;
 
 // Network events carry the site's cookies, also the ones that scripts in the page can't read.
 export const withoutCookies = (value: unknown): unknown => {
@@ -115,12 +150,16 @@ interface Session {
   // Script contexts of the page itself: their number, and the id that no other context ever gets. Extensions' content
   // scripts run in contexts of their own.
   readonly contexts: Map<number, string>;
+  // Contexts of closeFloating, by the same number and id.
+  readonly guards: Map<number, string>;
   // Requests that wait for the client's answer.
   readonly paused: Set<string>;
   // Elements and streams that the browser named to this session. Their numbers count for a whole process, which can
   // also hold one of the person's tabs.
   readonly nodes: Set<number>;
   readonly streams: Set<string>;
+  // Scripts for new pages that the client added. The others are the proxy's own.
+  readonly scripts: Set<string>;
   readonly isWorker: boolean;
   // While an element is being looked up by number.
   readonly lookup: { current?: Promise<unknown> | undefined };
@@ -160,10 +199,11 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
   const popups = new Set<{ readonly client: Client; readonly opener: string; opened: boolean }>();
   // The page that asked for a pop-up the proxy opened.
   const openers = new Map<string, string>();
-  // Where each session's page or frame is.
-  const addresses = new Map<string, string>();
   // Goes before the names of the agent's own script worlds. Without it, a world could have the same name as someone else's.
   const worldTag = `agent-${crypto.randomUUID()}-`;
+  const guardWorld = `guard-${crypto.randomUUID()}`;
+  // Clients whose pages tried to open a pop-up, and what keeps closing floating windows for them.
+  const sweeps = new Map<Client, ReturnType<typeof setInterval>>();
   // Clients that did something since the last pop-up. As in a browser, one click opens one pop-up.
   const acted = new WeakSet<Client>();
 
@@ -179,7 +219,6 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
   // Forgets a session and the ones below it, such as a page's frames.
   const forget = (sessionId: string): void => {
     sessions.delete(sessionId);
-    addresses.delete(sessionId);
     for (const [id, session] of sessions) if (session.parent === sessionId) forget(id);
   };
   const detachedEvent = (sessionId: string, session: Session): Json => ({
@@ -202,7 +241,7 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
     return text((await ask("Target.attachToTarget", { targetId: target, flatten: true })).sessionId);
   };
 
-  const openTab = async (client: Client, params: Json, popup?: { readonly opener: string; readonly url: string; readonly from: string }): Promise<Json> => {
+  const openTab = async (client: Client, params: Json, popup?: { readonly opener: string; readonly url: string }): Promise<Json> => {
     if (params.browserContextId !== undefined) throw refusal("Target.createTarget in another profile");
     const address = text(params.url) || "about:blank";
     if (!ordinaryPage(address)) throw new Refusal(`${address} was refused: an agent's tab can only open web pages`);
@@ -222,13 +261,12 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
     if (popup !== undefined) openers.set(targetId, popup.opener);
     const sessionId = await adopt(client, targetId);
     if (popup === undefined || sessionId === undefined) return { targetId };
-    // To its own site a page may go as if the address was typed. To another one it goes as a page, so that the site can
-    // tell, and gets no cookies it reserves for its own pages.
-    if (URL.parse(popup.from)?.origin === URL.parse(popup.url)?.origin) await ask("Page.navigate", { url: popup.url }, sessionId);
-    else await ask("Runtime.evaluate", { expression: `location.href = ${JSON.stringify(popup.url)}` }, sessionId);
+    // Nobody says which frame asked, and an advertisement's or a sandboxed one is no reason to trust the address. So the
+    // site is told that some page sent it there, and gets no cookies it reserves for its own pages (SameSite=Strict).
+    await ask("Runtime.evaluate", { expression: `location.href = ${JSON.stringify(popup.url)}` }, sessionId);
     return { targetId };
   };
-  const newTab = async (client: Client, params: Json, popup?: { readonly opener: string; readonly url: string; readonly from: string }): Promise<Json> => {
+  const newTab = async (client: Client, params: Json, popup?: { readonly opener: string; readonly url: string }): Promise<Json> => {
     const work = openTab(client, params, popup);
     opening.set(work, client);
     try { return await work; } finally { opening.delete(work); }
@@ -236,14 +274,13 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
   // ArcMod drops the pop-ups of a tab that isn't on screen, so the proxy opens them, in the background. If the person is
   // looking at the agent's tab, ArcMod opens the pop-up itself.
   const openPopup = async (sessionId: string, { client }: Session, url: string): Promise<void> => {
-    const from = addresses.get(sessionId) ?? "";
     const opener = pageOf(sessionId);
     const popup = { client, opener, opened: false };
     popups.add(popup);
     await Bun.sleep(popupWait);
     popups.delete(popup);
     if (popup.opened || left.has(client)) return;
-    await newTab(client, { url: "about:blank" }, { opener, url, from });
+    await newTab(client, { url: "about:blank" }, { opener, url });
   };
   // The page that a session belongs to: itself, or the one around a frame.
   const pageOf = (sessionId: string): string => {
@@ -261,6 +298,16 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
     if (found !== undefined) found.opened = true;
     openers.set(target, opener);
     adopt(client, target).catch(() => { tabs.delete(target); });
+  };
+
+  const sweep = (client: Client): void => {
+    if (sweeps.has(client) || left.has(client)) return;
+    sweeps.set(client, setInterval(() => {
+      for (const [sessionId, session] of sessions) {
+        if (session.client !== client) continue;
+        for (const uniqueContextId of session.guards.values()) quietly("Runtime.evaluate", { expression: "closeFloating()", uniqueContextId }, sessionId);
+      }
+    }, sweepEvery));
   };
 
   const forBrowser = async (client: Client, method: string, params: Json): Promise<Json> => {
@@ -368,8 +415,13 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
         const source = text(params.source);
         const checked = source === "" ? "" : onOrdinaryPages(source);
         if (!isWholeScript(source) || !isWholeScript(checked)) throw new Refusal("The script was refused: it doesn't parse");
-        return await ask(method, { source: checked, ...(params.worldName === undefined ? {} : { worldName: `${worldTag}${text(params.worldName)}` }), runImmediately: params.runImmediately === true }, sessionId);
+        const added = await ask(method, { source: checked, ...(params.worldName === undefined ? {} : { worldName: `${worldTag}${text(params.worldName)}` }), runImmediately: params.runImmediately === true }, sessionId);
+        session.scripts.add(text(added.identifier));
+        return added;
       }
+      case "Page.removeScriptToEvaluateOnNewDocument":
+        if (!session.scripts.has(text(params.identifier))) throw new Refusal("Script not found");
+        break;
       case "Page.reload":
         if (params.scriptToEvaluateOnLoad !== undefined) throw refusal("Page.reload with a script");
         break;
@@ -416,11 +468,13 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       quietly("Target.detachFromTarget", { sessionId }, parent);
       return;
     }
-    sessions.set(sessionId, { client, target, parent, contexts: new Map(), paused: new Set(), nodes: new Set(), streams: new Set(), isWorker: info.type === "worker", lookup: {} });
-    addresses.set(sessionId, text(info.url));
+    sessions.set(sessionId, { client, target, parent, contexts: new Map(), guards: new Map(), paused: new Set(), nodes: new Set(), streams: new Set(), scripts: new Set(), isWorker: info.type === "worker", lookup: {} });
     if (info.type !== "worker") {
       quietly("Page.enable", {}, sessionId);
       quietly("Page.addScriptToEvaluateOnNewDocument", { source: onOrdinaryPages(answerDialogs), runImmediately: true }, sessionId);
+      quietly("Page.addScriptToEvaluateOnNewDocument", { source: onOrdinaryPages(closeFloating), worldName: guardWorld, runImmediately: true }, sessionId);
+      // A page that loads ahead of time runs before these scripts are there.
+      if (info.type === "page") quietly("Page.setPrerenderingAllowed", { isAllowed: false }, sessionId);
     }
     const openerId = openers.get(target);
     client.send({
@@ -461,13 +515,13 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       const frame = isRecord(params.frame) ? params.frame : {};
       if (frame.id === session.target) {
         if (!ordinaryPage(text(frame.url))) { takeAway(session.target); return; }
-        addresses.set(sessionId, text(frame.url));
         // Maybe in another process now, where these numbers name other elements.
         session.nodes.clear();
       }
     } else if (method === "Runtime.executionContextCreated") {
       const context = isRecord(params.context) ? params.context : {};
       const name = text(context.name);
+      if (name === guardWorld && typeof context.id === "number" && typeof context.uniqueId === "string") session.guards.set(context.id, context.uniqueId);
       // The page's own scripts, and the worlds this client made. Extensions and the browser add worlds of theirs.
       const isOwn = session.isWorker || name.startsWith(worldTag) || (isRecord(context.auxData) && context.auxData.isDefault === true);
       if (!isOwn || typeof context.id !== "number" || typeof context.uniqueId !== "string" || privilegedOrigin.test(text(context.origin))) return;
@@ -478,11 +532,15 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       }
     } else if (method === "Runtime.executionContextsCleared") {
       session.contexts.clear();
+      session.guards.clear();
       session.nodes.clear();
     } else if (method === "Page.fileChooserOpened") {
       if (typeof params.backendNodeId === "number") session.nodes.add(params.backendNodeId);
     } else if (method === "Runtime.executionContextDestroyed") {
-      if (typeof params.executionContextId === "number") session.contexts.delete(params.executionContextId);
+      if (typeof params.executionContextId === "number") {
+        session.contexts.delete(params.executionContextId);
+        session.guards.delete(params.executionContextId);
+      }
     } else if (method === "Runtime.consoleAPICalled" || method === "Runtime.bindingCalled" || method === "Runtime.exceptionThrown") {
       // These can hand over objects of an extension's script.
       const context = (isRecord(params.exceptionDetails) ? params.exceptionDetails : params).executionContextId;
@@ -499,6 +557,7 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       }
       session.paused.add(text(params.requestId));
     }
+    if (method === "Page.windowOpen") sweep(session.client);
     // Without a click or a key behind it, a browser blocks a pop-up. An empty one is for the page to fill, which it can't.
     const popup = method === "Page.windowOpen" && params.userGesture === true ? text(params.url) : "";
     if (popup !== "" && popup !== "about:blank" && ordinaryPage(popup) && acted.delete(session.client)) {
@@ -542,6 +601,8 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
     },
     leave: async (client) => {
       left.add(client);
+      clearInterval(sweeps.get(client));
+      sweeps.delete(client);
       for (const [id, session] of sessions) if (session.client === client) forget(id);
       // What's open now, then what was still being opened. Tabs leave the list when the browser says they're closed.
       const close = (): Promise<unknown> => Promise.all([...tabs].filter(([, owner]) => owner === client).map(([targetId]) => ask("Target.closeTarget", { targetId }).catch(() => undefined)));
@@ -558,7 +619,8 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       tabs.clear();
       sessions.clear();
       openers.clear();
-      addresses.clear();
+      for (const timer of sweeps.values()) clearInterval(timer);
+      sweeps.clear();
       return kept;
     },
   };
