@@ -786,6 +786,7 @@ static void ArcModRemoveStores(int triesLeft) {
 	NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
 	if (![defaults stringArrayForKey:kRemovedStoresKey].count) return;
 	if (@available(macOS 14.0, *)) {
+		(void)WKWebsiteDataStore.nonPersistentDataStore; // until a process has made its first store, the next call crashes
 		[WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *present) {
 			NSArray<NSString *> *listed = [defaults stringArrayForKey:kRemovedStoresKey] ?: @[];
 			NSMutableArray<NSUUID *> *left = [NSMutableArray new];

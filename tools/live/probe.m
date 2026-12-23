@@ -373,6 +373,7 @@ static NSDictionary *safariData(NSDictionary *request) API_AVAILABLE(macos(14.0)
     safariStoreExists = safariLogins = nil;
     safariCookies = nil;
     NSUUID *store = [[NSUUID alloc] initWithUUIDString:request[@"store"]];
+    (void)WKWebsiteDataStore.nonPersistentDataStore;  // until a process has made its first store, the next call crashes
     [WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *identifiers) {
       safariStoreExists = store && [identifiers containsObject:store] ? @YES : @NO; // @(a && b) would be the number 1
       // Asking for a store makes it, so only for one that's there. WebKit also can't delete one that somebody has open, so

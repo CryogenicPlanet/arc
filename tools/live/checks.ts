@@ -1182,6 +1182,15 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     if (await waitFor(async () => (await logins(true))?.profiles.includes(profile) === false ? true : undefined, 15) === undefined) return "the profile wasn't deleted";
     return await waitFor(async () => (await logins(true))?.exists === false ? true : undefined, 45) === true ? undefined : "the profile's logins are still on disk";
   }));
+  // The next launch removes what was still in use, as its first call to WebKit. The test itself mustn't call WebKit before.
+  if (made?.old === undefined) {
+    await start();
+    await quit();
+    output(["defaults", "write", bundleId, "ArcModSafariStreamingRemovedStores", "-array", crypto.randomUUID().toUpperCase()]);
+    await start({ keepData: true });
+    report(await watch("a launch that still has a deleted profile's logins to remove works through that list", async () =>
+      await waitFor(async () => /^\(\s*\)/.test(output(["defaults", "read", bundleId, "ArcModSafariStreamingRemovedStores"]).trim()) ? true : undefined, 25) === true ? undefined : "the logins are still waiting to be removed"));
+  }
   // Chromium's own page for it knew nothing of Safari's engine. Needs an Arc Engine that reports it, so after v0.2.4.
   const stores = { first: crypto.randomUUID().toUpperCase(), second: crypto.randomUUID().toUpperCase() };
   if (made?.old === undefined) {
