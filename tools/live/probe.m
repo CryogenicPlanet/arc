@@ -220,14 +220,18 @@ static void logFavicons(void) {
   if (zoom) setZoomLevel = (void (*)(id, SEL, float))method_setImplementation(zoom, (IMP)logZoomLevel);
 }
 
+// A modal loop that's stopped without an event, unlike by a person's click, ends only when the next event comes.
+static void endModalLoop(void) {
+  [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+}
+
 // Presses the button with this title in a window, through accessibility as VoiceOver would. Chrome's own dialogs
 // have no AppKit buttons.
 // AppKit's own alerts don't list their buttons to accessibility while they're modal, so look through the views too.
 static BOOL clickButton(NSView *view, NSString *title) {
   if ([view isKindOfClass:NSButton.class] && [((NSButton *)view).title isEqual:title]) {
     [(NSButton *)view performClick:nil];
-    // A modal loop stopped from a timer ends only when the next event comes.
-    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+    endModalLoop();
     return YES;
   }
   for (NSView *child in view.subviews) if (clickButton(child, title)) return YES;
@@ -246,7 +250,7 @@ static BOOL pressButton(id element, NSString *title, int depth) {
     NSString *name = controlText(element, @selector(accessibilityTitle));
     if (!name.length) name = controlText(element, @selector(accessibilityLabel));
     // After this answer: the press may open or close a window.
-    if ([name isEqual:title] && [element respondsToSelector:@selector(accessibilityPerformPress)]) { dispatch_async(dispatch_get_main_queue(), ^{ [element accessibilityPerformPress]; }); return YES; }
+    if ([name isEqual:title] && [element respondsToSelector:@selector(accessibilityPerformPress)]) { dispatch_async(dispatch_get_main_queue(), ^{ [element accessibilityPerformPress]; endModalLoop(); }); return YES; }
   }
   NSArray *children = [element respondsToSelector:@selector(accessibilityChildren)] ? [element accessibilityChildren] : nil;
   for (id child in [children isKindOfClass:NSArray.class] ? children : @[]) if (pressButton(child, title, depth + 1)) return YES;
