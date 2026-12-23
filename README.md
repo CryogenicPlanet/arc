@@ -118,16 +118,24 @@ ArcMod's own settings are in **Settings → ArcMod**:
 | **Group Today tabs with AI** | Turns on [Tidy Tabs](#tidy-tabs). |
 | **Shorten titles when you pin a tab** | Turns on Tidy Tab Titles. |
 | **Use Safari's engine for protected video and music** | See [Netflix and Spotify](#netflix-and-spotify). |
-| **Play Netflix and Spotify in the tab itself (beta)** | Plays them with Apple's FairPlay in a normal tab. Off by default. See [Netflix and Spotify](#netflix-and-spotify). |
+| **Play Netflix and Spotify in the tab itself (beta)** | Plays them with Apple's FairPlay in a normal tab. On by default, from macOS 14 on. See [Netflix and Spotify](#netflix-and-spotify). |
 | **Netflix**, **Spotify** and sites you added | How each one plays: Automatic, Normal Tab, Normal Tab, as Safari, or Safari's Engine. |
 | **Other sites** | Adds a site, or removes the choices you made. |
-| **Agent browser tools** | Lets coding agents open their own background browsers. |
+| **Agent browser tools** | Lets coding agents use [ArcMod's agent tools](#agent-browser-tools). |
 
 ## Netflix and Spotify
 
 Protected video and music play in ArcMod: Max and Prime Video play like in any browser. Netflix and Spotify license
-their DRM only to browsers that Google has signed, which Arc Engine isn't, so ArcMod plays those two in Safari's engine
-with Apple's FairPlay, inside the tab.
+their DRM only to browsers that Google has signed, which Arc Engine isn't, so ArcMod plays those two with Apple's FairPlay
+instead.
+
+On macOS 14 and later they play in a normal tab, with your extensions. Netflix and Spotify, and no other site, then see
+Safari, so they may ask you to sign in again. If one of them refuses to play there, the tab switches to Safari's engine or
+offers to. To always use Safari's engine, turn off **Settings → ArcMod → Play Netflix and Spotify in the tab itself (beta)**
+and reopen ArcMod. If you had already turned off Safari's engine, or removed one of the two from the older **Sites** list, it
+stays off until you turn it on.
+
+In Safari's engine, which also plays them on macOS 13:
 
 - **It's still your tab.** It keeps its place in the sidebar. Reload, back, forward and mute work on it, and a link to
   another site goes back to the usual engine.
@@ -135,19 +143,14 @@ with Apple's FairPlay, inside the tab.
   elsewhere and ask you to sign in once more. After that, Safari's engine keeps its own login for the site.
 - **Your extensions don't run there.**
 - **Spotify's "Normalize volume" has no effect**, as in Safari itself, so some songs are louder than others. That's the same
-  in the tab itself (below).
+  in a normal tab.
 - **Other services move when they have to.** If Disney+, Hulu, Crunchyroll or another known service is refused in the
   normal tab and never played there, it moves to Safari's engine by itself. If ArcMod isn't sure why it doesn't play, or
   doesn't know the site, it asks first.
 
-**Settings → ArcMod → Play Netflix and Spotify in the tab itself (beta)** adds a step in between: both play in the normal
-tab with Apple's FairPlay, and with your extensions. It needs macOS 14 and takes effect when you reopen ArcMod. Netflix and
-Spotify, and no other site, then see Safari, so they may ask you to sign in again. If one of them refuses to play there,
-the tab goes on to Safari's engine or offers to.
-
-So there are up to three ways, and each is tried once: the normal tab, the normal tab as Safari, and Safari's engine. If
-none works, ArcMod says so and offers to try again. **Settings → ArcMod → Video and music** shows which one each service
-uses and lets you pick one. What ArcMod found out by itself is tried again after an engine update; what you picked stays.
+There are up to three ways, and each is tried once: the normal tab, the normal tab as Safari, and Safari's engine. If none
+works, ArcMod says so and offers to try again. **Settings → ArcMod → Video and music** shows which one each service uses
+and lets you pick one. What ArcMod found out by itself is tried again after an engine update; what you picked stays.
 
 On Arc's own engine, which Google signed for The Browser Company, everything plays in the usual engine.
 
@@ -175,19 +178,79 @@ no tools, so the worst a page title can do is earn an odd name.
 
 ArcMod is built to be driven by coding agents. There are three ways in.
 
-### Playwright, on ArcMod instead of Chrome
+### Playwright, in the ArcMod you already have open
 
-`tools/playwright-arcmod.ts` runs Playwright's MCP server ([`@playwright/mcp`](https://github.com/microsoft/playwright-mcp))
-on ArcMod. Swap it in for Claude Code's Playwright plugin:
+`tools/playwright-arcmod.sh` gives Claude Code [Playwright's browser tools](https://github.com/microsoft/playwright-mcp)
+in your own ArcMod, so it can work on pages that need your logins:
 
-```sh
-claude plugin disable playwright@claude-plugins-official
-claude mcp add -s user playwright -- /absolute/path/to/bun /absolute/path/to/arc/tools/playwright-arcmod.ts
-```
+1. Open `chrome://inspect/#remote-debugging` in ArcMod and turn on **Allow remote debugging for this browser instance**.
+   You do this once.
+2. Install Playwright's server and swap it in for Claude Code's Playwright plugin:
 
-The first time it runs, it builds a separate agent copy of ArcMod. After that, it starts that copy in the background
-and connects Playwright to it on port 9333 (`ARCMOD_PLAYWRIGHT_PORT` changes it). The agent copy has its own empty
-profile, never takes focus, and keeps running between sessions.
+   ```sh
+   cd /absolute/path/to/arc && bun install
+   claude plugin disable playwright@claude-plugins-official
+   claude mcp add -s user playwright -- /absolute/path/to/arc/tools/playwright-arcmod.sh "$(which bun)"
+   ```
+
+   The script starts Bun outside the folder you start Claude in and without your shell's settings, because files such as
+   `tsconfig.json` in a project could otherwise make Bun run the project's code instead.
+
+3. When Claude first uses a browser tool, ArcMod asks **Allow remote debugging?**. Choose **Allow**. You're asked once
+   per Claude session, and never for a session that doesn't use the browser. After **Cancel**, that session doesn't ask
+   again. If you change your mind, reconnect the `playwright` server with `/mcp`.
+
+Claude sees only the tabs it opened. They open in the background, so the tab you're looking at stays put, and they
+close when the session ends. Claude can't list, read, or close your tabs, and other Claude sessions can't touch its tabs.
+
+> [!WARNING]
+> Claude's tabs have *your* logins. In them it can open any site you're signed in to, read what's there, and act as you:
+> send a message, buy something, or sign you out. It can also read passwords that ArcMod fills in on a page. Only choose
+> **Allow** for a session you trust with that.
+
+A small proxy on your Mac (`tools/tab-proxy.ts`) enforces this between Playwright and ArcMod. It also refuses commands
+that reach the whole browser, such as reading or clearing cookies, and pages that aren't websites, such as
+`chrome://settings`, extension pages, and local files. Claude's tabs stay in the profile the session started in.
+
+Some things stay possible, because Claude couldn't work on your sites without them:
+
+- **One Allow lasts for the whole Claude session.** You aren't asked again for each site or each action.
+- **Claude's tabs share cookies and site storage with yours.** If Claude signs out, empties a cart, or changes a setting
+  on a site, your own tabs of that site notice. What Claude leaves in a site's storage, or what a page that misleads
+  Claude makes it leave there, can still affect your own tabs of that site later, also after the session has ended.
+- **Permissions you gave a site count in Claude's tabs too.** If you let a site use your location, camera, or microphone,
+  Claude can use them on that site. The same goes for a site you let read the clipboard. Copy, cut, and paste
+  keys are refused, but a page's own **Copy** button can still replace what's on your clipboard. Saved permissions can
+  also include files and folders on this Mac that you let a site open or change.
+- **Your extensions run in Claude's tabs too.** Claude can see and click what they show in a page, such as a password
+  manager's menu.
+- **In ArcMod v0.2.5 and earlier, a page in Claude's tabs can open some of your other apps.** Its ordinary links to apps
+  such as Zoom are ignored, but a page can get around that. Without asking you, it can start a new message in your mail
+  app, and open any app you chose **Always open** for on that site. It can also make ArcMod ask on your window whether to
+  open an app. If you see that question and didn't click such a link yourself, choose **Cancel**. Later versions refuse
+  this unless you've just clicked in that tab yourself, except in a page that Claude opens in a new window.
+- **Claude can upload any file from the folder you started it in,** including hidden ones such as `.env`. It can't upload
+  files from anywhere else. If you started it in your home folder, it can't upload any of those files.
+
+Playwright's screenshots, logs, and page snapshots only go to a private temporary folder, which is deleted when the
+session ends. Claude has to copy a screenshot from there to keep it.
+**Settings → ArcMod → Agent browser tools** closes Claude's tabs and disconnects it as soon as you turn it off.
+
+A few things work differently from a browser of Claude's own:
+
+- Dialogs from a page (`alert`, `confirm`, `prompt`, `print`) aren't shown, because they'd cover your window. They're
+  answered with Cancel, and the console says so.
+- Downloads go to your Downloads folder. Claude isn't told about them, so waiting for one doesn't work.
+- `browser_run_code_unsafe` isn't offered, because it runs code outside the page. `browser_evaluate` runs code in the page.
+- Pop-ups open as ordinary background tabs. The page that opened one can't talk to it, so sign-in pop-ups may not finish.
+  A form that would open its answer in a new tab opens it in the same tab instead. A site can't tell which part of a
+  page opened a pop-up, so it may not recognize your login until Claude reloads or follows a link there.
+- Pages can't use picture-in-picture, because that window would float over your own tabs.
+- A site that asks for a password with the browser's own prompt still shows that prompt on your window.
+- While your Mac is very busy, background tabs get slow and a click can fail. Claude can try again.
+- ArcMod needs at least one window with a tab open. Claude doesn't open a window for you.
+- If the connection breaks off, for example because you turn remote debugging off, the tabs Claude has open may stay until
+  you close them.
 
 ### A browser of their own, with ArcMod's MCP server
 
@@ -219,7 +282,10 @@ you're browsing in, with your tabs and logins:
 Note that an allowed tool can read and change *everything* in that browser, including your logins. Turn the setting
 off again when you're done.
 
-The first two turn off with **Settings → ArcMod → Agent browser tools**. The third is Chromium's own setting.
+If ArcMod won't quit, look for a question left open on a window. When a tool answers a page's question for you, such as
+"Leave site?", the page gets the answer, but the question can stay on screen. Close it, then quit.
+
+**Settings → ArcMod → Agent browser tools** turns off the first two. The third depends only on Chromium's own setting.
 
 ## Passkeys
 
@@ -257,16 +323,15 @@ You need Xcode Command Line Tools (`xcode-select --install`), [Bun](https://bun.
 git lfs install
 git clone https://github.com/CryogenicPlanet/arc.git
 cd arc
+git switch --detach "$(git describe --tags --abbrev=0 --match 'v*')"   # the latest release
 bun install
-bun tools/build-mod.ts --engine release --untested
+bun tools/build-mod.ts --engine release
 open -a ArcMod
 ```
 
 What just happened? The builder copied Arc 1.168.0, patched the copy, put Arc Engine in it, signed it on your Mac and
 installed it as `/Applications/ArcMod.app`. It takes about a minute the first time and a few seconds after that.
 
-- **`--untested` is for you, not the engine.** Each released engine has passed ArcMod's live tests, but the results stay on
-  the Mac that ran them, and the builder asks for them.
 - **Quit ArcMod before you rebuild.**
 - **The Keychain prompt comes back after each rebuild** unless this Mac has an Apple Development certificate, because
   macOS ties "Always Allow" to the build.
@@ -297,8 +362,8 @@ Arc shuts down.
 [**Arc Engine**](https://github.com/CryogenicPlanet/arc-engine) is our replacement ArcCore, built from Google's
 Chromium source, always Google's latest stable release for Mac. It's our own implementation of Arc's engine API plus a
 few small Chromium patches, checked against Arc's engine call by call. Every engine passes ArcMod's live tests before a
-release ships it. Each ArcMod release ships the Arc Engine of the same version, tagged with its Chromium: ArcMod v0.2.4
-runs on Arc Engine `v0.2.4@159.0.8154.113`. A release refuses to build on an older Chromium than Google's.
+release ships it. Each ArcMod release ships the Arc Engine of the same version, tagged with its Chromium: ArcMod v0.3.0
+runs on Arc Engine `v0.3.0@159.0.8154.113`. A release refuses to build on an older Chromium than Google's.
 
 `--engine release` downloads the engine that this commit pins (`resources/engine-release.json`), about 175 MB, and
 checks its SHA-256. To build the engine yourself, see [Arc Engine's README](https://github.com/CryogenicPlanet/arc-engine#build-it).
@@ -317,7 +382,8 @@ bun run test:live   # drives a test build on screen; needs an unlocked Mac
 ```
 
 `test:live` runs about 450 checks on a test build. A new engine or app change goes into the everyday ArcMod, or a
-release, only after it passes them; `build-mod.ts` enforces this.
+release, only after it passes them on your Mac; `build-mod.ts` enforces this, also for unreleased commits on `master`. A
+release has passed them, so its checkout builds right away. `--untested` skips the check.
 
 For FairPlay, `bun tools/live/fairplay/fetch.ts` downloads public test streams and `bun tools/live/fairplay/run.ts` plays
 them in the test build.

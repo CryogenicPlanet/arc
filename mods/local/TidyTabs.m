@@ -1,4 +1,5 @@
 #import "TidyTabs.h"
+#import "ServicePolicy.h"
 #import <objc/runtime.h>
 #include <pwd.h>
 #include <signal.h>
@@ -416,7 +417,7 @@ static NSData *ReplyWithContent(NSString *content) {
 - (void)didFinish:(NSString *)token;
 - (void)didFail:(NSString *)token withError:(int)error;
 @end
-enum { kNetAborted = -3, kNetFailed = -2 }; // Chromium's net::ERR_ABORTED and ERR_FAILED
+enum { kNetAborted = -3, kNetFailed = -2, kNetNoSuchHost = -105 }; // Chromium's net::ERR_ABORTED, ERR_FAILED and ERR_NAME_NOT_RESOLVED
 
 static NSOperationQueue *NewQueue(NSInteger atOnce) {
 	NSOperationQueue *queue = [NSOperationQueue new];
@@ -481,19 +482,38 @@ static LoadIMP gOriginalLoad;
 static CancelIMP gOriginalCancel;
 static Class gTokenClass;
 
-static id TidyLoadURL(id self, SEL command, id configuration, id delegate) {
-	NSURL *url = [configuration valueForKey:@"url"];
-	if ((!ArcModTidyTabsOn() && !ArcModTidyTitlesOn()) || ![url.host isEqualToString:kHost] || ![url.path isEqualToString:kPath]) return gOriginalLoad(self, command, configuration, delegate);
-	NSDictionary *body = Dictionary(ParsedJSON([configuration valueForKey:@"payloadData"]));
-	Feature feature;
-	// Arc's other AI features use the same address. They stay off.
-	if (!FeatureNamed(body[@"feature"], &feature) || !feature.isOn()) return gOriginalLoad(self, command, configuration, delegate);
-	ArcModTidyLoad *load = [ArcModTidyLoad new];
+static id TokenFor(ArcModTidyLoad *load, NSURL *url, id delegate) {
 	load.delegate = delegate;
 	load.identifier = NSUUID.UUID.UUIDString.lowercaseString;
 	load.url = url.absoluteString;
 	id token = [gTokenClass new];
 	objc_setAssociatedObject(token, kLoadKey, load, OBJC_ASSOCIATION_RETAIN);
+	return token;
+}
+
+// The engine loads this for Arc, not for a page, so the filter on NSURLSession never sees it, and Chromium's own rules
+// can't name a service that websites use too, such as Filestack. Arc sends nothing to a blocked service: that fails as if
+// the host didn't exist. Loads without data, such as a site's icon, go ahead.
+static id UsualLoad(id self, SEL command, id configuration, id delegate) {
+	NSURL *url = [configuration valueForKey:@"url"];
+	NSData *data = [configuration valueForKey:@"payloadData"];
+	BOOL sends = data.length || (class_getProperty([configuration class], "payloadFileURL") && [configuration valueForKey:@"payloadFileURL"]);
+	if (!sends || !ArcModShouldBlockHost(url.host.UTF8String)) return gOriginalLoad(self, command, configuration, delegate);
+	ArcModTidyLoad *load = [ArcModTidyLoad new];
+	id token = TokenFor(load, url, delegate);
+	dispatch_async(dispatch_get_main_queue(), ^{ [load fail:kNetNoSuchHost]; });
+	return token;
+}
+
+static id TidyLoadURL(id self, SEL command, id configuration, id delegate) {
+	NSURL *url = [configuration valueForKey:@"url"];
+	if ((!ArcModTidyTabsOn() && !ArcModTidyTitlesOn()) || ![url.host isEqualToString:kHost] || ![url.path isEqualToString:kPath]) return UsualLoad(self, command, configuration, delegate);
+	NSDictionary *body = Dictionary(ParsedJSON([configuration valueForKey:@"payloadData"]));
+	Feature feature;
+	// Arc's other AI features use the same address. They stay off.
+	if (!FeatureNamed(body[@"feature"], &feature) || !feature.isOn()) return UsualLoad(self, command, configuration, delegate);
+	ArcModTidyLoad *load = [ArcModTidyLoad new];
+	id token = TokenFor(load, url, delegate);
 	[load startWithBody:body feature:feature];
 	return token;
 }

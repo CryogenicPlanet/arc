@@ -7,7 +7,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from "node:path";
 import pinned from "../resources/engine-release.json";
 
-type EngineRelease = { readonly tag: string; readonly chromium: string; readonly url: string; readonly sha256: string };
+// `tested`: the engine and the changes to Arc that went through the live tests together (tools/engine-gate.ts).
+type EngineRelease = { readonly tag: string; readonly chromium: string; readonly url: string; readonly sha256: string; readonly tested: { readonly sha256: string; readonly appChanges: string } };
 
 const root = join(import.meta.dir, "..");
 

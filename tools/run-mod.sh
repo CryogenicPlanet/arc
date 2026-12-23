@@ -91,6 +91,8 @@ BUILD_OPTIONS=""
 [[ -x "$EXE" ]] || fail "build first: bun tools/build-mod.ts$BUILD_OPTIONS"
 MOD_PIDS="$(pgrep -f "(^|/)$APP_NAME[.]app/Contents/MacOS/Arc( |$)" || true)"
 [[ -z "$MOD_PIDS" ]] || fail "$APP_NAME already running (pid $MOD_PIDS)"
+# A live test run restarts its app, so it may be using the data folder with no app running.
+[[ $VALIDATION == 0 ]] || bun "$ROOT/tools/live/turn.ts" || exit 1
 if [[ -n "$AGENT" ]]; then
   PLIST_AGENT="$(/usr/libexec/PlistBuddy -c 'Print :ArcModAgentSession' "$APP/Contents/Info.plist")"
   [[ "$PLIST_AGENT" == "$AGENT" ]] || fail "agent identity does not match bundle; rebuild --agent $AGENT"

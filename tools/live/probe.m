@@ -3,9 +3,11 @@
 // Commands arrive as JSON in $ARCMOD_PROBE/in and answers go to $ARCMOD_PROBE/out, one at a time.
 // The test build gets a clipboard of its own, and page context menus are answered without opening.
 #import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import "entry-probe.h"
 
 // The probe's execute javascript command, and the answer Arc gave it.
 static NSScriptCommand *javascriptCommand;
@@ -82,9 +84,16 @@ static void popUpContextMenu(NSMenu *menu, SEL command, id event, id view, id fo
   menuItems = [NSMutableArray new];
   NSString *wanted = armedItem;
   armedItem = nil;
+  noteMenu(menu);
   walk(menu, @"", nil, menuItems);
   menuResult = wanted ? @"pressing" : @"listed";
-  if (wanted) menuResult = walk(menu, @"", wanted, nil) ? @"pressed" : @"missing";
+  // Chromium turns "Copy Link to Highlight" on while the menu is open, once the page has made the link.
+  BOOL pressed = wanted && walk(menu, @"", wanted, nil);
+  for (int tries = 0; wanted && !pressed && tries < 20; tries++) {
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    pressed = walk(menu, @"", wanted, nil);
+  }
+  if (wanted) menuResult = pressed ? @"pressed" : @"missing";
 }
 
 static BOOL isFocused(NSWindow *self, SEL command) { return self == focusedWindow; }
@@ -157,6 +166,7 @@ static void dismissDialogs(void) {
   }
 }
 
+#include "callback-probe.m"
 // The colors a person would see in a window, as a grid of "rrggbb". An app may always look at its own windows. The
 // function is gone from newer SDKs but not from macOS.
 static NSArray *look(NSWindow *window) {
@@ -210,30 +220,59 @@ static void logFavicons(void) {
   if (zoom) setZoomLevel = (void (*)(id, SEL, float))method_setImplementation(zoom, (IMP)logZoomLevel);
 }
 
+// A modal loop that's stopped without an event, unlike by a person's click, ends only when the next event comes.
+static void endModalLoop(void) {
+  [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+}
+
 // Presses the button with this title in a window, through accessibility as VoiceOver would. Chrome's own dialogs
 // have no AppKit buttons.
 // AppKit's own alerts don't list their buttons to accessibility while they're modal, so look through the views too.
 static BOOL clickButton(NSView *view, NSString *title) {
   if ([view isKindOfClass:NSButton.class] && [((NSButton *)view).title isEqual:title]) {
     [(NSButton *)view performClick:nil];
-    // A modal loop stopped from a timer ends only when the next event comes.
-    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+    endModalLoop();
     return YES;
   }
   for (NSView *child in view.subviews) if (clickButton(child, title)) return YES;
   return NO;
 }
 
+// SwiftUI's elements don't answer every one of these questions.
+static NSString *controlText(id element, SEL question) {
+  id answer = [element respondsToSelector:question] ? ((id (*)(id, SEL))objc_msgSend)(element, question) : nil;
+  return [answer description] ?: @"";
+}
+
 static BOOL pressButton(id element, NSString *title, int depth) {
-  if (!element || depth > 40) return NO;
-  NSString *role = [element respondsToSelector:@selector(accessibilityRole)] ? [element accessibilityRole] : nil;
-  if ([role isEqual:NSAccessibilityButtonRole]) {
-    NSString *name = [element accessibilityTitle] ?: [element accessibilityLabel];
-    if ([name isEqual:title]) return [element accessibilityPerformPress];
+  if (!element || depth > 45) return NO;
+  if ([@[NSAccessibilityButtonRole, NSAccessibilityCheckBoxRole, NSAccessibilityRadioButtonRole] containsObject:controlText(element, @selector(accessibilityRole))]) {
+    NSString *name = controlText(element, @selector(accessibilityTitle));
+    if (!name.length) name = controlText(element, @selector(accessibilityLabel));
+    // After this answer: the press may open or close a window. Not on the main queue: a question that the app asks from
+    // there keeps the queue waiting until it's answered, so the press would never come.
+    if ([name isEqual:title] && [element respondsToSelector:@selector(accessibilityPerformPress)]) {
+      CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ [element accessibilityPerformPress]; endModalLoop(); });
+      CFRunLoopWakeUp(CFRunLoopGetMain());
+      return YES;
+    }
   }
-  if (![element respondsToSelector:@selector(accessibilityChildren)]) return NO;
-  for (id child in [element accessibilityChildren] ?: @[]) if (pressButton(child, title, depth + 1)) return YES;
+  NSArray *children = [element respondsToSelector:@selector(accessibilityChildren)] ? [element accessibilityChildren] : nil;
+  for (id child in [children isKindOfClass:NSArray.class] ? children : @[]) if (pressButton(child, title, depth + 1)) return YES;
   return NO;
+}
+
+// What a window offers through accessibility: buttons, fields, pop-ups and texts, with where they are.
+static void listControls(id element, NSMutableArray *found, int depth) {
+  if (!element || depth > 45 || found.count > 400) return;
+  if ([element isKindOfClass:NSView.class] && ((NSView *)element).hiddenOrHasHiddenAncestor) return;
+  NSString *role = controlText(element, @selector(accessibilityRole));
+  if ([@[NSAccessibilityButtonRole, NSAccessibilityTextFieldRole, NSAccessibilityPopUpButtonRole, NSAccessibilityStaticTextRole, NSAccessibilityRadioButtonRole, NSAccessibilityCheckBoxRole, NSAccessibilityMenuButtonRole] containsObject:role]) {
+    [found addObject:@{@"role": role, @"class": NSStringFromClass([element class]), @"title": controlText(element, @selector(accessibilityTitle)), @"label": controlText(element, @selector(accessibilityLabel)),
+      @"value": controlText(element, @selector(accessibilityValue)), @"enabled": @(![element respondsToSelector:@selector(isAccessibilityEnabled)] || [element isAccessibilityEnabled])}];
+  }
+  NSArray *children = [element respondsToSelector:@selector(accessibilityChildren)] ? [element accessibilityChildren] : nil;
+  for (id child in [children isKindOfClass:NSArray.class] ? children : @[]) listControls(child, found, depth + 1);
 }
 
 // Pages the app gave its browser windows, and copies made by copyDuringChange.
@@ -297,8 +336,113 @@ static NSDictionary *browserState(id page) {
   return ([page respondsToSelector:state] ? ((id (*)(id, SEL))objc_msgSend)(page, state) : nil) ?: @{};
 }
 
+// A new Chromium profile, its deletion with the engine call that Arc's settings use, and its logins in Safari's engine.
+// Arc's own engine needs the object that the app started it with.
+static id engineApplication;
+static NSString *newProfile;
+static NSNumber *safariStoreExists, *safariLogins; // nil: not looked yet
+static NSString *safariPut; // how setting the last cookie went
+static __weak id safariPage;                      // the page that last ran a script, held only by the app
+static BOOL safariPageAnswered;
+static NSArray *safariCookies;                    // each cookie's name, and its age in seconds
+static NSInteger clearings = -1;                  // what the engine said it cleared since "listen"
+static NSDictionary *safariData(NSDictionary *request) API_AVAILABLE(macos(14.0)) {
+  id application = engineApplication ?: [NSClassFromString(@"ArcBrowserApplication") alloc];
+  NSString *step = request[@"step"], *profile = request[@"profile"];
+  if ([step isEqual:@"make"]) {
+    SEL create = NSSelectorFromString(@"createBrowserContext:isHidden:type:completion:error:");
+    if (![application respondsToSelector:create]) return @{};
+    ((BOOL (*)(id, SEL, NSString *, BOOL, NSUInteger, void (^)(id), NSError **))objc_msgSend)(application, create, @"Live test", NO, 0, ^(id context) {
+      newProfile = [[context valueForKey:@"id"] valueForKey:@"directoryBasename"];
+    }, NULL);
+  }
+  if ([step isEqual:@"delete"]) {
+    NSError *error = nil;  // Arc's own engine writes to it unasked
+    return @{@"deleted": @(((BOOL (*)(id, SEL, NSString *, NSError **))objc_msgSend)(application, NSSelectorFromString(@"deleteBrowserContext:error:"), profile, &error))};
+  }
+  if ([step isEqual:@"listen"] && clearings < 0) {
+    clearings = 0;
+    [NSNotificationCenter.defaultCenter addObserverForName:@"ArcModBrowsingDataCleared" object:nil queue:nil usingBlock:^(NSNotification *note) { (void)note; clearings++; }];
+  }
+  // As if Chromium had deleted the last hour's site data, but kept its own cookies because they're older.
+  if ([step isEqual:@"cleared"])
+    [NSNotificationCenter.defaultCenter postNotificationName:@"ArcModBrowsingDataCleared" object:nil
+      userInfo:@{@"profile": request[@"profile"], @"siteData": @YES, @"cache": @NO, @"since": [NSDate dateWithTimeIntervalSinceNow:-3600]}];
+  // A cookie for the test site, as if it had been set `age` seconds ago.
+  if ([step isEqual:@"put"]) {
+    NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:@{NSHTTPCookieDomain: @"127.0.0.1", NSHTTPCookiePath: @"/", NSHTTPCookieName: request[@"name"], NSHTTPCookieValue: @"1",
+      NSHTTPCookieExpires: [NSDate dateWithTimeIntervalSinceNow:86400], @"Created": @(CFAbsoluteTimeGetCurrent() - [request[@"age"] doubleValue])}];
+    WKWebsiteDataStore *data = [WKWebsiteDataStore dataStoreForIdentifier:[[NSUUID alloc] initWithUUIDString:request[@"store"]]];
+    safariPut = cookie ? @"WebKit hasn't answered" : @"it isn't a valid cookie";
+    if (cookie) [data.httpCookieStore setCookie:cookie completionHandler:^{ (void)data; safariPut = @"done"; }];
+  }
+  if ([step isEqual:@"look"]) {
+    safariStoreExists = safariLogins = nil;
+    safariCookies = nil;
+    NSUUID *store = [[NSUUID alloc] initWithUUIDString:request[@"store"]];
+    (void)WKWebsiteDataStore.nonPersistentDataStore;  // until a process has made its first store, the next call crashes
+    [WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *identifiers) {
+      safariStoreExists = store && [identifiers containsObject:store] ? @YES : @NO; // @(a && b) would be the number 1
+      // Asking for a store makes it, so only for one that's there. WebKit also can't delete one that somebody has open, so
+      // not at all with `leave`.
+      if (request[@"leave"] || (!safariStoreExists.boolValue && !request[@"make"])) { safariCookies = @[]; safariLogins = @0; return; }
+      WKWebsiteDataStore *data = [WKWebsiteDataStore dataStoreForIdentifier:store];
+      // Asked for its records first: until something starts a store's network process, WebKit says it has no cookies.
+      [data fetchDataRecordsOfTypes:[NSSet setWithObject:WKWebsiteDataTypeCookies] completionHandler:^(NSArray<WKWebsiteDataRecord *> *records) { (void)records; [data.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+        (void)data;
+        NSMutableArray *found = [NSMutableArray new];
+        for (NSHTTPCookie *cookie in cookies) [found addObject:@{@"name": cookie.name, @"age": @(CFAbsoluteTimeGetCurrent() - [cookie.properties[@"Created"] doubleValue])}];
+        safariCookies = found;
+        safariLogins = @([[cookies valueForKey:@"name"] containsObject:@"login"]);
+      }]; }];
+    }];
+  }
+  NSArray *profiles = ((NSArray *(*)(id, SEL))objc_msgSend)(application, NSSelectorFromString(@"availableBrowserContextAttributes"));
+  return @{@"profile": newProfile ?: @"", @"profiles": [profiles valueForKey:@"directoryBasename"] ?: @[], @"exists": safariStoreExists ?: NSNull.null, @"login": safariLogins ?: NSNull.null, @"cookies": safariCookies ?: @[], @"clearings": @(clearings), @"put": safariPut ?: @""};
+}
+
+static void addTexts(NSView *view, NSMutableArray *texts) {
+  if ([view isKindOfClass:NSTextField.class] && ((NSTextField *)view).stringValue.length) [texts addObject:((NSTextField *)view).stringValue];
+  for (NSView *child in view.subviews) addTexts(child, texts);
+}
+
+#include "engine-probe.m"
+
+static NSWindow *browserWindow(void) {
+  for (NSWindow *window in NSApp.orderedWindows) if (window.visible && [NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) return window;
+  return nil;
+}
+
+// A click at a place in the window. Arc reads the keys held during it from NSEvent, not from the click, so they are set
+// there for a second. No key is really pressed.
+static NSEventModifierFlags heldKeys;
+static NSEventModifierFlags heldModifiers(id self, SEL command) { return heldKeys; }
+static void clickAt(NSWindow *window, NSPoint at, BOOL right, NSEventModifierFlags keys) {
+  NSEvent *(^mouse)(NSEventType, float) = ^(NSEventType type, float pressure) {
+    return [NSEvent mouseEventWithType:type location:at modifierFlags:keys timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:pressure];
+  };
+  Method flags = class_getClassMethod(NSEvent.class, @selector(modifierFlags));
+  static IMP original;
+  if (!original) original = method_getImplementation(flags);
+  heldKeys = keys;
+  if (keys) method_setImplementation(flags, (IMP)heldModifiers);
+  // Through the app's queue, so NSApp.currentEvent is this click.
+  [NSApp postEvent:mouse(right ? NSEventTypeRightMouseDown : NSEventTypeLeftMouseDown, 1) atStart:NO];
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 8), dispatch_get_main_queue(), ^{ [NSApp postEvent:mouse(right ? NSEventTypeRightMouseUp : NSEventTypeLeftMouseUp, 0) atStart:NO]; });
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ method_setImplementation(flags, original); });
+}
+static NSView *navigationButton(NSString *name) {
+  NSView *bar = shownView(browserWindow().contentView.superview, ^BOOL(NSView *view) { return [NSStringFromClass(view.class) isEqual:@"Arc.BrowserNavigationButtons"]; });
+  Ivar ivar = bar ? class_getInstanceVariable(bar.class, [NSString stringWithFormat:@"$__lazy_storage_$_%@", name].UTF8String) : NULL;
+  return ivar ? object_getIvar(bar, ivar) : nil;
+}
+
 static NSDictionary *answer(NSDictionary *request) {
   NSString *action = request[@"do"];
+  NSDictionary *fromEngineProbe = engineAnswer(request);
+  if (fromEngineProbe) return fromEngineProbe;
+  NSDictionary *entry = entryAnswer(request);
+  if (entry) return entry;
   if ([action isEqual:@"windows"]) {
     NSMutableArray *windows = [NSMutableArray new];
     for (NSWindow *window in NSApp.windows) {
@@ -405,8 +549,21 @@ static NSDictionary *answer(NSDictionary *request) {
       [queue addObjectsFromArray:view.subviews];
     }
     if (!found.count) return @{@"ran": @NO};
+    safariPage = found.firstObject;
     ((void (*)(id, SEL, NSString *, id))objc_msgSend)(found.firstObject, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), request[@"script"], nil);
     return @{@"ran": @YES};
+  }
+  // The page that last ran one, also when its tab is gone: whether it makes sound, and whether it answered the last time
+  // this was asked.
+  if ([action isEqual:@"webkitPage"]) {
+    id page = safariPage;
+    NSNumber *answered = @(safariPageAnswered);
+    safariPageAnswered = NO;
+    BOOL playing = page && ((BOOL (*)(id, SEL))objc_msgSend)(page, NSSelectorFromString(@"_isPlayingAudio"));
+    ((void (*)(id, SEL, NSString *, id))objc_msgSend)(page, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), @"'running'", ^(id value, NSError *error) {
+      safariPageAnswered = [value isEqual:@"running"];
+    });
+    return @{@"playing": @(playing), @"answered": answered};
   }
   if ([action isEqual:@"views"]) {
     NSMutableArray *views = [NSMutableArray new];
@@ -496,7 +653,9 @@ static NSDictionary *answer(NSDictionary *request) {
     // Run inside the app, so it needs no permission to control another app.
     NSDictionary *error;
     NSAppleEventDescriptor *value = [[[NSAppleScript alloc] initWithSource:request[@"source"]] executeAndReturnError:&error];
-    return @{@"value": value.stringValue ?: @"", @"error": error[NSAppleScriptErrorMessage] ?: @""};
+    NSMutableArray *list = [NSMutableArray new];
+    for (NSInteger i = 1; i <= value.numberOfItems; i++) [list addObject:[value descriptorAtIndex:i].stringValue ?: @""];
+    return @{@"value": value.stringValue ?: @"", @"list": list, @"error": error[NSAppleScriptErrorMessage] ?: @""};
   }
   if ([action isEqual:@"button"]) {
     for (NSWindow *window in NSApp.windows.copy)
@@ -515,7 +674,67 @@ static NSDictionary *answer(NSDictionary *request) {
     if (pick) pick([request[@"way"] integerValue], request[@"service"]);
     return @{@"picked": @(pick != NULL)};
   }
+  // Makes a Chromium profile with the call that Arc makes. The engine doesn't look at the object it's sent to.
+  if ([action isEqual:@"makeProfile"]) {
+    static NSString *folder;
+    SEL create = NSSelectorFromString(@"createBrowserContext:isHidden:type:completion:error:");
+    id application = [NSClassFromString(@"ArcBrowserApplication") alloc];
+    if (request[@"name"] && [application respondsToSelector:create]) {
+      folder = nil;
+      ((BOOL (*)(id, SEL, NSString *, BOOL, NSUInteger, void (^)(id), NSError **))objc_msgSend)(application, create, request[@"name"], NO, 0, ^(id context) { folder = [[context valueForKey:@"id"] valueForKey:@"directoryBasename"]; }, NULL);
+    }
+    return @{@"folder": folder ?: @""};
+  }
+  // Every window but the browser's own, or with `window` the ones of that class: what's in it.
+  if ([action isEqual:@"controls"]) {
+    NSMutableArray *all = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) {
+      NSString *name = NSStringFromClass(window.class);
+      if (!window.visible || (request[@"window"] ? ![name isEqual:request[@"window"]] : [name isEqual:@"Arc.BrowserWindow"])) continue;
+      NSMutableArray *found = [NSMutableArray new];
+      listControls(window, found, 0);
+      [all addObject:@{@"window": name, @"title": window.title ?: @"", @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"controls": found}];
+    }
+    return @{@"windows": all};
+  }
+  // Puts text in the field with the keyboard, as an input method does. No keystrokes.
+  if ([action isEqual:@"type"]) {
+    if (!focusWindow(request[@"window"] ?: @"question")) return @{@"typed": @NO};
+    id field = textField(focusedWindow);
+    [focusedWindow makeFirstResponder:field];
+    id editor = focusedWindow.firstResponder;
+    if (![editor isKindOfClass:NSTextView.class]) return @{@"typed": @NO, @"keyboard": NSStringFromClass([editor class]) ?: @""};
+    [(NSTextView *)editor selectAll:nil];
+    [(NSTextView *)editor insertText:request[@"text"] replacementRange:[(NSTextView *)editor selectedRange]];
+    return @{@"typed": @YES, @"text": ((NSTextView *)editor).string};
+  }
   if ([action isEqual:@"misplace"]) return giveToWrongBrowser([request[@"pages"] integerValue], [request[@"to"] isEqual:@"other profile"]);
+  // Clicks one of the buttons beside the traffic lights, holding Command if asked.
+  if ([action isEqual:@"navigationButton"]) {
+    NSView *button = navigationButton(request[@"name"]);
+    if (!button.window || button.hiddenOrHasHiddenAncestor) return @{@"clicked": @NO};
+    clickAt(button.window, [button convertPoint:NSMakePoint(NSMidX(button.bounds), NSMidY(button.bounds)) toView:nil], NO, [request[@"command"] boolValue] ? NSEventModifierFlagCommand : 0);
+    return @{@"clicked": @YES};
+  }
+  // The middles of what could be a tab in the sidebar, which is 330 points wide at most: texts, and views as high as a tab.
+  if ([action isEqual:@"sidebar"]) {
+    NSMutableArray *places = [NSMutableArray new], *views = [NSMutableArray arrayWithObject:browserWindow().contentView ?: [NSView new]];
+    while (views.count) {
+      NSView *view = views.firstObject;
+      [views removeObjectAtIndex:0];
+      if (view.hiddenOrHasHiddenAncestor) continue;
+      NSRect area = [view convertRect:view.bounds toView:nil];
+      NSString *text = [view isKindOfClass:NSTextField.class] ? ((NSTextField *)view).stringValue : @"";
+      if (NSMinX(area) >= 0 && NSMaxX(area) < 330 && (text.length || (area.size.width > 30 && area.size.height > 30 && area.size.height < 80)))
+        [places addObject:@{@"x": @(NSMidX(area)), @"y": @(NSMidY(area)), @"text": text}];
+      [views addObjectsFromArray:view.subviews];
+    }
+    return @{@"places": places};
+  }
+  if ([action isEqual:@"rightClick"]) {
+    clickAt(browserWindow(), NSMakePoint([request[@"x"] doubleValue], [request[@"y"] doubleValue]), YES, 0);
+    return @{};
+  }
   if ([action isEqual:@"copyDuringChange"]) return copyDuringChange(request[@"address"]);
   if ([action isEqual:@"browserState"]) return @{@"page": browserState(pageWithAddress(request[@"address"])), @"copy": browserState(copies.lastObject)};
   if ([action isEqual:@"focus"]) {
@@ -529,8 +748,30 @@ static NSDictionary *answer(NSDictionary *request) {
     id answers = [NSApp targetForAction:NSSelectorFromString(@"copyAction:") to:nil from:nil];
     return @{@"focused": @(took), @"window": NSStringFromClass(focusedWindow.class), @"keyboard": NSStringFromClass(focusedWindow.firstResponder.class) ?: @"", @"copy": answers ? NSStringFromClass([answers class]) : @"nothing"};
   }
+  if ([action isEqual:@"safariData"]) {
+    if (@available(macOS 14.0, *)) return safariData(request);
+    return @{@"old": @YES};
+  }
+  // Whether the engine plays this address's protected media in the tab itself.
+  if ([action isEqual:@"playsInTab"]) {
+    Class engine = NSClassFromString(@"ArcWebContents");
+    SEL plays = NSSelectorFromString(@"arcmodPlaysFairPlay:");
+    return @{@"plays": [engine respondsToSelector:plays] && ((BOOL (*)(id, SEL, NSURL *))objc_msgSend)(engine, plays, [NSURL URLWithString:request[@"url"]]) ? @YES : @NO};
+  }
+  // What the sheet on a window says.
+  if ([action isEqual:@"sheet"]) {
+    NSMutableArray *texts = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) if (window.visible && window.attachedSheet) addTexts(window.attachedSheet.contentView, texts);
+    return @{@"texts": texts};
+  }
+  if ([action isEqual:@"minimize"]) {
+    for (NSWindow *window in NSApp.windows) if (window.visible && [NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) {
+      [window miniaturize:nil];
+      return @{@"number": @(window.windowNumber)};
+    }
+  }
   if ([action isEqual:@"dismiss"]) dismissDialogs();
-  return @{};
+  return callbackAnswer(request);
 }
 
 __attribute__((constructor)) static void start(void) {

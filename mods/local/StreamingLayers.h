@@ -24,6 +24,9 @@ typedef NS_ENUM(NSInteger, ArcModLayerWhy) {
 // knows no smaller parts.
 NSString *ArcModSavedName(NSString *site);
 
+// Whether someone took Netflix or Spotify off the list that versions before the records had.
+BOOL ArcModOldListMissesOne(NSUserDefaults *defaults);
+
 // What is saved for each service. The defaults are the app's; tests bring their own. `engine` names the running engine.
 @interface ArcModStreamingLayers : NSObject
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults engine:(NSString *)engine;

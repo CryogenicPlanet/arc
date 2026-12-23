@@ -95,6 +95,13 @@ static ArcModLayer ArcModOldChoice(NSDictionary *lists, NSString *site) {
 	return [kept containsObject:site] || (builtIn && lists[@"safari"]) ? ArcModLayerTab : ArcModLayerNone;
 }
 
+BOOL ArcModOldListMissesOne(NSUserDefaults *defaults) {
+	NSArray *safari = [defaults stringArrayForKey:kOldSafariKey];
+	for (NSString *service in ArcModBuiltIn())
+		if (safari && ArcModOldChoice(@{@"safari": safari}, service) == ArcModLayerTab) return YES;
+	return NO;
+}
+
 - (NSDictionary<NSString *, NSArray<NSString *> *> *)oldLists {
 	NSMutableDictionary *lists = [NSMutableDictionary new];
 	lists[@"safari"] = [_defaults stringArrayForKey:kOldSafariKey];

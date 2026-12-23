@@ -648,6 +648,20 @@ try {
       const moved = asked !== undefined && await covered(); await closeTab(tab.target);
       return asked === undefined ? "no question" : moved ? undefined : "the Safari view never came";
     });
+    await step("a tab that fails while the question is open gets its own once it's shown", async () => {
+      const question = async () => (await windows()).find((w) => /Alert|Sheet/.test(w.class) && w.title === "");
+      const first = await openTab(`${safari}/fair.html?stream&refuse=close`);
+      if (await waitFor(question, 14) === undefined) return "no question for the first";
+      const second = await openTab(`${safari}/fair.html?stream&refuse=close`); await Bun.sleep(9000);
+      say("the second", (await state(second).catch(() => undefined))?.log ?? "gone");
+      say("pressed", await probe({ do: "button", window: "", title: "Use Safari's Engine" }));
+      // Another tab comes and goes, so the second is shown again.
+      const cover = await openTab(`${chrome}/who.html`); await Bun.sleep(1000); await closeTab(cover.target);
+      const asked = await waitFor(question, 8);
+      if (asked !== undefined) say("pressed", await probe({ do: "button", window: "", title: "Not Now" }));
+      for (const tab of [second, first]) await closeTab(tab.target);
+      return asked === undefined ? "no question for the second" : undefined;
+    });
     await step("the next tab for that site tries in the tab again", async () => {
       const tab = await openTab(`${safari}/fair.html?stream`);
       const wrong = await playing(tab); const count = await views(); await closeTab(tab.target);

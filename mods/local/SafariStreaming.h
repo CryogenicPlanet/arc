@@ -13,6 +13,7 @@ void ArcModSetSafariStreamingOn(BOOL on);
 extern NSString *const ArcModFairPlayKey;
 BOOL ArcModFairPlayAvailable(void);
 BOOL ArcModFairPlayOn(void);
+void ArcModSettleFairPlay(void); // before the first ArcModFairPlayOn() of a launch
 
 // Which way each service plays.
 ArcModStreamingLayers *ArcModLayers(void);

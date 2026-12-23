@@ -64,7 +64,7 @@ describe("bounded static menu inventory", () => {
     expect(menu[0]).toEqual({ nibId: 0, title: "Redo", selector: "redo:", target: "FirstResponder", keyEquivalent: "Z", modifierMask: 1048576,
       defaultShortcut: "Shift+Cmd+Z", tag: 8, nativeIdentifier: null, hidden: false, allowedWhenHidden: false,
       runtimeAttributes: { arcKeyBindingID: "redo", arcKeyBindingPriority: "high", arcTypeTravelCandidateBump: 0.5 }, bindingId: "redo" });
-    expect(menu[1]).toMatchObject({ title: "Bold", selector: "addFontTrait:", target: "NSFontManager", bindingId: null, modifierMask: 1048576, hidden: false, allowedWhenHidden: true });
+    expect(menu[1]).toMatchObject({ title: "Bold", selector: "addFontTrait:", target: "NSFontManager", bindingId: null, modifierMask: 1048576, hidden: true, allowedWhenHidden: false });
   });
   test("preserves empty strings and a missing key modifier mask's native Cmd default", () => {
     const menu = parseNibMenu(fixture((objects) => { objects[2] = str(""); objects[0]!.fields = objects[0]!.fields.filter(([key]) => key !== "NSKeyEquivModMask"); }));
@@ -143,5 +143,7 @@ describe.skipIf(!existsSync(join(import.meta.dir, "../bin/Arc.arm64")))("shipped
       expect(inventory.entries.some((entry) => entry.selector === selector && entry.bindingId === null)).toBe(true);
     }
     expect(inventory.entries.find((entry) => entry.selector === "redo:")?.defaultShortcut).toBe("Shift+Cmd+Z");
+    // The running app never shows Duplicate in its menu bar, and always shows Archive Tab.
+    expect(["Duplicate", "Archive Tab"].map((title) => inventory.entries.find((entry) => entry.title === title)?.hidden)).toEqual([true, false]);
   });
 });

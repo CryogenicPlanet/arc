@@ -1,3 +1,5 @@
+import { dlopen } from "bun:ffi";
+
 // Session identity is deliberately independent of the selected Arc window or Space.
 export const agentSlugPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
@@ -15,9 +17,28 @@ export interface SessionIdentity {
   readonly agent: string | undefined;
 }
 
-// Settings → ArcMod → Agent browser tools (on unless turned off): whether tools/agent-mcp.ts may open sessions.
-export const agentToolsEnabled = (): boolean =>
-  Bun.spawnSync(["defaults", "read", "company.thebrowser.Browser.mod", "ArcModAgentToolsEnabled"]).stdout.toString().trim() !== "0";
+// Settings → ArcMod → Agent browser tools (on unless turned off): whether tools/agent-mcp.ts may open sessions. Asks
+// macOS directly, because a connected session looks twice a second.
+export const agentToolsEnabled = (bundleId = "company.thebrowser.Browser.mod"): boolean => {
+  const { symbols: preferences, close } = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", {
+    CFStringCreateWithCString: { args: ["ptr", "ptr", "u32"], returns: "ptr" },
+    CFPreferencesAppSynchronize: { args: ["ptr"], returns: "bool" },
+    CFPreferencesGetAppBooleanValue: { args: ["ptr", "ptr", "ptr"], returns: "bool" },
+    CFRelease: { args: ["ptr"], returns: "void" },
+  });
+  const utf8 = 0x0800_0100;
+  const [app, key] = [bundleId, "ArcModAgentToolsEnabled"].map((name) => preferences.CFStringCreateWithCString(null, Buffer.from(`${name}\0`), utf8));
+  const found = new Uint8Array(1);
+  try {
+    if (app === undefined || key === undefined || app === null || key === null) throw new Error("macOS didn't give its settings");
+    preferences.CFPreferencesAppSynchronize(app);
+    const value = preferences.CFPreferencesGetAppBooleanValue(key, app, found);
+    return found[0] === 0 || value;
+  } finally {
+    for (const name of [app, key]) if (name !== undefined && name !== null) preferences.CFRelease(name);
+    close();
+  }
+};
 
 // A build someone tries next to their everyday ArcMod. It can hold real sessions: its own data folder, and the Keychain.
 export const previewIdentity: SessionIdentity = {
@@ -62,6 +83,8 @@ export interface BuildOptions {
   readonly dist?: true;
   // Override the stamped ArcModVersion (e.g. v0.1.0 for release DMGs).
   readonly version?: string;
+  // The checkout that updates this ArcMod, when it's built from a temporary one (tools/release-build.ts).
+  readonly repository?: string;
 }
 
 export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
@@ -75,10 +98,11 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
   let dist = false;
   let untested = false;
   let version: string | undefined;
+  let repository: string | undefined;
   const seen = new Set<string>();
   for (let index = 0; index < args.length; index++) {
     const flag = args[index]!;
-    if (!["--source", "--validation", "--preview", "--agent", "--engine", "--stage-only", "--debug", "--dist", "--untested", "--version"].includes(flag)) {
+    if (!["--source", "--validation", "--preview", "--agent", "--engine", "--stage-only", "--debug", "--dist", "--untested", "--version", "--repository"].includes(flag)) {
       throw new Error(`unrecognized build argument: ${flag}`);
     }
     if (seen.has(flag)) throw new Error(`duplicate build argument: ${flag}`);
@@ -96,6 +120,7 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
     if (!value || value.startsWith("--")) throw new Error(`missing value for ${flag}`);
     if (flag === "--source") source = value;
     else if (flag === "--engine") engine = value;
+    else if (flag === "--repository") repository = value;
     else if (flag === "--version") {
       const trimmed = value.trim();
       if (!trimmed) throw new Error("missing value for --version");
@@ -118,5 +143,6 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
     ...(dist ? { dist: true as const } : {}),
     ...(untested ? { untested: true as const } : {}),
     ...(version === undefined ? {} : { version }),
+    ...(repository === undefined ? {} : { repository }),
   };
 };

@@ -144,3 +144,87 @@ The Computer Use plugin does not currently auto-discover it as a browser provide
 Native CUA binding and the local CDP bridge are separate interfaces. The MCP adapter
 is separately implemented and live-verified; Computer Use provider integration
 remains a separate capability.
+
+## Playwright in the everyday app
+
+`tools/playwright-arcmod.ts` and `tools/tab-proxy.ts` (2026-12-22). Measured on a validation build with Arc Engine
+v0.2.4, over Chromium's user-enabled remote debugging. The checks are the live group "Playwright in your browser".
+
+- `Target.createTarget` with `background: true` leaves the selected tab and the front app alone. With no ArcMod window
+  open it opens a bare Chrome window (`BrowserNativeWidgetWindow`) and comes to the front, so the proxy asks for no new one.
+- Arc drops every pop-up of a tab that isn't on screen, the person's own included: no target is ever created, although
+  `window.open` returns a window. `Page.windowOpen` still fires, and the proxy opens the tab from it.
+- `alert`, `confirm` and `prompt` show an `_NSAlertPanel` sheet on the window, also for a background tab. The sheet
+  stays after `Page.handleJavaScriptDialog`, and after its tab closes. That also happens in the tab on screen, so it
+  isn't about agents. An HTTP password prompt shows a sheet too.
+- File pickers and permission questions from a background tab showed nothing.
+- Pages that a site asks to load ahead of time (speculation rules) never ran early here. In a background tab they weren't
+  even fetched. On screen they were fetched early but opened as a normal load, with the proxy's scripts in them. The proxy
+  turns the feature off for its tabs anyway, since such a page would start before those scripts are there.
+- Back, by the tool or by the page's own `history.back()`, loads the page again, with the scripts in it.
+- When the browser is killed during a call, the open calls are answered within 35 ms. The next one says that ArcMod isn't
+  open, and works again once it's open and allowed.
+- `Network.setBlockedURLs` doesn't stop a page from going to a web-accessible extension page. The proxy closes the tab
+  when it gets there, which is too late for a script the agent registered earlier (`Page.addScriptToEvaluateOnNewDocument`),
+  so every such script first checks what page it's in. Seen on 645a480 with a test extension: the script ran in its page
+  and in its frame, and opened a tab through `chrome.tabs`.
+- `Fetch` never offered an extension's page to the agent in the test, on 645a480 either. The proxy refuses it anyway.
+- `Page.captureScreenshot` with `fromSurface: false` takes the picture from the window. On 645a480 it worked while the agent's
+  tab was on screen. Once another tab was, it answered "Unable to capture screenshot" each time, 0 to 4 s after the
+  switch. The proxy refuses it.
+- Context numbers can be used again while a page is replaced, so scripts are sent with `uniqueContextId`.
+- Bun reads `tsconfig.json` and `jsconfig.json` in the folder it starts in and above, and "paths" in them can replace any
+  file it runs, also one given by its absolute path. `BUN_OPTIONS` can preload code. Both were tried on 7eec0c1 and ran
+  code from the project. So `tools/playwright-arcmod.sh` moves to this repo first and starts Bun with a short, fixed
+  environment. It takes the home folder from the account, because `$HOME` decides which browser is found.
+- The number of an element (`backendNodeId`) counts for a whole process, and a frame can share one with the person's tab
+  of the same site. The proxy only takes numbers that the browser named to that session, and only in `DOM.resolveNode`.
+- A new tab belongs to the agent only if the browser says that one of its pages opened it (`openerId`). Its address
+  isn't enough, since the person can open the same one.
+- `Page.windowOpen` doesn't say which frame asked, so a pop-up's tab always goes to its address by `location.href` from a
+  blank page. The site then sees `Sec-Fetch-Site: cross-site` and gets no `SameSite=Strict` cookie. On 4bd12a1 a pop-up
+  from a sandboxed frame, a subdomain's or another port's arrived with `none` and that cookie, like a typed address.
+- Picture-in-picture floats over the person's own tab: a form as a window of 500x434, a video as one of 320x160. ArcMod
+  also starts it without a click, through the media session's `enterpictureinpicture`, when the person leaves the tab.
+  A script in every page refuses both. That isn't enough: a `javascript:` link to a named window, and a pop-up that
+  ArcMod opens itself, hand over the browser's own functions from a page no script of ours ran in. So a second script,
+  in a script world of the proxy's, closes such a window when it opens. A video that isn't in the page sends no event
+  that this script can see, so after a page's first pop-up the proxy also closes it from outside every 500 ms.
+- A link that opens another app takes one of two ways. A page that goes there by itself, or a new tab opened there, is
+  Arc's own business: an alert on the window, "“site” wants to open “app”", whatever tab it came from. Cancel, or Open, and
+  the agent's tab works again. A server's redirect or a frame is Chromium's: its question stays inside that tab, which
+  takes no clicks until it's answered, and `mailto:` opens the mail app without any question or click. All measured with
+  an agent's tab in the background.
+- After **Always open**, Arc's alert no longer comes for that site and app. An agent's page on the same site then opened
+  the app by `window.open`, without any question or click. On another site the alert still came.
+- The proxy's own script world stops what the page's `navigation` object reports: `location`, links, a refresh, forms.
+  Four ways remain: a redirect, a frame that starts at such an address, a new tab that does, and another site's frame that
+  moves the page. I found no debugging command that refuses those. By the source, `Fetch` could stop the redirect (not
+  tried), but not the other three. So the refusal belongs in the engine, for tabs made by `Target.createTarget` and pages
+  they open. Arc Engine commit `cefe7147` adds it. With that engine (build `5e40b656`) all of these ways were refused
+  without a question, `mailto:` and a site with **Always open** included, and the tab kept working. That build still
+  misses one case, found by its author: a tab that an agent opens before ArcMod has made any page. Commit `d28c4735`
+  covers it (that case isn't measured here). Build `7dff7ff7` has both commits and refused all the ways above too. Arc
+  Engine v0.2.4 and v0.2.5 have neither. When a release has both,
+  change "can open some of your other apps" in the README.
+- A person's own background tab asks over the tab on screen too, on Arc Engine and on Arc's. On Arc's, so do a redirect
+  and a frame. So that isn't a fault of Arc Engine. But Arc Engine v0.2.4 only asks once per launch (v0.2.5
+  has the same code), and later links to apps do nothing, the person's own included. Arc's asks each time.
+- The proxy's address has a secret in it, and `ps -Eww` shows other programs' environments. Playwright gets it through an open
+  file without a name, one client can connect at a time, and the secret is taken out of everything Playwright writes.
+- Playwright writes to any `filename` in its working folder, so it doesn't get the project as one. Names are only
+  accepted inside the session's folder, and files to upload are copied there first.
+- Bun's WebSocket client gives up after 124 s without an answer to its request, which looks like Cancel. ArcMod's
+  question can stay open longer, so `tools/patient-websocket.ts` waits without a limit. It gives each message
+  its own turn of the event loop. Without that, events overtook answers and Playwright lost pop-ups (4 of 10 runs).
+- On a busy Mac a click can fail, and the agent gets the error. Playwright gives up after 5 s by default. With the click's
+  answer logged, 14 of 348 pop-ups never came, all from that limit, at loads of about 20 to 54: 12 of 116 on v0.2.4 and
+  2 of 232 on `5e40b656`. At loads of 8 to 25, all 720 came. So `timeouts.action` is 15 s now. With
+  that, all 184 came on engine `7dff7ff7` at loads of 26 to 62, the slowest after a click of 10.5 s. The likely cause is that
+  macOS gives background tabs little time on a busy Mac; that wasn't tested apart.
+- With no window to ask in, Chromium refuses the connection at once. The server takes a refusal within 500 ms for that.
+- `newWindow: false` makes `Target.createTarget` fail when the profile has no window. `browserContextId` works only for the
+  profile used last, so in another profile a pinned session gets an error instead of a tab with other logins. This is from
+  Chromium's source and a stand-in browser, not from a live switch of profiles.
+- Playwright MCP's own `--extension` mode wasn't used. From its source: it starts the browser by its path, shows a
+  connect page in every session, and needs an extension in the person's profile.

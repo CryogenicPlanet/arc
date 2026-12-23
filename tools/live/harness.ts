@@ -2,11 +2,13 @@
 // A check fails if the browser crashes, if Chromium writes a crash report while it keeps running, if the app stops
 // answering, or if the visible result is wrong. Asking only the page isn't enough: a page can report full screen or
 // picture-in-picture while the window shows nothing.
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { finalApp, runningAt } from "../build-paths";
 import type { Result } from "./results";
+import { forgetWindows } from "./saved-state";
+import { hasTurn, marked, takeTurn } from "./turn";
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 export type Window = { readonly class: string; readonly title: string; readonly width: number; readonly height: number; readonly sheet: boolean; readonly attached: boolean; readonly fullScreen: boolean; readonly number: number };
@@ -31,14 +33,14 @@ export const waitFor = async <T>(read: () => Promise<T | undefined> | T | undefi
   }
 };
 
-const scratch = mkdtempSync(join(tmpdir(), "arcmod-live-"));
+export const scratch = mkdtempSync(join(tmpdir(), "arcmod-live-"));
 const appLog = join(scratch, "app.log");
 export const downloads = join(scratch, "downloads");
 // The lines of the browser's log with this in them.
 export const logged = (part: string): readonly string[] => existsSync(appLog) ? readFileSync(appLog, "utf8").split("\n").filter((line) => line.includes(part)) : [];
 const probeLibrary = join(scratch, "probe.dylib");
 const buildProbe = (): void => {
-  const built = Bun.spawnSync(["clang", "-dynamiclib", "-fobjc-arc", "-arch", "arm64", "-framework", "AppKit", join(import.meta.dir, "probe.m"), "-o", probeLibrary]);
+  const built = Bun.spawnSync(["clang", "-dynamiclib", "-fobjc-arc", "-arch", "arm64", "-framework", "AppKit", "-framework", "WebKit", join(import.meta.dir, "probe.m"), join(import.meta.dir, "entry-probe.m"), "-o", probeLibrary]);
   if (!built.success) throw new Error(`the probe didn't compile:\n${built.stderr.toString()}`);
 };
 
@@ -54,7 +56,7 @@ const reportCount = (): number => {
 
 export type Page = {
   readonly id: string;
-  readonly send: (method: string, params?: { readonly [key: string]: Json }) => Promise<Record<string, unknown>>;
+  readonly send: (method: string, params?: { readonly [key: string]: Json }, sessionId?: string) => Promise<Record<string, unknown>>;
   readonly evaluate: (expression: string) => Promise<unknown>;
   // What Chromium wrote to the page's console, once the check has sent Log.enable.
   readonly logged: () => readonly string[];
@@ -79,11 +81,11 @@ export const attach = async (url: string, limit = 6000): Promise<Page> => {
     waiting.delete(message.id);
   };
   const ids = { next: 0 };
-  const send: Page["send"] = (method, params = {}) => new Promise((resolve) => {
+  const send: Page["send"] = (method, params = {}, sessionId) => new Promise((resolve) => {
     const id = ids.next += 1;
     waiting.set(id, resolve);
     setTimeout(() => { if (waiting.delete(id)) resolve({ error: `timeout after ${limit / 1000} s` }); }, limit);
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, method, params }));
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, method, params, ...(sessionId === undefined ? {} : { sessionId }) }));
     else resolve({ error: "closed" });
   });
   const evaluate: Page["evaluate"] = async (expression) => {
@@ -93,10 +95,11 @@ export const attach = async (url: string, limit = 6000): Promise<Page> => {
   return { id: url, send, evaluate, logged: () => [...entries], close: () => socket.close() };
 };
 
-export const targets = async (): Promise<readonly Target[]> => {
+const pageList = async (): Promise<readonly Target[] | undefined> => {
   const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(6000) }).catch(() => undefined);
-  return response === undefined ? [] : await response.json() as readonly Target[];
+  return response === undefined ? undefined : await response.json() as readonly Target[];
 };
+export const targets = async (): Promise<readonly Target[]> => await pageList() ?? [];
 // Whether a page is on screen. One that isn't loaded doesn't answer.
 export const isVisible = async (target: Target): Promise<boolean> => {
   const page = await attach(target.webSocketDebuggerUrl).catch(() => undefined);
@@ -106,10 +109,19 @@ export const isVisible = async (target: Target): Promise<boolean> => {
 };
 // Chromium calls a page "page" if a browser window owns it, and "other" if none does. Such a page looks fine on screen,
 // but its links, page menu, shortcuts and full screen do nothing (SEV-2, 2026-12-22).
-export const pagesWithoutWindow = async (): Promise<readonly string[]> => {
-  const strangers = (await targets()).filter((target) => target.type === "other" && /^https?:/.test(target.url));
+const lostPages = async (): Promise<string | undefined> => {
+  const pages = await pageList();
+  if (pages === undefined) return "the app doesn't say which pages it has";
+  const strangers = pages.filter((target) => target.type === "other" && /^https?:/.test(target.url));
   const visible = await Promise.all(strangers.map(isVisible));
-  return strangers.filter((_, index) => visible[index]).map((target) => target.url);
+  const lost = strangers.filter((_, index) => visible[index]);
+  return lost.length === 0 ? undefined : `no window owns ${lost.map((target) => target.url).join(", ")}`;
+};
+// The engine takes a moment to give a page its window back. An app started without the port can't be asked.
+const debugging = { on: true };
+const lasting = async (): Promise<string | undefined> => {
+  if (!debugging.on || await waitFor(async () => await lostPages() === undefined ? true : undefined, 3) === true) return undefined;
+  return await lostPages();
 };
 export const browserPage = async (): Promise<Page> => {
   const version: unknown = await (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(6000) })).json();
@@ -161,7 +173,7 @@ export const endColorPickers = (): void => {
 };
 export const stop = async (): Promise<void> => {
   const pid = processId();
-  if (pid === undefined) return;
+  if (pid === undefined || !hasTurn()) return;
   process.kill(pid, "SIGKILL");
   await waitFor(() => processId() === undefined ? true : undefined, 8);
   await Bun.sleep(400);
@@ -181,14 +193,40 @@ const freePort = async (): Promise<void> => {
   process.kill(Number(pid), "SIGKILL");
   if (await waitFor(() => portOwner() === "" ? true : undefined, 10) === undefined) throw new Error(`an earlier test app (${pid}) still holds port ${port}`);
 };
-export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean | string>> } = {}, tries = 3): Promise<void> => {
+// The tests' downloads never go to the person's own Downloads folder: 101 copies of test.zip had piled up in one by
+// 2026-12-22, and after 100 Chromium stops numbering and asks where to save. Set through Arc's own setting, because
+// Browser.setDownloadBehavior only lasts as long as its connection. A profile made later has to be set by its check.
+export const keepDownloadsHere = async (): Promise<void> => {
+  mkdirSync(downloads, { recursive: true });
+  const profiles = (await probe({ do: "downloadsTo", path: downloads }))?.profiles;
+  if (!Array.isArray(profiles) || profiles.length === 0) throw new Error("the test's download folder couldn't be set, so its downloads would go to your own");
+};
+const personalDownloads = join(homedir(), "Downloads");
+// undefined: macOS doesn't let this process look.
+export const inPersonalDownloads = (): ReadonlySet<string> | undefined => {
+  try {
+    return new Set(readdirSync(personalDownloads));
+  } catch {
+    return undefined;
+  }
+};
+// Keeps the test app away from the servers of Arc's own services.
+export const resolverRules = (): string => output(["/usr/libexec/PlistBuddy", "-c", "Print :ArcModHostResolverRules", join(app, "Contents/Info.plist")]);
+const running: { pid: number | undefined } = { pid: undefined }; // the test app that start() last started
+export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean | string>>; readonly opening?: readonly string[]; readonly googleUpdates?: boolean } = {}, tries = 3): Promise<void> => {
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
+  await takeTurn();
   await stop();
+  debugging.on = options.debuggingPort !== false;
   await freePort();
   if (options.keepData !== true) {
     rmSync(data, { recursive: true, force: true });
+    rmSync(downloads, { recursive: true, force: true });
     output(["defaults", "delete", bundleId]);
+    // Or macOS opens an earlier run's windows on a start with `restore`.
+    const left = forgetWindows(bundleId);
+    if (left.length > 0) console.log(`  (couldn't remove an earlier run's saved windows: ${left.join(", ")})`);
   }
   // Menu names differ between kinds of English.
   output(["defaults", "write", bundleId, "AppleLanguages", "-array", "en-US"]);
@@ -196,30 +234,41 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   // After a crash, macOS asks whether to reopen the windows, and that alert keeps the browser from starting. `restore`
   // is for a start after quit(), where the open tab has to come back as it does in the everyday app.
   output(["defaults", "write", bundleId, "ApplePersistenceIgnoreState", "-bool", options.restore === true ? "NO" : "YES"]);
-  const rules = output(["/usr/libexec/PlistBuddy", "-c", "Print :ArcModHostResolverRules", join(app, "Contents/Info.plist")]);
-  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, app, "--args", "--use-mock-keychain",
-    "--no-default-browser-check", "--disable-sync", "--disable-background-networking", "--disable-backgrounding-occluded-windows", `--host-resolver-rules=${rules}`,
+  rmSync(appLog, { force: true });
+  // `googleUpdates`: leaves Chromium's own background downloads on, as in the everyday app; only for checking those.
+  // `opening`: links or files that another app opens while the browser isn't running, so they start it. A Little Arc may
+  // then be its only window.
+  const opening = options.opening ?? [];
+  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, ...(opening.length === 0 ? [app] : ["-a", app, ...opening]), "--args", marked, "--use-mock-keychain",
+    "--no-default-browser-check", "--disable-sync", ...(options.googleUpdates === true ? [] : ["--disable-background-networking"]), "--disable-backgrounding-occluded-windows", `--host-resolver-rules=${resolverRules()}`,
     ...(options.debuggingPort === false ? [] : ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`]), "--enable-unsafe-extension-debugging", "--enable-logging=stderr", ...(options.args ?? [])]);
   // Without the port, as the everyday app runs: only a window to wait for, and the checks can't use the page protocol.
   if (options.debuggingPort === false) {
     if (await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 25) === undefined) throw new Error("the test build didn't open a window");
+    running.pid = processId();
     await Bun.sleep(1500);
     await probe({ do: "focus" });
+    await keepDownloadsHere();
     return;
   }
   // A window restored with only pinned tabs has no loaded page yet, so this asks for the port, not for pages.
   const answers = async (): Promise<boolean> => await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) }).then((reply) => reply.ok, () => false);
-  const ready = await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") && await answers() ? true : undefined, 25);
+  const opened = Date.now();
+  const gone = (): boolean => Date.now() > opened + 3000 && processId() === undefined;
+  const ready = await waitFor<boolean>(async () => gone() ? false : (await windows()).some((window) => window.class === "Arc.BrowserWindow" || opening.length > 0 && window.class === "Arc.LittleBrowserWindow") && await answers() ? true : undefined, 25);
+  if (ready === false) throw new Error(`the browser quit while it was starting${lastError()}`);
   // Right after an earlier test app was killed, the next one sometimes can't open the port. That says nothing about the
   // browser, so try again. No window while the port is open is a real failure.
   if (ready === undefined && tries > 1 && processId() !== undefined && portOwner() === "") return await start(options, tries - 1);
   if (ready === undefined) throw new Error(`the test build didn't open a window (${processId() === undefined ? "it isn't running" : `it has ${(await windows()).length} windows and ${(await targets()).length} pages`})`);
+  running.pid = processId();
   await Bun.sleep(1500);
   await probe({ do: "focus" });
-  const browser = await browserPage();
-  await browser.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
-  browser.close();
+  await keepDownloadsHere();
 };
+
+// What ArcMod logged since the last start.
+export const appSaid = (what: RegExp): RegExpExecArray | undefined => (existsSync(appLog) ? what.exec(readFileSync(appLog, "utf8")) : null) ?? undefined;
 
 // Arc's feature flags for the next start, as `name=value|name=value`. Only while the app isn't running.
 export const overrideFlags = (flags: string): void => { output(["defaults", "write", bundleId, "transientFeatureFlagOverrides", flags]); };
@@ -250,19 +299,23 @@ export const closeTab = async (target: Target): Promise<void> => { await fetch(`
 
 // Chromium's own words. Optimized engines leave them out, so use an ordinary build to read them.
 const lastError = (): string => {
-  const line = existsSync(appLog) ? readFileSync(appLog, "utf8").split("\n").findLast((text) => /:FATAL:|[Cc]heck failed|NOTREACHED/.test(text)) : undefined;
+  const line = existsSync(appLog) ? readFileSync(appLog, "utf8").split("\n").findLast((text) => /:FATAL:|[Cc]heck failed|NOTREACHED|Fatal error:/.test(text)) : undefined;
   return line === undefined ? "" : `: ${line.slice(0, 220)}`;
 };
 // Runs one step and says whether the browser survived it. `check` looks at the result and returns what is wrong, if anything.
+// Every check also fails if it leaves a page on screen that no window owns.
 export const watch = async (name: string, step: () => Promise<string | undefined>): Promise<Result> => {
-  const pid = processId();
   const reports = reportCount();
   const wrong = await step().catch((error: unknown) => `the check itself failed: ${error instanceof Error ? error.message : String(error)}`);
   await Bun.sleep(300);
-  if (processId() !== pid) return { name, outcome: "crash", detail: `the browser quit${lastError()}` };
-  if (await probe({ do: "windows" }, 8) === undefined) return { name, outcome: processId() === pid ? "stuck" : "crash", detail: "the app stopped answering" };
+  // Also if it was gone before the step, as after a launch that failed. A step may start it again itself.
+  const alive = (): boolean => running.pid !== undefined && processId() === running.pid;
+  const quitted: Result = { name, outcome: "crash", detail: `the browser quit${lastError()}${wrong === undefined ? "" : `; ${wrong}`}` };
+  if (!alive()) return quitted;
+  if (await probe({ do: "windows" }, 8) === undefined) return alive() ? { name, outcome: "stuck", detail: "the app stopped answering" } : quitted;
   if (reportCount() > reports) return { name, outcome: "report", detail: `kept running, but Chromium reported an error${lastError()}${wrong === undefined ? "" : `; ${wrong}`}` };
-  return wrong === undefined ? { name, outcome: "pass", detail: "" } : { name, outcome: "wrong", detail: wrong };
+  const problem = wrong ?? await lasting();
+  return problem === undefined ? { name, outcome: "pass", detail: "" } : { name, outcome: "wrong", detail: problem };
 };
 
 // How many pixels of the window have this color; enough to see a sidebar icon.
@@ -326,6 +379,70 @@ export const placeTabs = async (places: { readonly favorite: string; readonly pi
   writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")), undefined, places.others)));
   await start({ keepData: true });
 };
+// Moves every space of the test profile to this Chromium profile, then starts again with it.
+export const useProfile = async (name: string): Promise<void> => {
+  await quit();
+  const file = join(data, "StorableSidebar.json");
+  const profile = { custom: { _0: { machineID: output(["defaults", "read", bundleId, "machineID"]), directoryBasename: name } } };
+  const isDefault = (value: unknown): boolean => isRecord(value) && value.default === true;
+  const change = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(change);
+    if (!isRecord(value)) return value;
+    // The favorites belong to a profile, too: their container, and the list of those.
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, key === "profile" && isDefault(inner) ? profile
+      : key === "topApps" && isRecord(inner) && isDefault(inner._0) ? { ...inner, _0: profile }
+      : key === "topAppsContainerIDs" && Array.isArray(inner) ? inner.map((entry: unknown) => isDefault(entry) ? profile : entry) : change(inner)]));
+  };
+  writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")))));
+  // As if the profile had a window at the last quit. "restarts" checks a start without one.
+  const stateFile = join(userData, "Local State");
+  const state: unknown = JSON.parse(readFileSync(stateFile, "utf8"));
+  if (isRecord(state) && isRecord(state.profile)) writeFileSync(stateFile, JSON.stringify({ ...state, profile: { ...state.profile, last_active_profiles: ["Default", name] } }));
+  await start({ keepData: true });
+};
+// Gives a fresh test profile a second, empty space with this name, then starts again with it.
+export const addEmptySpace = async (title: string): Promise<void> => {
+  await start();
+  await quit();
+  const file = join(data, "StorableSidebar.json");
+  const [space, pinned, unpinned] = ["LIVE-TEST-SPACE", "LIVE-TEST-PINNED", "LIVE-TEST-UNPINNED"] as const;
+  const container = (id: string): Record<string, unknown> => ({ id, parentID: null, childrenIds: [], title: null, isUnread: false, createdAt: 0, data: { itemContainer: { containerType: { spaceItems: { _0: space } } } } });
+  const change = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(change);
+    if (!isRecord(value)) return value;
+    const { spaces, items } = value;
+    // Incognito windows have a space of their own, without pinned tabs.
+    if (!Array.isArray(spaces) || !Array.isArray(items) || !JSON.stringify(spaces).includes('"pinned"')) return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, change(inner)]));
+    const added = { id: space, title, containerIDs: ["pinned", pinned, "unpinned", unpinned], newContainerIDs: [{ pinned: {} }, pinned, { unpinned: { _0: { shared: {} } } }, unpinned], profile: { default: true }, customInfo: {} };
+    return { ...value, spaces: [...(spaces as readonly unknown[]), space, added], items: [...(items as readonly unknown[]), pinned, container(pinned), unpinned, container(unpinned)] };
+  };
+  writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")))));
+  await start({ keepData: true });
+};
+// Adds a Space called "Work" that uses this Chromium profile, as Arc saves one. Only while the app isn't running.
+export const addSpace = (profileName: string): void => {
+  const file = join(data, "StorableSidebar.json");
+  const profile = { custom: { _0: { machineID: output(["defaults", "read", bundleId, "machineID"]), directoryBasename: profileName } } };
+  const [space, pinned, unpinned, favorites] = [1, 2, 3, 4].map(() => crypto.randomUUID().toUpperCase());
+  const container = (id: string | undefined, containerType: Json): readonly Json[] => [id ?? "", { id: id ?? "", childrenIds: [], data: { itemContainer: { containerType } }, isUnread: false, createdAt: 0, parentID: null, title: null, originatingDevice: crypto.randomUUID().toUpperCase() }];
+  const own = {
+    id: space, title: "Work", profile, customInfo: { iconType: { icon: "planet" } }, containerIDs: ["unpinned", unpinned, "pinned", pinned],
+    newContainerIDs: [{ pinned: {} }, pinned, { unpinned: { _0: { shared: {} } } }, unpinned],
+  };
+  const change = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(change);
+    if (!isRecord(value)) return value;
+    const { items, spaces, topAppsContainerIDs: tops } = value;
+    if (!Array.isArray(items) || !Array.isArray(spaces) || !Array.isArray(tops)) return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, change(inner)]));
+    return {
+      ...value, spaces: [...spaces, space, own], topAppsContainerIDs: [...tops, profile, favorites],
+      items: [...items, ...[pinned, unpinned].flatMap((id) => container(id, { spaceItems: { _0: space ?? "" } })), ...container(favorites, { topApps: { _0: profile } })],
+    };
+  };
+  const sidebar: unknown = JSON.parse(readFileSync(file, "utf8"));
+  // Only what this Mac shows; the rest of the file is for Arc's sync.
+  writeFileSync(file, JSON.stringify(isRecord(sidebar) ? { ...sidebar, sidebar: change(sidebar.sidebar) } : sidebar));
+};
 // Opens an address the way another app does, which Arc shows in a Little Arc window.
 // By path: a Mac that keeps other copies of the test build (same bundle id) may hand the link to one of those.
 export const openFromOutside = (url: string): void => { output(["open", "-g", "-a", app, url]); };
@@ -336,3 +453,4 @@ export const cleanUp = async (): Promise<void> => {
 };
 export const appChanges = (): string => output(["/usr/libexec/PlistBuddy", "-c", "Print :ArcModAppChanges", join(app, "Contents/Info.plist")]);
 export const engineId = (): string => output(["dwarfdump", "--uuid", "--arch", "arm64", join(app, "Contents/Frameworks/ArcCore.framework/Versions/A/ArcCore")]).split(/\s+/)[1] ?? "unknown";
+export const arcsOwnEngine = "4C4C4499-5555-3144-A13D-AE6919D09C85"; // Arc 1.168.0
