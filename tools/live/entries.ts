@@ -1,11 +1,11 @@
 // Starts things in Arc by every way in that resources/entry-points.json lists, not only the one we'd think of.
 // 1. "every menu": opens each menu Arc builds, in several states, and fails for a greyed-out item that isn't in
-//    off-items.ts. 2. "same result by every route": one feature by all its routes. After each, every open tab still
+//    off-items.ts. 2. "same result by every route: …": one feature by all its routes. After each, every open tab still
 //    has to work, also the one it started from. 3. Files, addresses, settings and AppleScript.
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { browserWindows, clickLink, linkOpens, markOf, rightClick, selectTab, shownPage, splitIsShown, tabId, tabPlaces, withPlaces, type Group, type TabPlace } from "./checks";
+import { browserWindows, clickLink, linkOpens, markOf, rightClick, selectTab, selectWithMouse, shownPage, splitIsShown, tabId, tabPlaces, withPlaces, type Group, type TabPlace } from "./checks";
 import { finalApp } from "../build-paths";
 import { bundleId, closeTab, isVisible, openFromOutside, openTab, probe, quit, start, targets, tell, waitFor, watch, windows, type Page } from "./harness";
 import menuInventory from "../../resources/shortcut-menu-inventory.json";
@@ -39,10 +39,11 @@ const tabWorks = async (tab: Tab, thorough: boolean): Promise<string | undefined
     if (owned === undefined) return `no window owns ${name}`;
     if (!tab.url.includes("/menu")) return undefined;
     if (thorough) {
-      await page.evaluate("point('selection')");
+      const words = await selectWithMouse(page);
+      if (!words.includes("selected")) return `the check selected "${words}" in ${name}`;
       await probe({ do: "clipboard" });
       if (!await press("Edit > Copy")) return `Edit > Copy is off in ${name}`;
-      const copied = await waitFor(async () => String((await probe({ do: "clipboard" }))?.text ?? "") === "selected words" ? true : undefined, 3);
+      const copied = await waitFor(async () => String((await probe({ do: "clipboard" }))?.text ?? "").trim() === words.trim() ? true : undefined, 3);
       if (copied === undefined) return `copying from ${name} does nothing`;
       const found = await findWorks(page);
       if (found !== undefined) return `${found} in ${name}`;
@@ -52,11 +53,12 @@ const tabWorks = async (tab: Tab, thorough: boolean): Promise<string | undefined
     return undefined;
   } finally { page.close(); }
 };
-// Find with the selected words, so no keys are needed. The bar says how many it found.
+// Find with the selected words, so no keys are needed. The bar says how many it found. Use Selection to Find is off until
+// the find bar is open and the page has the keyboard, with Arc's engine too.
 const findWorks = async (page: Page): Promise<string | undefined> => {
-  await page.evaluate("point('selection')");
-  if (!await press("Edit > Find > Use Selection to Find")) return "Use Selection to Find is off";
-  await press("Edit > Find > Find…");
+  if (!await press("Edit > Find > Find…")) return "Find is off";
+  await selectWithMouse(page);
+  if (await waitFor(async () => await press("Edit > Find > Use Selection to Find") ? true : undefined, 5) === undefined) return "Use Selection to Find is off";
   const counted = await waitFor(async () => {
     const reply = await probe({ do: "texts", window: "Arc.BrowserWindow" });
     return Array.isArray(reply?.texts) && reply.texts.some((text) => /^[1-9]\d* ?(\/|of) ?[1-9]/.test(String(text))) ? true : undefined;
@@ -166,7 +168,7 @@ type Feature = { readonly name: string; readonly from: TabPlace; readonly change
 const byMenu = (entry: string, path: string, menu = "bar"): Route => ({ entry, press: async () => await press(path, menu) ? undefined : `${path} is greyed out or missing` });
 const byScript = (entry: string, source: string | ((context: Context) => string)): Route => ({ entry, press: async (context) => { const { error } = await script(typeof source === "string" ? source : source(context)); return error === "" ? undefined : `AppleScript: ${error}`; } });
 const bySidebar = (entry: string, item: string): Route => ({ entry, press: async (context) => {
-  const reply = await probe({ do: "rightClick", window: "Arc.BrowserWindow", text: context.name, item }, 8);
+  const reply = await probe({ do: "menuOf", window: "Arc.BrowserWindow", text: context.name, item }, 8);
   return reply?.pressed === true || reply?.pressed === 1 ? undefined : `${item} isn't in the tab's menu: ${String(reply?.error ?? itemsOf(reply).map((one) => one.path).join(", "))}`;
 } });
 const byPageMenu = (entry: string, item: string, kind = "page"): Route => ({ entry, press: async (context) => {
@@ -226,37 +228,36 @@ export const features: readonly Feature[] = [
   { name: "Settings", from: normal, change: (_before, after) => after.settings ? undefined : "no settings window opened", routes: [byMenu("menu bar: Preferences…", "ArcMod > Settings…")] },
 ];
 
-export const sameResult: Group = { name: "same result by every route", run: async (site, report) => {
-  for (const feature of features) {
-    await withPlaces(site);
-    for (const route of feature.routes) {
-      const result = await watch(`${feature.name} by ${route.entry}`, async () => {
-        await probe({ do: "focus" });
-        const name = `${feature.from[0]} ${Date.now() % 10000}`;
-        if (feature.from[1] === "unpinned") (await openTab(`${site.url}/menu?${markOf(feature.from)}`)).close();
-        else await selectTab(await tabId(feature.from));
-        const front = await tell("get id of active tab of front window");
-        const origin = (await tabs()).find((tab) => tab.id === front);
-        if (origin === undefined) return "Arc doesn't list the tab in front";
-        await inPage(origin, `document.title=${JSON.stringify(name)}`);
-        await Bun.sleep(400);
-        const context: Context = { site, origin, name };
-        const effect = effects[feature.name];
-        await effect?.before(context);
-        const before = await picture();
-        const refused = await route.press(context);
-        if (refused !== undefined) return refused;
-        const wrong = await waitFor(async () => feature.change(before, await picture()) === undefined && (await effect?.happened(context) ?? true) ? "" : undefined, 6);
-        if (wrong === undefined) return feature.change(before, await picture()) ?? effect?.wrong ?? "nothing happened";
-        await closeExtraWindows();
-        return await allTabsWork(origin.id);
-      });
-      report(result);
-      for (const tab of (await tabs()).filter((one) => one.place === "unpinned")) await script(`tell front window to tell (first tab whose id is "${tab.id}") to close`);
-      if (result.outcome !== "pass") await withPlaces(site);
-    }
+// One group for each feature, so each can run on its own.
+export const sameResult: readonly Group[] = features.map((feature) => ({ name: `same result by every route: ${feature.name}`, run: async (site, report) => {
+  await withPlaces(site);
+  for (const route of feature.routes) {
+    const result = await watch(`${feature.name} by ${route.entry}`, async () => {
+      await probe({ do: "focus" });
+      const name = `${feature.from[0]} ${Date.now() % 10000}`;
+      if (feature.from[1] === "unpinned") (await openTab(`${site.url}/menu?${markOf(feature.from)}`)).close();
+      else await selectTab(await tabId(feature.from));
+      const front = await tell("get id of active tab of front window");
+      const origin = (await tabs()).find((tab) => tab.id === front);
+      if (origin === undefined) return "Arc doesn't list the tab in front";
+      await inPage(origin, `document.title=${JSON.stringify(name)}`);
+      await Bun.sleep(400);
+      const context: Context = { site, origin, name };
+      const effect = effects[feature.name];
+      await effect?.before(context);
+      const before = await picture();
+      const refused = await route.press(context);
+      if (refused !== undefined) return refused;
+      const wrong = await waitFor(async () => feature.change(before, await picture()) === undefined && (await effect?.happened(context) ?? true) ? "" : undefined, 6);
+      if (wrong === undefined) return feature.change(before, await picture()) ?? effect?.wrong ?? "nothing happened";
+      await closeExtraWindows();
+      return await allTabsWork(origin.id);
+    });
+    report(result);
+    for (const tab of (await tabs()).filter((one) => one.place === "unpinned")) await script(`tell front window to tell (first tab whose id is "${tab.id}") to close`);
+    if (result.outcome !== "pass") await withPlaces(site);
   }
-} };
+} }));
 const closeExtraWindows = async (): Promise<void> => {
   await waitFor(async () => {
     const shown = await picture();
@@ -364,7 +365,7 @@ export const settingsPanes: Group = { name: "settings panes", run: async (_site,
     const reply = await probe({ do: "pressControl", window: "Settings.SettingsWindow", name: pane });
     if (reply?.pressed !== true && reply?.pressed !== 1) return `there is no ${pane} tab`;
     await Bun.sleep(700);
-    const controls = (await probe({ do: "controls", window: "Settings.SettingsWindow" }))?.controls;
+    const controls = (await probe({ do: "namedControls", window: "Settings.SettingsWindow" }))?.controls;
     return Array.isArray(controls) && controls.length > panes.length ? undefined : "it's empty";
   }));
 } };
@@ -420,7 +421,7 @@ const menuWith = async (item: string): Promise<readonly string[] | undefined> =>
   const reply = await probe({ do: "everyMenu", window: "Arc.BrowserWindow" }, 40);
   return (Array.isArray(reply?.menus) ? reply.menus as readonly Record<string, unknown>[] : []).map(titlesOf).find((titles) => titles.includes(item));
 };
-const sidebarMenu = async (text: string): Promise<readonly string[]> => titlesOf(await probe({ do: "rightClick", window: "Arc.BrowserWindow", text }, 8));
+const sidebarMenu = async (text: string): Promise<readonly string[]> => titlesOf(await probe({ do: "menuOf", window: "Arc.BrowserWindow", text }, 8));
 const sharing: Group = { name: "sharing without an account", run: async (site, report) => {
   await withPlaces(site);
   const names = ["share one", "share two"] as const;
@@ -448,16 +449,16 @@ const sharing: Group = { name: "sharing without an account", run: async (site, r
   report(await watch("a split view's menu in the sidebar has no Share Split View", async () => ready ?? withoutShare(await menuWith("Separate All Tabs"), "Separate All Tabs")));
   report(await watch("the menu of a split view's pane has no Share Split View", async () => {
     if (ready !== undefined) return ready;
-    const reply = await probe({ do: "rightClick", window: "Arc.BrowserWindow", button: "Split View Options" }, 8);
+    const reply = await probe({ do: "menuOf", window: "Arc.BrowserWindow", button: "Split View Options" }, 8);
     return reply?.error === undefined ? withoutShare(titlesOf(reply), "the pane's commands") : String(reply.error);
   }));
   report(await watch("the address bar has no Share Split View button", async () => {
     if (ready !== undefined) return ready;
-    const reply = await probe({ do: "controls", window: "Arc.BrowserWindow" });
+    const reply = await probe({ do: "namedControls", window: "Arc.BrowserWindow" });
     const labels = (Array.isArray(reply?.controls) ? reply.controls as readonly Record<string, unknown>[] : []).map((control) => String(control.label));
     if (!labels.some((label) => label.startsWith("Copy Current URL"))) return "the address bar's Copy Current URL button isn't there either";
     return labels.find((label) => label.startsWith("Share"));
   }));
 } };
 
-export const entryGroups: readonly Group[] = [everyMenu, sameResult, sharing, startedByLink, fromOutside, settingsPanes, scripting];
+export const entryGroups: readonly Group[] = [everyMenu, ...sameResult, sharing, startedByLink, fromOutside, settingsPanes, scripting];

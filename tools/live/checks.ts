@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { attach, browserPage, bundleId, chromeWindows, closeTab, endColorPickers, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
 import { arcMenus, builtInPages, menuKinds } from "./known-menus";
+import { offInIncognito, offInMenuBar, offReason } from "./off-items";
 import type { Result } from "./results";
 import type { Window } from "./harness";
 
@@ -294,39 +295,9 @@ const forms: Group = { name: "forms", run: async (site, report) => {
 
 // Arc's own menu bar. Left out: items that quit, change the Mac's settings or other apps, or leave the test app.
 const menuBarSkips = /Quit|^Arc[^>]* > Hide|Services|Default Browser|Import|Log Out|Sign Out|Speech|Dictation|Emoji|AutoFill|Update|Uninstall|Install|Move to Applications|Empty|Writing Tools|Enter Full Screen|Move & Resize|Full.?Screen Tile|^Help|^Window > (Move|Remove|Fill|Center)|Feedback|Contact|Record/i;
-// Off in a new tab with an ordinary page, and why. Anything else that is greyed out fails. A check
-// below turns on the ones that only need the page or tab to change.
-const offHere: readonly { readonly reason: string; readonly menu: string; readonly items: readonly string[] }[] = [
-  { reason: "needs a closed tab", menu: "File", items: ["Restore Last Closed Tab"] },
-  { reason: "needs an archived tab", menu: "Archive", items: ["Clear Archive"] },
-  { reason: "needs a page to go back or forward to", menu: "Archive", items: ["Go Back", "Go Forward"] },
-  { reason: "needs a zoomed page", menu: "View", items: ["Zoom to Actual Size"] },
-  { reason: "needs a split view", menu: "View", items: ["Close this Split Pane", "Separate Page from Split View", "Expand Current Split"] },
-  { reason: "needs a page that is still loading", menu: "View", items: ["Stop Loading"] },
-  { reason: "needs selected text in the page", menu: "Edit", items: ["Copy URL as Quote"] },
-  { reason: "needs selected text in the page and the find bar", menu: "Edit > Find", items: ["Use Selection to Find"] },
-  { reason: "needs text in a field with the keyboard", menu: "Edit > Transformations", items: ["Make Upper Case", "Make Lower Case", "Capitalize"] },
-  { reason: "needs text in a field with the keyboard", menu: "Edit > Substitutions", items: ["Smart Quotes", "Smart Dashes", "Text Replacement"] },
-  { reason: "needs the find bar", menu: "Edit > Find", items: ["Find Next", "Find Previous"] },
-  { reason: "only for macOS text fields", menu: "Edit > Find", items: ["Find and Replace", "Jump to Selection"] },
-  { reason: "only for macOS text fields", menu: "Edit > Spelling and Grammar", items: ["Check Grammar With Spelling", "Correct Spelling Automatically"] },
-  { reason: "only for macOS text fields", menu: "Edit > Substitutions", items: ["Smart Copy/Paste", "Smart Links", "Data Detectors"] },
-  { reason: "only for macOS text fields", menu: "Edit > Format > Font", items: ["Bold", "Italic"] },
-  { reason: "needs a second Space", menu: "Spaces", items: ["Next Space", "Previous Space", "Manage Spaces…"] },
-  { reason: "needs a pinned tab that has left its page", menu: "Tabs", items: ["Reset all tabs in this Space"] },
-  { reason: "needs an Arc account", menu: "File", items: ["New Note", "New Easel", "Send to Dia"] },
-  { reason: "needs an Arc account", menu: "Window", items: ["View Easels & Notes", "View Boosts"] },
-  { reason: "needs another app that is hidden", menu: "Arc", items: ["Show All"] },
-  { reason: "is a heading", menu: "View > Appearance", items: ["Websites, Easels, and Notes will use:"] },
-  { reason: "is for the everyday app only", menu: "ArcMod", items: ["Rename App…"] },
-];
-// Off or gone while an incognito window is in front, with Arc's own engine too (compared on 2026-12-22).
-const offInIncognito: readonly string[] = ["File > New Profile", "View > Collapse Pinned Tabs", "Spaces > New Space…", "Spaces > Edit Theme…", "Spaces > Rename Space", "Spaces > Change Profile", "Spaces > Space 1",
-  "Tabs > Pin Tab", "Tabs > New Folder…", "Tabs > Clear Today", "Archive > View Archive…", "Extensions > Add Extension…", "Extensions > Manage Extensions…", "Window > Open Library…", "Window > View Downloads…", "Window > View Media…"];
-const mayBeOff = (path: string): boolean => offHere.some(({ menu, items }) => items.some((item) => path === `${menu} > ${item}`));
 // The items with this reason that are still off, once what they need is there.
 const stillOff = async (reason: string): Promise<readonly string[]> => {
-  const paths = offHere.filter((entry) => entry.reason === reason).flatMap(({ menu, items }) => items.map((item) => `${menu} > ${item}`));
+  const paths = offInMenuBar.filter((entry) => entry.reason === reason).flatMap(({ menu, items }) => items.map((item) => `${menu} > ${item}`));
   const off = async (): Promise<readonly string[]> => { const all = ((await probe({ do: "menuBar" }, 20))?.items ?? []) as readonly MenuItem[]; return paths.filter((path) => all.find((item) => item.path === path)?.enabled !== true); };
   await waitFor(async () => (await off()).length === 0 ? true : undefined, 6);
   return await off();
@@ -351,13 +322,22 @@ const menuBar: Group = { name: "menu bar", run: async (site, report) => {
       await probe({ do: "dismiss" });
       page?.close();
       const pressed = answer?.pressed === true || answer?.pressed === 1;
-      return answer === undefined ? "no answer while the item ran" : !pressed && !mayBeOff(path) ? "it's greyed out" : wrong;
+      return answer === undefined ? "no answer while the item ran" : !pressed && offReason("a normal tab selected", "menu bar", path) === undefined ? "it's greyed out" : wrong;
     });
     report(result);
     // What the next items would find different: a dialog, no sidebar, or a private window in front.
     if (result.outcome !== "pass" || /> (Print|Cast|Hide Sidebar|Show Sidebar|New Incognito Window)$/.test(path)) await start();
   }
 } };
+// Arc isn't told about a selection that a page's script makes, whichever engine it runs on.
+export const selectWithMouse = async (page: Page): Promise<string> => {
+  await probe({ do: "focus", window: "Arc.BrowserWindow", type: "page" });
+  const [left, right, y] = await page.evaluate("(()=>{const b=selection.getBoundingClientRect();return [b.left+1,b.right-1,b.y+b.height/2]})()") as readonly [number, number, number];
+  await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: left, y, button: "left", clickCount: 1 });
+  await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: right, y, button: "left", buttons: 1 });
+  await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: right, y, button: "left", clickCount: 1 });
+  return String(await page.evaluate("String(getSelection())"));
+};
 // What some items do, and what others need before they turn on.
 const menuBarEffects: Group = { name: "menu bar items that do or need something", run: async (site, report) => {
   const itemNamed = async (name: RegExp): Promise<string | undefined> => (await menuBarItem(name))?.path;
@@ -402,15 +382,9 @@ const menuBarEffects: Group = { name: "menu bar items that do or need something"
     return missing.length === 0 ? undefined : `still greyed out: ${missing.join(", ")}`;
   }));
   await start();
-  // Selected with the mouse: Arc isn't told about a selection that a page's script makes, whichever engine it runs on.
   const selectWords = async (): Promise<string> => {
     const page = await openTab(`${site.url}/menu`);
-    await probe({ do: "focus", window: "Arc.BrowserWindow", type: "page" });
-    const [left, right, y] = await page.evaluate("(()=>{const b=selection.getBoundingClientRect();return [b.left+1,b.right-1,b.y+b.height/2]})()") as readonly [number, number, number];
-    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: left, y, button: "left", clickCount: 1 });
-    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: right, y, button: "left", buttons: 1 });
-    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: right, y, button: "left", clickCount: 1 });
-    const selected = String(await page.evaluate("String(getSelection())"));
+    const selected = await selectWithMouse(page);
     page.close();
     return selected;
   };

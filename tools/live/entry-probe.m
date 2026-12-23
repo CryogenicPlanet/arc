@@ -176,7 +176,7 @@ NSDictionary *entryAnswer(NSDictionary *request) {
   if ([action isEqual:@"everyMenu"]) return window ? @{@"menus": everyMenu(window)} : @{@"error": @"no such window"};
   // Right-clicks something by its words and lists its menu, or presses `item` in it. With `button`, presses a control
   // that opens a menu instead.
-  if ([action isEqual:@"rightClick"]) {
+  if ([action isEqual:@"menuOf"]) {
     if (!window) return @{@"error": @"no such window"};
     shownMenu = nil;
     pressedItem = NO;
@@ -205,7 +205,7 @@ NSDictionary *entryAnswer(NSDictionary *request) {
     NSRect place = [view convertRect:view.visibleRect toView:nil];
     return @{@"clicked": @(click(window, NSMakePoint(NSMidX(place), NSMidY(place)), NO, NSEventModifierFlagCommand))};
   }
-  if ([action isEqual:@"controls"]) {
+  if ([action isEqual:@"namedControls"]) {
     NSMutableArray *found = [NSMutableArray new];
     for (NSWindow *one in shownWindows(request[@"window"])) listControls(one, 0, found, [NSMutableSet new]);
     return @{@"controls": found};
