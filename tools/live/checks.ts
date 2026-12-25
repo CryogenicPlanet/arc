@@ -88,7 +88,8 @@ export const serve = () => Bun.serve({
     if (path === "/fills-its-form") return html("fills", `<input id=text><input type=checkbox id=set><input type=checkbox id=clicked><select id=list><option>one<option>two</select><script>
       window.fill=()=>{text.value+='from script';set.checked=!set.checked;list.selectedIndex=1-list.selectedIndex};
       fill();clicked.click();for(const one of [text,set,list])for(const type of ['input','change'])one.dispatchEvent(new Event(type,{bubbles:true}))</script>`);
-    if (path === "/two-forms") return html("forms", "<form action=/next><input id=comment name=comment><input type=checkbox id=box name=box><button id=send>send</button><button id=fail formaction=/fails>fail</button><button id=post formmethod=post formaction=/takes>post</button><button id=preview formmethod=post formaction=/shows-again>preview</button><button id=refused formmethod=post formaction=/refuses>refused</button><button id=slow formaction=/answers-late>slow</button></form><form action=/next><input id=search name=search><button id=find>find</button></form>");
+    if (path === "/two-forms") return html("forms", "<form action=/next><input id=comment name=comment><input type=checkbox id=box name=box><button id=send>send</button><button id=fail formaction=/fails>fail</button><button id=post formmethod=post formaction=/takes>post</button><button id=preview formmethod=post formaction=/shows-again>preview</button><button id=refused formmethod=post formaction=/refuses>refused</button><button id=noted formmethod=post formaction=/refuses-with-a-note>noted</button><button id=slow formaction=/answers-late>slow</button></form><form action=/next><input id=search name=search><button id=find>find</button></form>");
+    if (path === "/refuses-with-a-note") return new Response(null, { status: 303, headers: { location: "/two-forms?error=1" } });
     if (path === "/takes") return new Response(null, { status: 303, headers: { location: "/next?taken" } });
     if (path === "/refuses") return new Response(null, { status: 303, headers: { location: request.headers.get("referer") ?? "/" } });
     if (path === "/shows-again") return html("again", "<form method=post><input id=comment name=comment value='not sent yet'></form>");
@@ -339,7 +340,15 @@ const forms: Group = { name: "forms", run: async (site, report) => {
     await typed.evaluate("(p=>{p.type='text';p.removeAttribute('autocomplete')})(document.querySelector('[name=pass]'))");
     const shown = await type("pass", "second-secret");
     typed.close();
-    return shown.includes("secret") ? "the app was told the password once it was readable" : undefined;
+    if (shown.includes("secret")) return "the app was told the password once it was readable";
+    const first = await openTab(`${site.url}/login`);
+    await first.evaluate("(p=>{p.type='text';p.removeAttribute('autocomplete');p.focus()})(document.querySelector('[name=pass]'))");
+    await first.send("Input.insertText", { text: "third-secret" });
+    await Bun.sleep(400);
+    const told = await probe({ do: "inputEvent", page: new URL(first.target.url).search });
+    first.close();
+    if (typeof told?.event !== "string" || !told.event.includes("input")) return "the app wasn't told that something was typed in the readable field";
+    return told.event.includes("secret") ? "the app was told a password that was made readable before it was typed" : undefined;
   }));
 } };
 
@@ -2274,6 +2283,7 @@ const littleArcEarlier: Group = { name: "One Little Arc: text on earlier pages",
     { name: "a page whose form was posted, and led to another page, gives up its place", stays: false, by: async (page) => { await type(page, "comment"); await press(page, "post"); return await arrives(page, "location.search==='?taken'"); } },
     { name: "a page that shows the posted text again stays", stays: true, by: async (page) => { await type(page, "comment"); await press(page, "preview"); return await arrives(page, "location.pathname==='/shows-again'"); } },
     { name: "a page whose posted form led back to it stays", stays: true, by: async (page) => { await page.evaluate("window.before=true"); await type(page, "comment"); await press(page, "refused"); return await arrives(page, "location.search==='?form'&&window.before===undefined"); } },
+    { name: "a page whose posted form led back to it with an error stays", stays: true, by: async (page) => { await type(page, "comment"); await press(page, "noted"); return await arrives(page, "location.search==='?error=1'"); } },
     { name: "a page changed again after it was sent and Back stays", stays: true, cache: true, by: async (page) => {
       await page.evaluate("window.before=true");
       await type(page, "comment");
