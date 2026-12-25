@@ -9,13 +9,17 @@ static void Require(BOOL condition, const char *what) {
 
 // Stands in for the engine's tab and profile. An incognito one, so WebKit saves nothing.
 @interface TestTab : NSObject
+@property(nonatomic, strong) NSURL *address;
 @end
 @implementation TestTab
 - (id)arcmodBrowserContext { return self; }
 - (id)id { return self; }
 - (BOOL)isIncognito { return YES; }
 - (NSString *)arcmodProfileInstance { return @"test"; }
+- (NSURL *)url { return self.address; }
+- (id)navigationController { return nil; }
 @end
+static id NoReload(__unused id self, __unused SEL _cmd) { return nil; }
 
 @interface TestCookie : NSObject
 @property(nonatomic) double arcmodCreationDate;
@@ -139,7 +143,7 @@ int main(void) {
 		// What a first launch decides, given the choices made before it.
 		BOOL (^firstLaunch)(NSArray *, BOOL) = ^(NSArray *sites, BOOL safariOff) {
 			[defaults removeObjectForKey:ArcModFairPlayKey];
-			[defaults setObject:sites forKey:ArcModSafariStreamingSitesKey];
+			[defaults setObject:sites forKey:@"ArcModSafariStreamingSites"];
 			[defaults setBool:safariOff forKey:ArcModChromiumStreamingKey];
 			ArcModSettleFairPlay();
 			return ArcModFairPlayOn();
@@ -147,20 +151,35 @@ int main(void) {
 		Require(firstLaunch(nil, NO), "Netflix and Spotify have to play in the tab unless someone chose otherwise");
 		Require(firstLaunch(@[@"netflix.com", @"spotify.com", @"example.com"], NO), "adding a site isn't a choice against it");
 		Require(!firstLaunch(@[@"spotify.com"], NO), "someone who took Netflix off the list would get it anyway");
-		[defaults removeObjectForKey:ArcModSafariStreamingSitesKey];
+		[defaults removeObjectForKey:@"ArcModSafariStreamingSites"];
 		ArcModSettleFairPlay();
 		Require(!ArcModFairPlayOn(), "putting a site back mustn't turn it on");
 		Require(!firstLaunch(nil, YES), "someone who had switched off Safari's engine would get it anyway");
 		Require(firstLaunch(nil, NO), "a new install has to start with it on");
 		[defaults setBool:YES forKey:ArcModChromiumStreamingKey];
-		[defaults setObject:@[] forKey:ArcModSafariStreamingSitesKey];
+		[defaults setObject:@[] forKey:@"ArcModSafariStreamingSites"];
 		ArcModSettleFairPlay();
 		Require(ArcModFairPlayOn(), "a later change to Safari's engine turned it off");
 		[defaults setBool:NO forKey:ArcModFairPlayKey];
 		ArcModSettleFairPlay();
 		Require(!ArcModFairPlayOn(), "the switch can't turn it off");
-		for (NSString *key in @[ArcModFairPlayKey, ArcModChromiumStreamingKey, ArcModSafariStreamingSitesKey]) [defaults removeObjectForKey:key];
+		for (NSString *key in @[ArcModFairPlayKey, ArcModChromiumStreamingKey, @"ArcModSafariStreamingSites"]) [defaults removeObjectForKey:key];
 		puts("Safari streaming: Netflix and Spotify play in the tab unless someone chose otherwise.");
+
+		// A site that moved in an incognito window has moved with all of its pages.
+		TestTab *incognito = [TestTab new];
+		NSURL *(^page)(NSString *) = ^(NSString *host) { return [NSURL URLWithString:[NSString stringWithFormat:@"https://%@/", host]]; };
+		NSMutableDictionary *movedSites = ArcModIncognitoSessionOf(incognito, incognito).layers;
+		movedSites[@"example.com"] = @(ArcModLayerSafari);
+		Require(ArcModLayerOf(incognito, page(@"example.com")) == ArcModLayerSafari && ArcModLayerOf(incognito, page(@"watch.example.com")) == ArcModLayerSafari, "in an incognito window, a site that moved leaves its other pages behind");
+		Require(ArcModLayerOf(incognito, page(@"notexample.com")) == ArcModLayerTab && ArcModLayerOf(incognito, page(@"example.com.example.org")) == ArcModLayerTab, "another site moved along");
+		movedSites[@"watch.example.com"] = @(ArcModLayerTab);
+		Require(ArcModLayerOf(incognito, page(@"watch.example.com")) == ArcModLayerTab, "the closest name has to count");
+		originalReload = NoReload;
+		incognito.address = page(@"watch.example.com");
+		ArcModTryAgain(incognito);
+		Require(movedSites.count == 0, "Try Again on one of the site's pages doesn't start over");
+		puts("Safari streaming: in an incognito window, a site moves with all of its pages.");
 
 		NSSet *had = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @1], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
 		NSSet *has = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @9], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];

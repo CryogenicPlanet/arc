@@ -15,7 +15,7 @@ const run = (command: readonly string[]): void => {
 try {
   const test = join(scratch, name);
   run(["clang", "-arch", "arm64", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=13.0", "-framework", "AppKit", "-framework", "WebKit",
-    "-o", test, join(root, "mods/local/SafariStreaming.test.m")]);
+    "-o", test, join(root, "mods/local/SafariStreaming.test.m"), join(root, "mods/local/StreamingLayers.m")]);
   run([test]);
 } finally {
   rmSync(scratch, { recursive: true, force: true });

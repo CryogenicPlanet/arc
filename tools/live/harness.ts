@@ -213,7 +213,7 @@ export const inPersonalDownloads = (): ReadonlySet<string> | undefined => {
 // Keeps the test app away from the servers of Arc's own services.
 export const resolverRules = (): string => output(["/usr/libexec/PlistBuddy", "-c", "Print :ArcModHostResolverRules", join(app, "Contents/Info.plist")]);
 const running: { pid: number | undefined } = { pid: undefined }; // the test app that start() last started
-export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean>>; readonly opening?: readonly string[]; readonly googleUpdates?: boolean } = {}, tries = 3): Promise<void> => {
+export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean | string>>; readonly opening?: readonly string[]; readonly googleUpdates?: boolean } = {}, tries = 3): Promise<void> => {
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
   await takeTurn();
@@ -230,7 +230,7 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   }
   // Menu names differ between kinds of English.
   output(["defaults", "write", bundleId, "AppleLanguages", "-array", "en-US"]);
-  for (const [key, value] of Object.entries(options.settings ?? {})) output(["defaults", "write", bundleId, key, "-bool", value ? "YES" : "NO"]);
+  for (const [key, value] of Object.entries(options.settings ?? {})) output(["defaults", "write", bundleId, key, ...(typeof value === "string" ? [value] : ["-bool", value ? "YES" : "NO"])]); // text: a property list
   // After a crash, macOS asks whether to reopen the windows, and that alert keeps the browser from starting. `restore`
   // is for a start after quit(), where the open tab has to come back as it does in the everyday app.
   output(["defaults", "write", bundleId, "ApplePersistenceIgnoreState", "-bool", options.restore === true ? "NO" : "YES"]);

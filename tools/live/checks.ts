@@ -1055,25 +1055,8 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     await closeTab(page.target);
     return asked !== "entered" ? `the page was told: ${String(asked)}` : !full ? "the window isn't full screen" : !filled ? "the video doesn't fill the screen" : left === undefined ? "the window stayed full screen" : undefined;
   }), start);
-  // Netflix and Spotify play in Safari's engine over the tab (mods/local/SafariStreaming.m). The test page stands in for them.
-  await start({ settings: { ArcModStreamingTestSite: true } });
-  report(await watch("Netflix and Spotify open in Safari's engine inside the tab, and leave it for other sites", async () => {
-    const safari = async (): Promise<boolean> => ((await probe({ do: "views", match: "WKWebView" }))?.views as { width: number; height: number }[] | undefined ?? [])
-      .some((view) => view.width > 300 && view.height > 300);
-    const away = encodeURIComponent(`http://localhost:${new URL(site.url).port}/color/20c040`);
-    await tell(`tell front window to make new tab with properties {URL:"${site.url}/color/20c0a0?stream&safari=a020c0&to=${away}"}`);
-    if (await waitFor(async () => await safari() ? true : undefined, 15) === undefined) return "no Safari view over the tab";
-    // Safari's engine gets its own color, so this sees which engine is on top.
-    if (!await onScreen("a020c0", 0.5)) return "the Safari view isn't on top of the tab";
-    await probe({ do: "webkit", script: "document.getElementById('a').click()" });
-    if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after a link to another site";
-    if (!await onScreen("20c040", 0.5)) return "the other site doesn't show after the link";
-    await tell(`set URL of active tab of front window to "${site.url}/color/20c0a0?stream&safari=a020c0"`);
-    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 15) === undefined) return "the Safari view didn't come back for the site";
-    await tell(`set URL of active tab of front window to "${site.url}/color/20c040"`);
-    if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after the tab went to another site";
-    return await onScreen("20c040", 0.5) ? undefined : "the other site doesn't show after the Safari view left";
-  }));
+  // Safari's engine over the tab (mods/local/SafariStreaming.m). The test page stands in for Netflix.
+  await start({ settings: { ArcModFairPlay: false, ArcModStreamingTestSite: true } });
   const stream = `${site.url}/color/20c0a0?stream&safari=a020c0`;
   const sheet = async (): Promise<Window | undefined> => (await windows()).find((window) => window.sheet && /Alert/.test(window.class));
   const sheetGone = async (): Promise<boolean> => await waitFor(async () => await sheet() === undefined ? true : undefined, 5) === true;
@@ -1158,7 +1141,7 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
   };
   // Up to v0.2.5 it went on playing with no window, if it was the only tab in its Space and had been left and come back.
   // With another tab in the Space it ended.
-  await start({ settings: { ArcModStreamingTestSite: true } });
+  await start({ settings: { ArcModFairPlay: false, ArcModStreamingTestSite: true } });
   report(await watch("a page in Safari's engine ends with its tab, with its sound, also if no other tab is left", async () => {
     if (!await safariPage("&only")) return "no Safari view over the tab";
     if (!await playTone()) return "the page's tone didn't start, so this checked nothing";
@@ -1173,7 +1156,7 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     return left === undefined ? undefined : `the closed page goes on ${left} with no window`;
   }));
   // Up to v0.2.4 the logins of a deleted profile stayed on disk. Arc's settings make the same engine call.
-  await start({ settings: { ArcModStreamingTestSite: true } });
+  await start({ settings: { ArcModFairPlay: false, ArcModStreamingTestSite: true } });
   type Logins = { readonly exists: boolean; readonly login: boolean; readonly profiles: readonly unknown[] };
   const made = await probe({ do: "safariData", step: "make" });
   const profile = made?.old !== undefined ? undefined : await waitFor(async () => { const name = (await probe({ do: "safariData", step: "state" }))?.profile; return typeof name === "string" && name !== "" ? name : undefined; }, 15);
@@ -1269,7 +1252,7 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
   const stores = { first: crypto.randomUUID().toUpperCase(), second: crypto.randomUUID().toUpperCase() };
   if (made?.old === undefined) {
     // Two profiles that used Safari's engine in an earlier session. The app hasn't opened their data yet.
-    await start({ settings: { ArcModStreamingTestSite: true } });
+    await start({ settings: { ArcModFairPlay: false, ArcModStreamingTestSite: true } });
     await quit();
     output(["defaults", "write", bundleId, "ArcModSafariStreamingStores", "-dict", "Profile 1", stores.second]);
     output(["defaults", "write", bundleId, "ArcModSafariStreamingStore", stores.first]);
@@ -1382,59 +1365,6 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     return output(["defaults", "read", bundleId, "ArcModSafariStreamingClearing"]).includes("Profile 1") ? "it will be deleted again at every launch" : undefined;
   }));
   await start();
-  const offer = async (seconds: number): Promise<Window | undefined> =>
-    await waitFor(async () => (await windows()).find((window) => /Alert|Sheet/.test(window.class) && window.title === ""), seconds);
-  const drm = async (mode: string, path = "drm"): Promise<string | undefined> => {
-    const page = await openTab(`${site.url}/${path}?mode=${mode}`);
-    const outcome = await waitFor(async () => { const now = await page.evaluate("window.outcome"); return typeof now === "string" ? now : undefined; }, 10);
-    page.close();
-    return outcome === "done" ? undefined : `the ${mode} page didn't finish: ${outcome ?? "no answer"}`;
-  };
-  report(await watch("protected media that plays, is skipped or isn't used by a player gets no offer of Safari's engine", async () => {
-    for (const mode of ["plays", "skip", "unused", "qualities"]) {
-      const broken = await drm(mode);
-      if (broken !== undefined) return broken;
-      if (await offer(5) !== undefined) return `the ${mode} page was offered Safari's engine`;
-    }
-    const embed = await drm("refuse", "embed");
-    if (embed !== undefined) return embed;
-    return await offer(8) === undefined ? undefined : "a page was offered Safari's engine because an embed from another site failed";
-  }));
-  report(await watch("a site whose protected media is refused is offered Safari's engine, and joins the list", async () => {
-    const broken = await drm("refuse");
-    if (broken !== undefined) return broken;
-    if (await offer(8) === undefined) return "no offer after the license was refused";
-    const pressed = await probe({ do: "button", window: "", title: "Use Safari's Engine" });
-    if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Use Safari's Engine button";
-    if (!await onScreen("a020c0", 0.5)) return "the page isn't in Safari's engine after accepting";
-    const sites = output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]);
-    return sites.includes("127.0.0.1") ? undefined : `the site wasn't added to the list: ${sites.replace(/\s+/g, " ")}`;
-  }));
-  await start();
-  report(await watch("a site whose player gives up on its licenses is offered Safari's engine", async () =>
-    await drm("leave") ?? (await offer(8) === undefined ? "no offer after three licenses never came" : undefined)));
-  await start({ settings: { ArcModStreamingTestService: true } });
-  report(await watch("a streaming service whose license is refused moves to Safari's engine by itself, signed in", async () => {
-    safariCookies.last = "";
-    const broken = await drm("refuse");
-    if (broken !== undefined) return broken;
-    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 25) === undefined) return "the page didn't move to Safari's engine";
-    if (await offer(1) !== undefined) return "it asked, although the site is a known service";
-    if (!output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]).includes("127.0.0.1")) return "the service isn't on the list";
-    return safariCookies.last.includes("session=chromium") && safariCookies.last.includes("kept=yes") ? undefined : `Safari's engine sent these cookies: "${safariCookies.last}"`;
-  }));
-  await start({ settings: { ArcModStreamingTestService: true } });
-  // A slow connection or an ended sign-in looks the same.
-  report(await watch("a streaming service that just gets no license asks, and doesn't move by itself", async () =>
-    await drm("silent") ?? (await offer(18) === undefined ? "no offer" : await onScreen("a020c0", 0.5) ? "it moved without asking" : undefined)));
-  await start({ settings: { ArcModStreamingTestService: true } });
-  report(await watch("a streaming service that has played before asks, and doesn't move by itself", async () => {
-    const broken = await drm("plays") ?? await drm("later");
-    if (broken !== undefined) return broken;
-    if (await offer(8) === undefined) return "no offer";
-    return output(["defaults", "read", bundleId, "ArcModSafariStreamingSites"]).includes("127.0.0.1") ? "it moved without asking" : undefined;
-  }));
-  await start();
   // DRM video (Netflix, Spotify and others) needs Chromium's Widevine module, which only Google-branded builds have
   // unless the engine is built with enable_widevine. Chromium downloads the module itself; the build has to list it.
   await steadily(report, await watch("protected video: the Widevine module is part of the engine", async () => {
@@ -1470,6 +1400,133 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     const back = await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 8);
     return back === true ? undefined : "no window opened";
   }), start);
+} };
+
+const protectedMedia: Group = { name: "protected media", run: async (site, report) => {
+  await start();
+  const offer = async (seconds: number): Promise<Window | undefined> =>
+    await waitFor(async () => (await windows()).find((window) => /Alert|Sheet/.test(window.class) && window.title === ""), seconds);
+  // What ArcMod keeps about the test site (mods/local/StreamingLayers.m).
+  const record = (): string => /"127\.0\.0\.1" *= *\{([^}]*)\}/.exec(output(["defaults", "read", bundleId, "ArcModStreamingServices"]))?.[1]?.replace(/\s+/g, " ") ?? "nothing";
+  const drm = async (mode: string, path = "drm"): Promise<string | undefined> => {
+    const page = await openTab(`${site.url}/${path}?mode=${mode}`);
+    const outcome = await waitFor(async () => { const now = await page.evaluate("window.outcome"); return typeof now === "string" ? now : undefined; }, 10);
+    page.close();
+    return outcome === "done" ? undefined : `the ${mode} page didn't finish: ${outcome ?? "no answer"}`;
+  };
+  report(await watch("a site whose protected media is refused is offered Safari's engine, and stays there", async () => {
+    const broken = await drm("refuse");
+    if (broken !== undefined) return broken;
+    if (await offer(8) === undefined) return "no offer after the license was refused";
+    const pressed = await probe({ do: "button", window: "", title: "Use Safari's Engine" });
+    if (pressed?.pressed !== true && pressed?.pressed !== 1) return "the offer has no Use Safari's Engine button";
+    if (!await onScreen("a020c0", 0.5)) return "the page isn't in Safari's engine after accepting";
+    const kept = record();
+    return /layer = safari/.test(kept) && /why = picked/.test(kept) ? undefined : `the answer wasn't kept: ${kept}`;
+  }));
+  await start();
+  report(await watch("protected media that plays, is skipped or isn't used by a player gets no offer of Safari's engine", async () => {
+    for (const mode of ["plays", "skip", "unused", "qualities"]) {
+      const broken = await drm(mode);
+      if (broken !== undefined) return broken;
+      if (await offer(5) !== undefined) return `the ${mode} page was offered Safari's engine`;
+    }
+    const embed = await drm("refuse", "embed");
+    if (embed !== undefined) return embed;
+    return await offer(8) === undefined ? undefined : "a page was offered Safari's engine because an embed from another site failed";
+  }));
+  await start();
+  report(await watch("a site whose player gives up on its licenses is offered Safari's engine", async () =>
+    await drm("leave") ?? (await offer(8) === undefined ? "no offer after three licenses never came" : undefined)));
+  await start({ settings: { ArcModStreamingTestService: true } });
+  report(await watch("a streaming service whose license is refused moves to Safari's engine by itself, signed in", async () => {
+    safariCookies.last = "";
+    const broken = await drm("refuse");
+    if (broken !== undefined) return broken;
+    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 25) === undefined) return "the page didn't move to Safari's engine";
+    if (await offer(1) !== undefined) return "it asked, although the site is a known service";
+    const kept = record();
+    if (!/layer = safari/.test(kept) || !/why = refused/.test(kept)) return `it isn't remembered: ${kept}`;
+    return safariCookies.last.includes("session=chromium") && safariCookies.last.includes("kept=yes") ? undefined : `Safari's engine sent these cookies: "${safariCookies.last}"`;
+  }));
+  await start({ settings: { ArcModStreamingTestService: true } });
+  report(await watch("in an incognito window a refused service moves too, and nothing about it is saved", async () => {
+    await probe({ do: "press", item: "File > New Incognito Window" });
+    await Bun.sleep(2500);
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/drm?mode=refuse"}`);
+    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 25) === undefined) return "the page didn't move to Safari's engine";
+    const kept = record();
+    return kept === "nothing" ? undefined : `it was saved: ${kept}`;
+  }));
+  await start();
+  report(await watch("in an incognito window the answer to the offer moves the site, and isn't saved", async () => {
+    await probe({ do: "press", item: "File > New Incognito Window" });
+    await Bun.sleep(2500);
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/drm?mode=refuse"}`);
+    if (await offer(15) === undefined) return "no offer after the license was refused";
+    await probe({ do: "button", window: "", title: "Use Safari's Engine" });
+    if (!await onScreen("a020c0", 0.5)) return "the page isn't in Safari's engine after accepting";
+    const kept = record();
+    return kept === "nothing" ? undefined : `it was saved: ${kept}`;
+  }));
+  await start({ settings: { ArcModStreamingTestService: true } });
+  report(await watch("a choice in Settings replaces where an incognito tab had moved", async () => {
+    await probe({ do: "press", item: "File > New Incognito Window" });
+    await Bun.sleep(2500);
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/drm?mode=refuse"}`);
+    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 25) === undefined) return "the page didn't move to Safari's engine";
+    await probe({ do: "pick way", service: "127.0.0.1", way: 1 });
+    const shown = async (): Promise<boolean> => ((await probe({ do: "views", match: "ArcModStreamView" }))?.views as unknown[] | undefined ?? []).length > 0;
+    if (await waitFor(async () => await shown() ? undefined : true, 6) === undefined) return "it stayed in Safari's engine after the normal tab was picked";
+    // The normal tab is refused again. What someone picked is only left when they say so.
+    if (await offer(15) === undefined) return "no offer after the license was refused again";
+    return await shown() ? "it moved back by itself" : undefined;
+  }));
+  await start({ settings: { ArcModStreamingTestService: true } });
+  report(await watch("yes to a tab's question moves it, also if another tab has moved the service meanwhile", async () => {
+    const shown = async (): Promise<number> => ((await probe({ do: "views", match: "ArcModStreamView" }))?.views as unknown[] | undefined ?? []).length;
+    const asking = await openTab(`${site.url}/drm?mode=leave`);
+    if (await offer(10) === undefined) return "no offer after three licenses never came";
+    const refused = await openTab(`${site.url}/drm?mode=refuse`);
+    if (await waitFor(async () => /why = refused/.test(record()) ? true : undefined, 12) === undefined) return `the second tab didn't move the service: ${record()}`;
+    await probe({ do: "button", window: "", title: "Use Safari's Engine" });
+    await Bun.sleep(1500);
+    if (await offer(1) !== undefined) return "it says that nothing worked";
+    await closeTab(refused.target);
+    const moved = await waitFor(async () => await shown() > 0 && await onScreen("a020c0", 0.5) ? true : undefined, 10);
+    const kept = record(); await closeTab(asking.target);
+    return moved === undefined ? "the tab isn't in Safari's engine after a yes" : /why = picked/.test(kept) ? undefined : `the answer wasn't kept: ${kept}`;
+  }));
+  await start({ settings: { ArcModStreamingTestService: true } });
+  // A slow connection or an ended sign-in looks the same.
+  report(await watch("a streaming service that just gets no license asks, and doesn't move by itself", async () =>
+    await drm("silent") ?? (await offer(18) === undefined ? "no offer" : await onScreen("a020c0", 0.5) ? "it moved without asking" : undefined)));
+  await start({ settings: { ArcModStreamingTestService: true } });
+  report(await watch("a streaming service that has played before asks, and doesn't move by itself", async () => {
+    const broken = await drm("plays") ?? await drm("later");
+    if (broken !== undefined) return broken;
+    if (await offer(8) === undefined) return "no offer";
+    return /layer = safari/.test(record()) ? "it moved without asking" : undefined;
+  }));
+  // Netflix and Spotify play in Safari's engine over the tab (mods/local/SafariStreaming.m). The test page stands in for them.
+  await start({ settings: { ArcModFairPlay: false, ArcModStreamingTestSite: true } });
+  report(await watch("Netflix and Spotify open in Safari's engine inside the tab, and leave it for other sites", async () => {
+    const safari = async (): Promise<boolean> => ((await probe({ do: "views", match: "WKWebView" }))?.views as { width: number; height: number }[] | undefined ?? [])
+      .some((view) => view.width > 300 && view.height > 300);
+    const away = encodeURIComponent(`http://localhost:${new URL(site.url).port}/color/20c040`);
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/color/20c0a0?stream&safari=a020c0&to=${away}"}`);
+    if (await waitFor(async () => await safari() ? true : undefined, 15) === undefined) return "no Safari view over the tab";
+    // Safari's engine gets its own color, so this sees which engine is on top.
+    if (!await onScreen("a020c0", 0.5)) return "the Safari view isn't on top of the tab";
+    await probe({ do: "webkit", script: "document.getElementById('a').click()" });
+    if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after a link to another site";
+    if (!await onScreen("20c040", 0.5)) return "the other site doesn't show after the link";
+    await tell(`set URL of active tab of front window to "${site.url}/color/20c0a0?stream&safari=a020c0"`);
+    if (await waitFor(async () => await onScreen("a020c0", 0.5) ? true : undefined, 15) === undefined) return "the Safari view didn't come back for the site";
+    await tell(`set URL of active tab of front window to "${site.url}/color/20c040"`);
+    if (await waitFor(async () => await safari() ? undefined : true, 10) === undefined) return "the Safari view stayed after the tab went to another site";
+    return await onScreen("20c040", 0.5) ? undefined : "the other site doesn't show after the Safari view left";
+  }));
 } };
 
 // FairPlay plays in a window of the engine's far off the screen. Nothing may take it for one of the app's windows.
@@ -3527,7 +3584,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, littleArcKeeps, agentPages, developerTools, playwrightTools, arcmodCommand, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
+export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, littleArcKeeps, agentPages, developerTools, playwrightTools, arcmodCommand, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

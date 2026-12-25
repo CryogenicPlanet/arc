@@ -1521,6 +1521,50 @@ static NSButton *ArcModSettingsButton(NSString *title, SEL action, BOOL enabled)
 	return button;
 }
 
+// How a service plays: automatic, or one way picked by hand.
+static NSView *ArcModServiceRow(NSString *service) {
+	BOOL listed = [ArcModFairPlayServices() containsObject:service];
+	ArcModServiceState *state = [ArcModLayers() stateOf:service fairPlay:listed safari:ArcModSafariStreamingOn()];
+	NSString *way = state.layer == ArcModLayerFairPlay ? @"in the normal tab, as Safari" : state.layer == ArcModLayerSafari ? @"in Safari's engine, with its own sign-in" : @"in the normal tab";
+	NSPopUpButton *menu = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+	menu.menu.autoenablesItems = NO;
+	void (^add)(ArcModLayer, BOOL) = ^(ArcModLayer layer, BOOL enabled) {
+		[menu addItemWithTitle:ArcModLayerTitle(layer)];
+		menu.lastItem.tag = layer;
+		menu.lastItem.enabled = enabled;
+	};
+	add(ArcModLayerNone, YES);
+	add(ArcModLayerTab, YES);
+	if (listed) add(ArcModLayerFairPlay, YES);
+	add(ArcModLayerSafari, ArcModSafariStreamingOn());
+	[menu selectItemWithTag:state.why == ArcModLayerPicked ? state.layer : ArcModLayerNone];
+	menu.identifier = service;
+	menu.target = gSettingsTarget;
+	menu.action = @selector(pickLayer:);
+	menu.enabled = ArcModSafariStreamingAvailable();
+	menu.accessibilityLabel = ArcModServiceTitle(service);
+	return ArcModSettingsRow(ArcModServiceTitle(service), [NSString stringWithFormat:@"Plays %@.%@", way, state.why == ArcModLayerRefused ? @" It didn't start playing in the normal tab." : @""], menu);
+}
+
+static NSView *ArcModStreamingRows(void) {
+	NSMutableArray<NSView *> *rows = [NSMutableArray arrayWithArray:@[
+		ArcModSettingsRow(@"Use Safari's engine for protected video and music", !ArcModSafariStreamingAvailable()
+			? @"Only for Arc Engine. Arc's own engine plays them itself."
+			: @"Netflix, Spotify and some others may only play in browsers Google has signed. Safari's engine plays them with Apple's protection, inside the tab. It has its own sign-in, and your extensions don't run there.",
+			ArcModSettingsSwitch(ArcModSafariStreamingOn(), @selector(setSafariStreaming:), ArcModSafariStreamingAvailable())),
+		ArcModSettingsRow(@"Play Netflix and Spotify in the tab itself (beta)", !ArcModFairPlayAvailable()
+			? @"Needs macOS 14 and Arc Engine."
+			: @"Apple's protection plays inside the normal tab, with your extensions. Both sites see Safari there, so they may ask you to sign in again. Takes effect when you reopen ArcMod.",
+			ArcModSettingsSwitch(ArcModFairPlayOn() && ArcModFairPlayAvailable(), @selector(setFairPlay:), ArcModFairPlayAvailable())),
+	]];
+	for (NSString *service in ArcModLayers().services) [rows addObject:ArcModServiceRow(service)];
+	NSStackView *buttons = [NSStackView stackViewWithViews:@[ArcModSettingsButton(@"Add a Site…", @selector(addStreamingSite:), ArcModSafariStreamingAvailable()),
+		ArcModSettingsButton(@"Reset", @selector(resetStreamingSites:), ArcModSafariStreamingAvailable())]];
+	buttons.spacing = 6;
+	[rows addObject:ArcModSettingsRow(@"Other sites", @"They start in the normal tab. If one doesn't start playing, ArcMod asks before it uses Safari's engine; only a few known video and music services move by themselves. Open tabs follow when you reload them. Reset removes the choices you made here.", buttons)];
+	return ArcModSettingsGroup(rows);
+}
+
 static NSView *ArcModBuildSettingsPane(void) {
 	BOOL agent = ArcModAgentSession().length > 0;
 	NSTextField *name = [NSTextField textFieldWithString:ArcModAppName()];
@@ -1560,18 +1604,7 @@ static NSView *ArcModBuildSettingsPane(void) {
 				ArcModSettingsSwitch(ArcModTidyTitlesOn(), @selector(setTidyTitles:), (ArcModTidyTabsAvailable() && tidyProvider) || ArcModTidyTitlesOn())),
 		]),
 		ArcModSettingsLabel(@"Video and music", 13, NSFontWeightSemibold, NSColor.labelColor),
-		ArcModSettingsGroup(@[
-			ArcModSettingsRow(@"Play Netflix and Spotify with Safari's engine", !ArcModSafariStreamingAvailable()
-				? @"Only for Arc Engine. Arc's own engine plays them itself."
-				: @"They only play protected video and music in browsers Google has signed. In Safari's engine, Apple's protection plays them. Other video and music services move there if they fail to play. Your extensions don't run on these sites.",
-				ArcModSettingsSwitch(ArcModSafariStreamingOn(), @selector(setSafariStreaming:), ArcModSafariStreamingAvailable())),
-			ArcModSettingsRow(@"Play Netflix and Spotify in the tab itself (beta)", !ArcModFairPlayAvailable()
-				? @"Needs macOS 14 and Arc Engine."
-				: @"Apple's protection plays inside the normal tab, with your extensions. Both sites see Safari there, so they may ask you to sign in again. Takes effect when you reopen ArcMod.",
-				ArcModSettingsSwitch(ArcModFairPlayOn() && ArcModFairPlayAvailable(), @selector(setFairPlay:), ArcModFairPlayAvailable())),
-			ArcModSettingsRow(@"Sites", [ArcModSafariStreamingSites() componentsJoinedByString:@", "],
-				ArcModSettingsButton(@"Edit…", @selector(editStreamingSites:), ArcModSafariStreamingAvailable())),
-		]),
+		ArcModStreamingRows(),
 		ArcModSettingsLabel(@"Agents", 13, NSFontWeightSemibold, NSColor.labelColor),
 		ArcModSettingsGroup(@[
 			ArcModSettingsRow(@"Agent browser tools", @"Lets coding agents such as Claude work in tabs of their own here, after you choose Allow, or in a separate ArcMod in the background. They can't see your tabs. Turning this off closes theirs.",
@@ -1680,34 +1713,35 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 - (void)setOneLittleArc:(NSSwitch *)sender { ArcModSetOneLittleArc(sender.state == NSControlStateValueOn); }
 - (void)setTidyTabs:(NSSwitch *)sender { ArcModSetTidyTabsOn(sender.state == NSControlStateValueOn); }
 - (void)setFairPlay:(NSSwitch *)sender { [NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:ArcModFairPlayKey]; }
-- (void)setSafariStreaming:(NSSwitch *)sender { ArcModSetSafariStreamingOn(sender.state == NSControlStateValueOn); }
-- (void)editStreamingSites:(id)sender {
+- (void)setSafariStreaming:(NSSwitch *)sender {
+	ArcModSetSafariStreamingOn(sender.state == NSControlStateValueOn);
+	dispatch_async(dispatch_get_main_queue(), ^{ ArcModRefreshSettingsPane(); }); // the services' menus follow this
+}
+- (void)pickLayer:(NSPopUpButton *)sender {
+	ArcModPickLayer(sender.selectedTag, sender.identifier);
+	dispatch_async(dispatch_get_main_queue(), ^{ ArcModRefreshSettingsPane(); });
+}
+- (void)resetStreamingSites:(id)sender {
+	(void)sender;
+	ArcModResetStreaming();
+	ArcModRefreshSettingsPane();
+}
+- (void)addStreamingSite:(id)sender {
 	(void)sender;
 	NSAlert *alert = [NSAlert new];
-	alert.messageText = @"Sites that play in Safari's engine";
-	alert.informativeText = @"One site per line (or separated by commas), like disneyplus.com. Its subdomains count too.";
-	NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 300, 140)];
-	scroll.hasVerticalScroller = YES;
-	scroll.borderType = NSBezelBorder;
-	NSTextView *text = [[NSTextView alloc] initWithFrame:scroll.bounds];
-	text.font = [NSFont systemFontOfSize:NSFont.systemFontSize];
-	text.richText = NO;
-	text.automaticSpellingCorrectionEnabled = NO;
-	text.automaticTextReplacementEnabled = NO;
-	text.string = [[ArcModSafariStreamingSites() componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
-	text.autoresizingMask = NSViewWidthSizable;
-	scroll.documentView = text;
-	alert.accessoryView = scroll;
-	[alert addButtonWithTitle:@"Save"];
+	alert.messageText = @"Play a site in Safari's engine";
+	alert.informativeText = @"A site like disneyplus.com. Its subdomains count too.";
+	NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
+	field.placeholderString = @"example.com";
+	alert.accessoryView = field;
+	[alert addButtonWithTitle:@"Add"];
 	[alert addButtonWithTitle:@"Cancel"];
-	[alert addButtonWithTitle:@"Reset"];
-	alert.window.initialFirstResponder = text;
-	NSModalResponse answer = [alert runModal];
-	NSArray<NSString *> *rejected = answer == NSAlertFirstButtonReturn ? ArcModSetSafariStreamingSites(text.string) : @[];
-	if (answer == NSAlertThirdButtonReturn) ArcModResetSafariStreamingSites();
+	alert.window.initialFirstResponder = field;
+	if ([alert runModal] != NSAlertFirstButtonReturn) return;
+	NSString *site = ArcModStreamingSiteFrom(field.stringValue);
+	if (site) ArcModPickLayer(ArcModLayerSafari, site);
+	else ArcModAlert(@"That isn't a site", @"A site looks like disneyplus.com.");
 	ArcModRefreshSettingsPane();
-	if (rejected.count)
-		ArcModAlert(@"Some entries aren't sites", [NSString stringWithFormat:@"These were left out: %@. A site looks like netflix.com.", [rejected componentsJoinedByString:@", "]]);
 }
 - (void)setTidyTitles:(NSSwitch *)sender { ArcModSetTidyTitlesOn(sender.state == NSControlStateValueOn); }
 - (void)setAgentTools:(NSSwitch *)sender { ArcModSetAgentToolsOn(sender.state == NSControlStateValueOn); }
