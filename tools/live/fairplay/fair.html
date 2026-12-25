@@ -7,6 +7,9 @@ const q=new URLSearchParams(location.search),v=document.getElementById('v');
 const S=window.S={log:[],keys:[],spc:0,ckc:0,events:[]};
 const note=(...a)=>S.log.push(a.map(String).join(' '));
 for(const e of['playing','pause','waiting','seeking','seeked','ended','error','encrypted','loadedmetadata','stalled','ratechange','volumechange'])v.addEventListener(e,()=>{S.events.push(e);if(e==='error')note('error',v.error&&v.error.code,v.error&&v.error.message)});
+// Tells run.ts when the license server doesn't answer, which says nothing about the browser.
+const askServer=async options=>{try{const r=await fetch('https://drm-fairplay-licensing.axprod.net/AcquireLicense',{...options,signal:AbortSignal.timeout(8000)});if(r.status>=500)throw Error('the server answered '+r.status);return r}
+ catch(x){note('no answer from the license server',x);fetch('/echo?no-license-server');throw x}};
 const boxes=(b,at=0,end=b.length)=>{const d=new DataView(b.buffer,b.byteOffset),out=[];while(at+8<=end){let n=d.getUint32(at),t=String.fromCharCode(...b.subarray(at+4,at+8));if(n<8)break;out.push({t,at,n,whole:at+n<=end});at+=n}return out};
 const find=(b,path,at=0,end=b.length)=>{for(const x of boxes(b,at,end))if(x.t===path[0]){if(path.length===1)return x;const skip=x.t==='stsd'?16:x.t==='encv'?86:x.t==='enca'?36:8;return find(b,path.slice(1),x.at+skip,x.at+x.n)}};
 const b64=a=>btoa(String.fromCharCode(...a));
@@ -23,7 +26,7 @@ async function keys(videoInit,mode){
  const session=async(kidOver,keysOver)=>{const s=S.session=(keysOver||mk).createSession();S.messages=0;
  // For cenc data WebKit's message is a JSON list with one request per key, and it wants the answers back the same way.
  const ask=async body=>{const token=(await(await fetch('/vectors/token.txt')).text()).trim();
-  const r=await fetch('https://drm-fairplay-licensing.axprod.net/AcquireLicense',{method:'POST',headers:{'X-AxDRM-Message':q.has('refuse')&&!(q.get('refuse')==='once'&&S.tries>1)?'x':token,'content-type':'application/octet-stream'},body});
+  const r=await askServer({method:'POST',headers:{'X-AxDRM-Message':q.has('refuse')&&!(q.get('refuse')==='once'&&S.tries>1)?'x':token,'content-type':'application/octet-stream'},body});
   note('license',r.status);const c=new Uint8Array(await r.arrayBuffer());S.ckc=c.byteLength;if(!r.ok&&q.get('refuse')!=='pass')throw Error('refused');
   // A license that WebKit itself refuses: the server's refusal can be empty.
   return r.ok?c:crypto.getRandomValues(new Uint8Array(900))};

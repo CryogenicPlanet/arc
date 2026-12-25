@@ -7,6 +7,7 @@
 import { attach, cleanUp, closeTab, logged, openTab, output, pixels, probe, quit, start, stop, targets, tell, waitFor, watch, windows, isRecord, type Page, type Target } from "../harness";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import type { Result } from "../results";
 import { seen, serve } from "./server";
 
 const port = 8931;
@@ -25,13 +26,22 @@ const on = ["--enable-features=ArcFairPlay:test_site/127.0.0.1", "--vmodule=webk
 const sounds = [...on, "--autoplay-policy=no-user-gesture-required"];
 const json = (value: unknown): string => JSON.stringify(value);
 const say = (name: string, value: unknown): void => console.log(`     ${name}: ${typeof value === "string" ? value : json(value)}`);
-const failed: string[] = [];
+const failed: string[] = [], untested: string[] = [];
+// The pages say when Axinom's server didn't answer them. If it doesn't answer here either, the check says nothing about the app.
+const licenseServer = "https://drm-fairplay-licensing.axprod.net/AcquireLicense";
+const serverAnswers = async (): Promise<boolean> => await fetch(licenseServer, { method: "POST", signal: AbortSignal.timeout(8000) }).then((answer) => answer.status < 500, () => false);
 // ARCMOD_ONLY="part of a name|another": only those checks.
 const only = (process.env.ARCMOD_ONLY ?? "").split("|").filter(Boolean);
 const step = async (name: string, run: () => Promise<string | undefined>): Promise<void> => {
   if (only.length > 0 && !only.some((part) => name.includes(part))) return;
-  const result = await watch(name, run);
-  if (result.outcome !== "pass") failed.push(name);
+  const from = seen.length;
+  const ran = await watch(name, run);
+  const unanswered = ["pass", "wrong"].includes(ran.outcome) && seen.slice(from).some((r) => r.path === "/echo?no-license-server");
+  const result: Result = !unanswered ? ran
+    : !await serverAnswers() ? { ...ran, outcome: "untested", detail: "the license server didn't answer" }
+    : ran.outcome === "pass" ? ran
+    : { ...ran, detail: `${ran.detail}; the page got no answer from the license server, but this program did` };
+  if (result.outcome === "untested") untested.push(name); else if (result.outcome !== "pass") failed.push(name);
   console.log(`${result.outcome === "pass" ? "  ok  " : result.outcome.toUpperCase().padEnd(6)} ${name}${result.detail === "" ? "" : ` — ${result.detail}`}`);
 };
 type State = { t: number; paused: boolean; ready: number; w: number; h: number; frames: number; dropped: number; keys: string[]; spc: number; ckc: number; err: string | null; log: string[]; events: string[] };
@@ -889,5 +899,5 @@ try {
   await stop();
   await cleanUp();
 }
-console.log(failed.length === 0 ? "\nall passed" : `\n${failed.length} failed`);
-process.exit(failed.length === 0 ? 0 : 1);
+console.log(failed.length + untested.length === 0 ? "\nall passed" : `\n${failed.length} failed, ${untested.length} not tested`);
+process.exit(failed.length > 0 ? 1 : untested.length > 0 ? 2 : 0);

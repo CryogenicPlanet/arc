@@ -24,11 +24,14 @@ function element(){el=document.createElement('video');el.volume=.03;S.element=(S
 function attach(keys){if(el.readyState>=1){el.webkitSetMediaKeys(keys);return}const set=()=>{el.removeEventListener('loadedmetadata',set);el.webkitSetMediaKeys(keys)};if(wanted)el.removeEventListener('loadedmetadata',wanted);wanted=set;el.addEventListener('loadedmetadata',set)}
 let mediaKeys=null;
 const keySessions=[];
+// Tells run.ts when the license server doesn't answer, which says nothing about the browser.
+const askServer=async options=>{try{const r=await fetch('https://drm-fairplay-licensing.axprod.net/AcquireLicense',{...options,signal:AbortSignal.timeout(8000)});if(r.status>=500)throw Error('the server answered '+r.status);return r}
+ catch(x){note('no answer from the license server',x);fetch('/echo?no-license-server');throw x}};
 // Spotify's player answers the first request of a track and stops listening. ?again: answers each.
 async function needKey(event,keys){if(keys.asked){note('asked again');if(!q.has('again'))return}keys.asked=true;const{token,cert}=await files,init=new Uint8Array(event.initData),id=utf16(SKD.slice(6).split(':')[0]);
  const session=keys.createSession('audio/mp4',join(init,u32(id.length),id,u32(cert.length),cert),null);keySessions.push(session);S.sessions++;
  session.addEventListener('webkitkeymessage',async e=>{if(S.answer==='never')return;
-  const r=await fetch('https://drm-fairplay-licensing.axprod.net/AcquireLicense',{method:'POST',headers:{'X-AxDRM-Message':token,'content-type':'application/octet-stream'},body:e.message});note('license',r.status);
+  const r=await askServer({method:'POST',headers:{'X-AxDRM-Message':token,'content-type':'application/octet-stream'},body:e.message});note('license',r.status);
   session.update(S.answer==='bad'?crypto.getRandomValues(new Uint8Array(900)):new Uint8Array(await r.arrayBuffer()))});
  session.addEventListener('webkitkeyadded',()=>{S.keys++});session.addEventListener('webkitkeyerror',()=>note('key error'))}
 async function start(text){if(address)URL.revokeObjectURL(address);address=URL.createObjectURL(new Blob([text],{type:TYPE}));
