@@ -453,15 +453,26 @@ static NSDictionary *answer(NSDictionary *request) {
   if (fromEngineProbe) return fromEngineProbe;
   NSDictionary *entry = entryAnswer(request);
   if (entry) return entry;
+  // "covered": how much of the window's content is behind its title bar.
   if ([action isEqual:@"windows"]) {
     NSMutableArray *windows = [NSMutableArray new];
     for (NSWindow *window in NSApp.windows) {
       if (!window.visible || window.frame.size.width < 20 || window.alphaValue == 0) continue;
       [windows addObject:@{@"number": @(window.windowNumber), @"class": NSStringFromClass(window.class), @"title": window.title ?: @"",
         @"x": @(window.frame.origin.x), @"y": @(window.frame.origin.y), @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"parent": @(window.sheetParent.windowNumber), @"attached": @(window.sheetParent != nil || window.parentWindow != nil),
-        @"fullScreen": @((window.styleMask & NSWindowStyleMaskFullScreen) != 0)}];
+        @"fullScreen": @((window.styleMask & NSWindowStyleMaskFullScreen) != 0),
+        @"covered": @(window.titlebarAppearsTransparent ? 0 : NSMaxY(window.contentView.frame) - NSMaxY(window.contentLayoutRect))}];
     }
     return @{@"windows": windows};
+  }
+  // Each screen without its menu bar and Dock, in the coordinates of "windows".
+  if ([action isEqual:@"screens"]) {
+    NSMutableArray *screens = [NSMutableArray new];
+    for (NSScreen *screen in NSScreen.screens) {
+      NSRect area = screen.visibleFrame;
+      [screens addObject:@{@"x": @(area.origin.x), @"y": @(area.origin.y), @"width": @(area.size.width), @"height": @(area.size.height)}];
+    }
+    return @{@"screens": screens};
   }
   // How many windows macOS takes the app to have: AppKit's own answers (Dock clicks, quitting after the last window), the
   // Window menu, and the ones that apps which share windows would list.
@@ -801,6 +812,10 @@ static NSDictionary *answer(NSDictionary *request) {
       [window miniaturize:nil];
       return @{@"number": @(window.windowNumber)};
     }
+  }
+  if ([action isEqual:@"restore"]) {
+    for (NSWindow *window in NSApp.windows) if (window.miniaturized) [window deminiaturize:nil];
+    return @{@"restored": @YES};
   }
   if ([action isEqual:@"savePanel"]) [[NSSavePanel savePanel] beginSheetModalForWindow:browserWindow() completionHandler:^(__unused NSModalResponse answer) {}];
   if ([action isEqual:@"dismiss"]) dismissDialogs();

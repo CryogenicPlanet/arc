@@ -7,7 +7,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { startAgent, type TestAgent } from "../arcmod-fixture";
 import { connect } from "../playwright-arcmod";
 import type { Json as Message } from "../tab-proxy";
-import { addSpace, appSaid, arcsOwnEngine, attach, browserPage, bundleId, chromeWindows, closeTab, downloads, endColorPickers, engineId, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
+import { addSpace, appSaid, arcsOwnEngine, attach, browserPage, bundleId, chromeWindows, closeTab, downloads, endColorPickers, engineId, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, scratch, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
 import { callbackGroups } from "./callback-checks";
 import { devToolsGroups } from "./devtools-checks";
 import { engineGroups } from "./engine-checks";
@@ -2437,6 +2437,107 @@ const developerTools: Group = { name: "developer tools", run: async (site, repor
   await start();
 } };
 
+// Chrome's own dialogs that belong to a window, such as "Allow remote debugging?". Arc's windows aren't Chrome's, so on
+// their own these dialogs came up around the screen's top left corner, half off it. Each one has to be whole on a screen
+// and over its window.
+type Area = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+const middle = (area: Area): readonly [number, number] => [area.x + area.width / 2, area.y + area.height / 2];
+const described = (area: Area): string => `${area.width}x${area.height} at ${area.x},${area.y}`;
+const holds = (outer: Area, inner: Area): boolean => inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height;
+const windowDialogs: Group = { name: "window dialogs", run: async (_site, report) => {
+  const begun = await startWithRemoteDebugging().catch((error: unknown) => String(error));
+  const screens = ((await probe({ do: "screens" }))?.screens ?? []) as readonly Area[];
+  const dialog = async (): Promise<Window | undefined> => (await windows()).find((window) => window.title === remoteDebuggingTitle);
+  const browser = async (): Promise<Window | undefined> => (await windows()).find((window) => window.class === "Arc.BrowserWindow");
+  const place = async (area: Area): Promise<unknown> => await probe({ do: "place", window: "Arc.BrowserWindow", ...area });
+  // Asks to connect, and waits for the question to appear.
+  const ask = async (): Promise<WebSocket | string> => {
+    if (!Array.isArray(begun)) return typeof begun === "string" ? begun : "no DevToolsActivePort was written";
+    const socket = new WebSocket(`ws://127.0.0.1:${begun[0]}${begun[1]}`);
+    if (await waitFor(dialog, 8) !== undefined) { await Bun.sleep(500); return socket; }
+    socket.close();
+    return "the question never appeared";
+  };
+  // What's wrong with where the dialog is now. `apart`: how far its middle may be from the window's.
+  const misplaced = async (apart: number | undefined): Promise<string | undefined> => {
+    const [shown, owner] = [await dialog(), await browser()];
+    if (shown === undefined) return "the question is gone";
+    const at = `the dialog is ${described(shown)}, the window ${owner === undefined ? "gone" : described(owner)}`;
+    if (!screens.some((screen) => holds(screen, shown))) return `not whole on a screen: ${at}`;
+    if (owner === undefined || apart === undefined) return undefined;
+    const [dialogMiddle, ownerMiddle] = [middle(shown), middle(owner)];
+    return Math.hypot(dialogMiddle[0] - ownerMiddle[0], dialogMiddle[1] - ownerMiddle[1]) <= apart ? undefined : `not over its window: ${at}`;
+  };
+  const settled = async (apart: number | undefined): Promise<string | undefined> => await waitFor(async () => await misplaced(apart) === undefined ? true : undefined, 3) === undefined ? await misplaced(apart) : undefined;
+  const close = async (socket: WebSocket | string): Promise<void> => { if (typeof socket !== "string") { await answerRemoteDebugging("Cancel"); socket.close(); } };
+  const screen = screens[0] ?? { x: 0, y: 0, width: 1440, height: 800 };
+  const [large, moved] = [{ x: screen.x + 300, y: screen.y + 60, width: 1000, height: 700 }, { x: screen.x + 120, y: screen.y + 20, width: 1000, height: 700 }];
+  await place(large);
+  const first = await ask();
+  report(await watch("a dialog that belongs to a window opens over the middle of it", async () => typeof first === "string" ? first : await settled(2)));
+  report(await watch("its title bar doesn't cover what it says", async () => {
+    if (typeof first === "string") return first;
+    const covered = (await dialog())?.covered;
+    return covered === undefined ? "the question is gone" : covered > 0 ? `the first ${covered} points are behind the title bar` : undefined;
+  }));
+  report(await watch("it moves with the window", async () => { if (typeof first === "string") return first; await place(moved); return await settled(2); }));
+  report(await watch("a window dragged half off the screen keeps its dialog on it", async () => {
+    if (typeof first === "string") return first;
+    await place({ ...moved, x: screen.x + screen.width - 180 });
+    return await settled(undefined);
+  }));
+  await place(large);
+  await close(first);
+  report(await watch("a small window in a corner has its dialog whole on the screen", async () => {
+    await place({ x: screen.x + screen.width - 420, y: screen.y, width: 420, height: 300 });
+    const socket = await ask();
+    if (typeof socket === "string") return socket;
+    const wrong = await settled(screen.width / 4);
+    await close(socket);
+    return wrong;
+  }));
+  report(await watch("a minimized window's dialog still appears, on the screen, and goes over the window when it's back", async () => {
+    await place(large);
+    await probe({ do: "minimize" });
+    await Bun.sleep(1500);
+    const socket = await ask();
+    if (typeof socket === "string") { await probe({ do: "restore" }); return socket; }
+    const alone = await settled(undefined);
+    await probe({ do: "restore" });
+    await waitFor(browser, 5);
+    const back = await settled(2);
+    await close(socket);
+    return alone ?? back;
+  }));
+  report(await watch("a dialog closes with its window, and the connection is refused", async () => {
+    const socket = await ask();
+    if (typeof socket === "string") return socket;
+    const refused = new Promise<string>((resolve) => { socket.onopen = () => resolve("allowed"); socket.onclose = () => resolve("refused"); });
+    await probe({ do: "send", window: "Arc.BrowserWindow", command: "performClose:" });
+    if (await waitFor(async () => await browser() === undefined ? true : undefined, 5) === undefined) { await close(socket); return "the window didn't close"; }
+    const gone = await waitFor(async () => await dialog() === undefined ? true : undefined, 5);
+    if (gone === undefined) { await close(socket); return "the dialog stayed after its window closed"; }
+    const answer = await Promise.race([refused, Bun.sleep(5000).then(() => "no answer")]);
+    socket.close();
+    return answer === "refused" ? undefined : `the connection was ${answer}`;
+  }));
+  report(await watch("also while another window stays open, when Arc only hides the closed one", async () => {
+    const again = await startWithRemoteDebugging();
+    if (again === undefined) return "no DevToolsActivePort was written";
+    await tell("make new window");
+    if (await waitFor(async () => (await windows()).filter((window) => window.class === "Arc.BrowserWindow").length === 2 ? true : undefined, 8) === undefined) return "no second window opened";
+    const socket = new WebSocket(`ws://127.0.0.1:${again[0]}${again[1]}`);
+    const answer = new Promise<string>((resolve) => { socket.onopen = () => resolve("allowed"); socket.onclose = () => resolve("refused"); });
+    if (await waitFor(dialog, 8) === undefined) { socket.close(); return "the question never appeared"; }
+    await tell("close front window");
+    const first = await Promise.race([answer, Bun.sleep(4000).then(() => "no answer")]);
+    const kept = await dialog() !== undefined;
+    socket.close();
+    return kept ? "the dialog is still there: it stayed after its window closed, or belongs to the other one" : first === "refused" ? undefined : `the dialog is gone, and the connection got ${first}`;
+  }));
+  await start();
+} };
+
 // Edit > Copy (and with it Command-C) belongs to whoever answers copyAction: in the window with the keyboard. Browser
 // windows and Settings do; in every other window it's the app, which refused it without an account. The probe gives the app
 // a pasteboard of its own, so the real one never changes.
@@ -3762,7 +3863,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, littleArcKeeps, littleArcEarlier, agentPages, developerTools, playwrightTools, arcmodCommand, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
+export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, littleArcKeeps, littleArcEarlier, agentPages, developerTools, windowDialogs, playwrightTools, arcmodCommand, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {
