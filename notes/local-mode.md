@@ -73,7 +73,7 @@ is a required dylib load, so a missing module cannot silently produce a partiall
 
   | Bit | Meaning | Where Chromium 159 knows it |
   | --- | --- | --- |
-  | 1 | Text typed or a form changed since the page loaded | `PageNode::HadUserEdits()`, `HadFormInteraction()`, which tab discarding uses, count text only. Boxes, lists, dates, colours and files come from our renderer agent, which already hears each `input` event. It leaves out events before anyone has touched the page, which are its own script's, and those of the browser's own video and sound controls. After the first click a script's own events count, and so do sliders a site builds itself or keeps in a shadow root: the page then stays, though it needn't |
+  | 1 | Text typed or a form changed, on this page or on one Back leads to | `PageNode::HadUserEdits()`, `HadFormInteraction()`, which tab discarding uses, count text on the current page only. Our renderer agent reports every change, from the `input` events it already hears, and the list of changed pages stays when the tab moves on |
   | 2 | A call: camera, microphone or a WebRTC connection, so one you only listen to as well | `IsCapturingUserMedia`, `PageNode::UsesWebRTC()` |
   | 4 | The page shares a tab, a window or the screen | `IsCapturingTab`, `IsCapturingWindow`, `IsCapturingDisplay` |
   | 8 | The page itself is shared or cast | `IsBeingMirrored` |
@@ -83,10 +83,28 @@ is a required dylib load, so a missing module cannot silently produce a partiall
   | 128 | A page opened by this one, here or in another window, can report back, like a sign-in pop-up | `GetOpener` |
   | 256 | Connected to a USB, HID, serial or Bluetooth device | `IsCapabilityActive` |
   | 512 | Still loading with nothing drawn, so nobody has seen it. Links that arrive while the app is stuck need this | `CompletedFirstVisuallyNonEmptyPaint` |
+  | 1024 | Waiting for an answer: another page, or a file that will be downloaded | `IsWaitingForResponse` |
 
-  A silent video doesn't keep a page: many pages play one by themselves. Not covered: text a site keeps without an edit
-  command, choices in controls a site builds itself (a `div` that acts as a box to tick), a date typed only halfway, and
-  a player that is paused.
+  A changed page comes off the list when its form was sent and taken, and nothing outside that form was changed. Taken
+  means that the text is in the new address, as for a search, or that the server led on to another page. A server that
+  answers a posted form itself, or leads back to where the form was, often shows it again, for a preview or because
+  something is missing, so that page stays.
+
+  The cost: only a form that the browser itself sends counts. Many sites send with a script, such as a chat, a comment
+  field, a sign-in in steps or a search that updates the page, and nothing here can tell that from text that is still
+  waiting. Ticked cookie choices count too, and so does text that was deleted again, a field without a `name`, a form that
+  opened a new tab or a download, and a comment form that leads back to its own article. After any of these, that Little
+  Arc keeps its page until someone closes it, and the next link opens another one, as with the setting off.
+
+  What doesn't count as a change: an `input` event from a script before anyone has touched the page, and the browser's own
+  video and sound controls. After the first click a script's events do count, because a site's own boxes often work that
+  way, and so do sliders a site builds itself or keeps in a shadow root. The page then stays, though it needn't.
+
+  A silent video doesn't keep a page: many pages play one by themselves. Not covered, so these can be lost: text a site
+  keeps without an edit command, choices in controls a site builds itself (a `div` that acts as a box to tick), a date
+  typed only halfway, a player that is paused, text that an accessibility tool puts into a rich text box, and a download
+  that a page starts from a frame, in the moment before the server answers. A posted form that led to another page counts
+  as taken, also when that page is a sign-in or an error message with a normal answer.
 
   Which links belong together: Arc handles them one after another, files from one event in one call and links in one
   event each, so only their timing says it. A link within a second of the one before belongs with it, and a Little Arc

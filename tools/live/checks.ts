@@ -88,6 +88,12 @@ export const serve = () => Bun.serve({
     if (path === "/fills-its-form") return html("fills", `<input id=text><input type=checkbox id=set><input type=checkbox id=clicked><select id=list><option>one<option>two</select><script>
       window.fill=()=>{text.value+='from script';set.checked=!set.checked;list.selectedIndex=1-list.selectedIndex};
       fill();clicked.click();for(const one of [text,set,list])for(const type of ['input','change'])one.dispatchEvent(new Event(type,{bubbles:true}))</script>`);
+    if (path === "/two-forms") return html("forms", "<form action=/next><input id=comment name=comment><input type=checkbox id=box name=box><button id=send>send</button><button id=fail formaction=/fails>fail</button><button id=post formmethod=post formaction=/takes>post</button><button id=preview formmethod=post formaction=/shows-again>preview</button><button id=refused formmethod=post formaction=/refuses>refused</button><button id=slow formaction=/answers-late>slow</button></form><form action=/next><input id=search name=search><button id=find>find</button></form>");
+    if (path === "/takes") return new Response(null, { status: 303, headers: { location: "/next?taken" } });
+    if (path === "/refuses") return new Response(null, { status: 303, headers: { location: request.headers.get("referer") ?? "/" } });
+    if (path === "/shows-again") return html("again", "<form method=post><input id=comment name=comment value='not sent yet'></form>");
+    if (path === "/fails") return new Response("it broke", { status: 500, headers: { "content-type": "text/html" } });
+    if (path === "/answers-late") return Bun.sleep(8000).then(() => html("late", "at last"));
     if (path === "/ticks") return html("ticks", "<script>window.ticks=0;setInterval(()=>ticks++,100)</script>");
     if (path === "/menu") return html("menus", menuPage);
     // For pop-ups: a page with frames of its own site, sandboxed, of another port and of a subdomain, and what the site gets.
@@ -2223,6 +2229,86 @@ for(let i=44;i<44+size;i++)view.setUint8(i,128);const a=window.player=document.c
   }));
 } };
 
+// Text on a page that isn't the one on screen any more. Back brings it back, so it's still there to lose, unless it was
+// sent. Without the back/forward cache, Back loads the page again and Chromium refills it, without telling the page.
+const littleArcEarlier: Group = { name: "One Little Arc: text on earlier pages", run: async (site, report) => {
+  const { link, pages, nameOf, only, open, count } = littleArcs(site);
+  const text = "not sent yet";
+  const type = async (page: Page, field: string): Promise<void> => {
+    await page.evaluate(`document.getElementById('${field}').focus()`);
+    await page.send("Input.insertText", { text });
+  };
+  const arrives = async (page: Page, what: string, seconds = 8): Promise<string | undefined> =>
+    await waitFor(async () => await page.evaluate(`document.readyState==='complete'&&(${what})`) === true ? true : undefined, seconds) === undefined ? `the page never got there: ${what}` : undefined;
+  const press = (page: Page, button: string): Promise<unknown> => page.evaluate(`document.getElementById('${button}').click()`);
+  const later: readonly { readonly name: string; readonly stays: boolean; readonly cache?: true; readonly by: (page: Page) => Promise<string | undefined> }[] = [
+    { name: "a page with text one Back away stays", stays: true, by: async (page) => { await type(page, "comment"); await page.evaluate("location.href='/next?elsewhere'"); return await arrives(page, "location.search==='?elsewhere'"); } },
+    { name: "a page whose text came back with Back stays", stays: true, by: async (page) => {
+      await page.evaluate("window.before=true");
+      await type(page, "comment");
+      await page.evaluate("location.href='/next?elsewhere'");
+      const gone = await arrives(page, "location.search==='?elsewhere'");
+      if (gone !== undefined) return gone;
+      await page.evaluate("history.back()");
+      return await arrives(page, `location.pathname==='/two-forms'&&window.before===undefined&&comment.value==='${text}'`);
+    } },
+    { name: "a page whose form was sent gives up its place", stays: false, by: async (page) => { await type(page, "comment"); await press(page, "send"); return await arrives(page, "location.pathname==='/next'"); } },
+    { name: "a page whose form was posted, and led to another page, gives up its place", stays: false, by: async (page) => { await type(page, "comment"); await press(page, "post"); return await arrives(page, "location.search==='?taken'"); } },
+    { name: "a page that shows the posted text again stays", stays: true, by: async (page) => { await type(page, "comment"); await press(page, "preview"); return await arrives(page, "location.pathname==='/shows-again'"); } },
+    { name: "a page whose posted form led back to it stays", stays: true, by: async (page) => { await page.evaluate("window.before=true"); await type(page, "comment"); await press(page, "refused"); return await arrives(page, "location.search==='?form'&&window.before===undefined"); } },
+    { name: "a page changed again after it was sent and Back stays", stays: true, cache: true, by: async (page) => {
+      await page.evaluate("window.before=true");
+      await type(page, "comment");
+      await press(page, "send");
+      await Bun.sleep(2000); // a script that runs in the page while it goes into the cache takes it out again
+      const gone = await arrives(page, "location.pathname==='/next'");
+      if (gone !== undefined) return gone;
+      await page.evaluate("history.back()");
+      // Chromium counts typing itself, but not a tick.
+      const back = await arrives(page, "location.pathname==='/two-forms'&&window.before===true");
+      if (back === undefined) await press(page, "box");
+      return back ?? await arrives(page, "box.checked");
+    } },
+    { name: "a page typed in while the answer was on its way stays", stays: true, by: async (page) => { await type(page, "comment"); await press(page, "slow"); await Bun.sleep(1000); await type(page, "comment"); return await arrives(page, "location.pathname==='/answers-late'", 14); } },
+    { name: "a page whose form was sent to an error page stays", stays: true, by: async (page) => { await type(page, "comment"); await press(page, "fail"); return await arrives(page, "location.pathname==='/fails'"); } },
+    { name: "a page where a search was sent but not the comment stays", stays: true, by: async (page) => { await type(page, "comment"); await type(page, "search"); await press(page, "find"); return await arrives(page, "location.pathname==='/next'"); } },
+    { name: "a page that waits for an answer stays", stays: true, by: async (page) => { await page.evaluate("void setTimeout(()=>{location.href='/answers-late'})"); return undefined; } },
+  ];
+  for (const { name, stays, cache, by } of later) {
+    await start(cache === true ? {} : { args: ["--disable-back-forward-cache"] });
+    report(await watch(name, async () => {
+      open(`${site.url}/two-forms?form`);
+      const shown = await only("form");
+      if (shown !== undefined) return shown;
+      const target = (await pages())[0];
+      if (target === undefined) return "Little Arc's page is gone";
+      const page = await attach(target.webSocketDebuggerUrl);
+      const wrong = await by(page);
+      page.close();
+      if (wrong !== undefined) return wrong;
+      await Bun.sleep(1000);
+      const now = (await pages())[0];
+      if (now === undefined) return "Little Arc's page is gone";
+      open(link("after"));
+      if (!stays) return await only("after");
+      if (await waitFor(async () => (await pages()).some((one) => nameOf(one) === "after") ? true : undefined, 12) === undefined) return "the link isn't open";
+      // By its target, because a waiting page's name changes: first to the address it waits for, then to what came.
+      const kept = async (): Promise<string | undefined> => {
+        const here = await pages();
+        const same = here.find((one) => one.id === now.id);
+        if (same === undefined || nameOf(same) === "after") return "the link took the page's place";
+        if (here.length !== 2) return `${here.length} pages, not 2`;
+        if (!await isVisible(same)) return "the page runs in no window";
+        const windowCount = await count();
+        return windowCount === 2 ? undefined : `${windowCount} Little Arcs for 2 pages`;
+      };
+      await waitFor(async () => await kept() === undefined ? true : undefined, 12);
+      await Bun.sleep(2000);
+      return await kept();
+    }));
+  }
+} };
+
 // Agents drive pages by their DevTools target (ArcMod's agent tools and Playwright), not by whichever tab you have
 // selected. Computer Use on Arc's window followed your selection instead (notes/computer-use-concurrency-2026-10-25.md).
 // These check an agent's page stays its own while you use the browser: same URL in two tabs, and Little Arc.
@@ -3648,7 +3734,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, littleArcKeeps, agentPages, developerTools, playwrightTools, arcmodCommand, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
+export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, littleArcKeeps, littleArcEarlier, agentPages, developerTools, playwrightTools, arcmodCommand, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {
