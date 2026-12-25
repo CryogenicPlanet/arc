@@ -684,6 +684,12 @@ static NSDictionary *answer(NSDictionary *request) {
     if (pick) pick([request[@"way"] integerValue], request[@"service"]);
     return @{@"picked": @(pick != NULL)};
   }
+  // The switch for Safari's engine in Settings.
+  if ([action isEqual:@"safari engine"]) {
+    void (*set)(BOOL) = dlsym(RTLD_DEFAULT, "ArcModSetSafariStreamingOn");
+    if (set) set([request[@"on"] boolValue]);
+    return @{@"set": @(set != NULL)};
+  }
   // Makes a Chromium profile with the call that Arc makes. The engine doesn't look at the object it's sent to.
   if ([action isEqual:@"makeProfile"]) {
     static NSString *folder;

@@ -25,6 +25,8 @@ NSArray<NSString *> *ArcModFairPlayServices(void);
 void ArcModPickLayer(ArcModLayer layer, NSString *service);
 // Forgets what ArcMod learned and what someone picked.
 void ArcModResetStreaming(void);
+// Someone's answer to a question was saved as their choice.
+extern NSNotificationName const ArcModStreamingAnswerSavedNotification;
 // Names for Settings and questions alike.
 NSString *ArcModServiceTitle(NSString *service);
 NSString *ArcModLayerTitle(ArcModLayer layer);
