@@ -80,8 +80,8 @@ const runBrowser = (data: string): void => {
       return self.upgrade(request) ? undefined : new Response("", { status: 404 });
     },
     websocket: {
-      open: (socket) => { state.send = (message) => { socket.send(JSON.stringify(message)); }; },
-      message: (_, text) => { const message: unknown = JSON.parse(String(text)); if (isRecord(message)) browser.receive(message); save(); },
+      // Everything a command causes goes to whoever sent it.
+      message: (socket, text) => { state.send = (message) => { socket.send(JSON.stringify(message)); }; const message: unknown = JSON.parse(String(text)); if (isRecord(message)) browser.receive(message); save(); },
     },
   });
   const folder = join(data, "User Data");
