@@ -588,6 +588,12 @@ static NSDictionary *answer(NSDictionary *request) {
     return page ? @{@"audible": [page valueForKey:@"audible"], @"muted": [page valueForKey:@"muted"]} : @{};
   }
   // What this app itself tells macOS is playing.
+  // What the engine last told the app about typing or clicking on a page.
+  if ([action isEqual:@"inputEvent"]) {
+    id page = nil;
+    for (id one in allPages.allObjects) if ([[[one valueForKey:@"url"] description] containsString:request[@"page"]]) page = one;
+    return @{@"event": [page valueForKey:@"inputEvent"] ?: @""};
+  }
   if ([action isEqual:@"now playing"]) {
     dlopen("/System/Library/Frameworks/MediaPlayer.framework/MediaPlayer", RTLD_LAZY);
     id center = [NSClassFromString(@"MPNowPlayingInfoCenter") valueForKey:@"defaultCenter"];

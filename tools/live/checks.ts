@@ -323,6 +323,24 @@ const forms: Group = { name: "forms", run: async (site, report) => {
     if (!offered) return "no save offer was showing";
     return quitInTime ? undefined : `ArcMod was still open ${Math.round(took / 1000)} s after Quit`;
   }));
+  // Arc's engine tells the app every field's value, and the app keeps the last one. Up to v0.3.0 ours sent passwords too.
+  report(await watch("what's typed in a password field stays in the page, also once it's made readable", async () => {
+    const typed = await openTab(`${site.url}/login`);
+    const event = async (): Promise<string> => { await Bun.sleep(400); const now = await probe({ do: "inputEvent", page: new URL(typed.target.url).search }); return typeof now?.event === "string" ? now.event : ""; };
+    const type = async (name: string, text: string): Promise<string> => {
+      await typed.evaluate(`document.querySelector('[name=${name}]').focus()`);
+      await typed.send("Input.insertText", { text });
+      return await event();
+    };
+    if (!(await type("user", "someone")).includes("someone")) return "the app didn't hear about the name either, so this checked nothing";
+    const hidden = await type("pass", "first-secret");
+    if (!hidden.includes("input")) return `the app wasn't told that something was typed: ${hidden}`;
+    if (hidden.includes("secret")) return "the app was told the password";
+    await typed.evaluate("(p=>{p.type='text';p.removeAttribute('autocomplete')})(document.querySelector('[name=pass]'))");
+    const shown = await type("pass", "second-secret");
+    typed.close();
+    return shown.includes("secret") ? "the app was told the password once it was readable" : undefined;
+  }));
 } };
 
 // Arc's own menu bar. Left out: items that quit, change the Mac's settings or other apps, or leave the test app.
