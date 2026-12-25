@@ -1,6 +1,6 @@
 // What the live tests do. Each group starts from a fresh test profile. Add a check here for every bug that reaches the
 // everyday ArcMod, and make it look at the visible result.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -2393,7 +2393,7 @@ const startWithRemoteDebugging = async (): Promise<readonly string[] | undefined
   return await waitFor(() => existsSync(portFile) ? readFileSync(portFile, "utf8").split("\n") : undefined, 10);
 };
 // Answers "Allow remote debugging?" through accessibility. Returns what went wrong, if anything.
-const answerRemoteDebugging = async (button: "Allow" | "Cancel", seconds = 8): Promise<string | undefined> => {
+const answerRemoteDebugging = async (button: "Allow" | "Cancel" | `Always Allow ${string}`, seconds = 8): Promise<string | undefined> => {
   if (await waitFor(async () => (await windows()).some((window) => window.title === remoteDebuggingTitle) ? true : undefined, seconds) === undefined) return "no question asked before the connection";
   // Chrome's dialogs ignore a press that comes right after they open, so press until the button is gone.
   const answered = await waitFor(async () => {
@@ -2434,6 +2434,193 @@ const developerTools: Group = { name: "developer tools", run: async (site, repor
       return answer.includes("/color/20c040?agent") ? undefined : "the agent didn't see the open tab";
     } finally { socket.close(); }
   }));
+  await start();
+} };
+
+// "Always Allow <app>" in that question. Not every Mac that runs the checks has Claude Code and Codex, so the test app
+// also knows an app of theirs: a program signed with the identifier below. Anyone can sign one, so only the test app knows
+// it (arc/browser/arc_agent_identity.mm).
+const testAgent = "Test Agent";
+const agentPrograms = (): { readonly known: string; readonly claimsToBeClaude: string; readonly claimsToBeCodex: string; readonly namedCodex: string } => {
+  // Without an identifier, the copy keeps the signature of Bun's makers.
+  const signed = (name: string, identifier?: string): string => {
+    const program = join(scratch, "agent-programs", name);
+    if (!existsSync(program)) {
+      mkdirSync(join(program, ".."), { recursive: true });
+      copyFileSync(process.execPath, program);
+      if (identifier !== undefined) output(["codesign", "--force", "--sign", "-", "--identifier", identifier, program]);
+    }
+    return program;
+  };
+  return { known: signed("helper", "company.thebrowser.Browser.mod.test-agent"), claimsToBeClaude: signed("claude", "com.anthropic.claude-code"), claimsToBeCodex: signed("codex", "codex"), namedCodex: signed("by others/codex") };
+};
+interface AgentConnection { readonly said: (line: RegExp, seconds?: number) => Promise<boolean>; readonly end: () => Promise<void> }
+// Connects through agent-client.ts. The test agent itself, or a program that one started, as an agent runs its tools.
+const agentConnects = (who: "test agent" | "test agent's tool" | "unrelated" | "claims to be Claude" | "claims to be Codex" | "is named codex"): AgentConnection => {
+  const programs = agentPrograms();
+  const client = join(import.meta.dir, "agent-client.ts");
+  const command = { "test agent": [programs.known, client], "test agent's tool": [programs.known, client, "--through", process.execPath], unrelated: [process.execPath, client], "claims to be Claude": [programs.claimsToBeClaude, client, "--through", process.execPath], "claims to be Codex": [programs.claimsToBeCodex, client, "--through", process.execPath], "is named codex": [programs.namedCodex, client, "--through", process.execPath] }[who];
+  const child = Bun.spawn([...command, portFile], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  const lines: string[] = [];
+  void (async () => { for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) lines.push(...chunk.split("\n")); })();
+  return {
+    said: async (line, seconds = 5) => await waitFor(() => lines.some((said) => line.test(said)) ? true : undefined, seconds) === true,
+    end: async () => { child.stdin.end(); await child.exited; },
+  };
+};
+// The real ones, if this Mac has them. Each runs with an empty home folder, so there's no account and nothing of the
+// person's. Claude Code starts the program as an MCP server; Codex starts it as a command.
+const [claudeCode, codex] = ["claude", "codex"].map((name) => Bun.which(name, { PATH: `${process.env.PATH ?? ""}:${join(homedir(), ".local/bin")}:/opt/homebrew/bin` }) ?? undefined);
+const realAgentConnects = (who: "Claude Code" | "Codex" | "Codex in Claude Code", programs: { readonly claudeCode: string; readonly codex: string }): AgentConnection => {
+  const home = mkdtempSync(join(scratch, "agent-home-"));
+  const log = join(home, "said.log");
+  const client = [process.execPath, join(import.meta.dir, "agent-client.ts"), "--log", log, portFile];
+  const byCodex = [programs.codex, "sandbox", "-c", 'sandbox_mode="danger-full-access"', "--", ...client];
+  const env = { HOME: home, CODEX_HOME: home, PATH: "/usr/bin:/bin:/opt/homebrew/bin", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+  const [command, ...args] = who === "Claude Code" ? client : byCodex;
+  writeFileSync(join(home, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true, mcpServers: { browser: { type: "stdio", command, args, env } } }));
+  const child = Bun.spawn(who === "Codex" ? byCodex : [programs.claudeCode, "mcp", "list"], { cwd: home, env, stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+  return {
+    said: async (line, seconds = 5) => await waitFor(() => existsSync(log) && readFileSync(log, "utf8").split("\n").some((said) => line.test(said)) ? true : undefined, seconds) === true,
+    end: async () => { child.stdin.end(); child.kill(); await child.exited; },
+  };
+};
+// The buttons and texts of the question that's on screen.
+const questionSays = async (): Promise<string | undefined> => {
+  const all = ((await probe({ do: "controls" }))?.windows ?? []) as readonly { readonly title: string; readonly controls: readonly unknown[] }[];
+  const question = all.find((window) => window.title === remoteDebuggingTitle);
+  return question === undefined ? undefined : JSON.stringify(question.controls);
+};
+const alwaysAllowed: Group = { name: "always allow an agent", run: async (_site, report) => {
+  const begun = await startWithRemoteDebugging().then((written) => written === undefined ? "no DevToolsActivePort was written" : undefined, (error: unknown) => String(error));
+  const step = async (name: string, run: () => Promise<string | undefined>): Promise<void> => { report(await watch(name, async () => begun ?? await run())); };
+  // Asked, and with which words? `app`: the one it should name. Answers with `button`. Returns what's wrong.
+  const asked = async (agent: AgentConnection, button: "Allow" | "Cancel" | "Always Allow", app: string | undefined): Promise<string | undefined> => {
+    if (await waitFor(questionSays, 8) === undefined) return await agent.said(/^open/, 0.1) ? "it connected without a question" : "no question appeared";
+    await Bun.sleep(300);
+    const says = await questionSays() ?? "";
+    const wrong = !says.includes(`${app ?? "An external app"} wants`) ? `the question ${app === undefined ? "names an agent" : `doesn't name ${app}`}: ${says.slice(0, 300)}`
+      : app === undefined ? says.includes("Always Allow") ? "the question has an Always Allow button" : undefined
+      : says.includes(`"Always Allow ${app}"`) ? undefined : `there is no button "Always Allow ${app}": ${says.slice(0, 900)}`;
+    return await answerRemoteDebugging(wrong !== undefined ? "Cancel" : button === "Always Allow" ? `Always Allow ${app ?? ""}` : button) ?? wrong;
+  };
+  const connected = async (agent: AgentConnection): Promise<string | undefined> => await agent.said(/^targets/) ? undefined : "it didn't get connected";
+  const silently = async (agent: AgentConnection): Promise<string | undefined> => {
+    const open = await agent.said(/^targets/, 6);
+    if (await questionSays() !== undefined) { await answerRemoteDebugging("Cancel"); return "ArcMod asked"; }
+    return open ? undefined : "it didn't get connected";
+  };
+  const during = async (agent: AgentConnection, run: () => Promise<string | undefined>): Promise<string | undefined> => { try { return await run(); } finally { await agent.end(); } };
+  const restart = async (): Promise<string | undefined> => {
+    rmSync(portFile, { force: true });
+    await start({ keepData: true, debuggingPort: false });
+    return await waitFor(() => existsSync(portFile) ? true : undefined, 10) === undefined ? "no DevToolsActivePort was written after the restart" : undefined;
+  };
+  const again = async (): Promise<string | undefined> => { const agent = agentConnects("test agent's tool"); return await during(agent, async () => await asked(agent, "Cancel", testAgent)); };
+
+  await step("the question names the agent whose tool connects, and Allow is for this time", async () => {
+    const agent = agentConnects("test agent's tool");
+    return await during(agent, async () => await asked(agent, "Allow", testAgent) ?? await connected(agent)) ?? await again();
+  });
+  await step("Cancel refuses it", async () => {
+    const agent = agentConnects("test agent");
+    return await during(agent, async () => await asked(agent, "Cancel", testAgent) ?? (await agent.said(/^closed/) && !await agent.said(/^open/, 0.1) ? undefined : "it wasn't refused"));
+  });
+  await step("after Always Allow, the agent and its tools connect without a question", async () => {
+    // Two at once, as chrome-devtools-mcp does: the answer counts for both.
+    const [agent, second] = [agentConnects("test agent's tool"), agentConnects("test agent")];
+    const both = async (): Promise<boolean> => (await windows()).filter((window) => window.title === remoteDebuggingTitle).length === 2;
+    const first = await during(second, async () => await during(agent, async () => (await waitFor(async () => await both() ? true : undefined, 8) === undefined ? "there weren't two questions" : undefined)
+      ?? await asked(agent, "Always Allow", testAgent) ?? await connected(agent) ?? await connected(second)));
+    if (first !== undefined) return first;
+    const [tool, itself] = [agentConnects("test agent's tool"), agentConnects("test agent")];
+    const [byTool, byItself] = [await during(tool, async () => await silently(tool)), await during(itself, async () => await silently(itself))];
+    return byTool ?? byItself;
+  });
+  await step("another program is still asked about, without its own Always Allow", async () => {
+    const other = agentConnects("unrelated");
+    return await during(other, async () => await asked(other, "Cancel", undefined));
+  });
+  await step("a program that only calls itself Claude is asked about like any other", async () => {
+    const other = agentConnects("claims to be Claude");
+    return await during(other, async () => await asked(other, "Cancel", undefined));
+  });
+  await step("a program that only calls itself codex is too, also with somebody else's real signature", async () => {
+    const adHoc = agentConnects("claims to be Codex");
+    const wrong = await during(adHoc, async () => await asked(adHoc, "Cancel", undefined));
+    if (wrong !== undefined) return wrong;
+    const others = agentConnects("is named codex");
+    return await during(others, async () => await asked(others, "Cancel", undefined));
+  });
+  await step("it still holds after a restart", async () => {
+    await quit();
+    const wrong = await restart();
+    if (wrong !== undefined) return wrong;
+    const agent = agentConnects("test agent's tool");
+    return await during(agent, async () => await silently(agent));
+  });
+  // Changes the saved list while ArcMod isn't running, as another program could.
+  const saved = async (change: (list: { apps: string[]; signature: string }) => unknown): Promise<string | undefined> => {
+    await quit();
+    const file = join(userData, "Local State");
+    const state: { arcmod?: { allowed_agents?: { apps: string[]; signature: string } } } = JSON.parse(readFileSync(file, "utf8"));
+    const list = state.arcmod?.allowed_agents;
+    if (list?.signature === undefined || !list.apps.includes("test-agent")) return `Local State has no signed list: ${JSON.stringify(state.arcmod)}`;
+    writeFileSync(file, JSON.stringify({ ...state, arcmod: { ...state.arcmod, allowed_agents: change(list) } }));
+    return await restart();
+  };
+  const allow = async (): Promise<string | undefined> => { const agent = agentConnects("test agent"); return await during(agent, async () => await asked(agent, "Always Allow", testAgent) ?? await connected(agent)); };
+  await step("a saved list with a made-up signature doesn't count", async () => await saved(({ apps }) => ({ apps, signature: Buffer.alloc(32, 7).toString("base64") })) ?? await again() ?? await allow());
+  await step("a saved list that something was added to doesn't count", async () => await saved(({ apps, signature }) => ({ apps: [...apps, "claude-code"], signature })) ?? await again() ?? await allow());
+  await step("a damaged saved list doesn't count, and doesn't stop ArcMod from starting", async () => await saved(({ apps }) => ({ apps: { 0: apps }, signature: 7 })) ?? await again() ?? await allow());
+  await step("Remove in Settings ends the agent's connection, and the next one asks again", async () => {
+    const [agent, other] = [agentConnects("test agent's tool"), agentConnects("unrelated")];
+    try {
+      const wrong = await asked(other, "Allow", undefined) ?? await connected(other) ?? await silently(agent);
+      if (wrong !== undefined) return wrong;
+      const press = async (name: string): Promise<true | undefined> => { const answer = (await probe({ do: "pressControl", window: "Settings.", name }))?.pressed; return answer === true || answer === 1 ? true : undefined; };
+      await probe({ do: "press", item: "Arc > Settings…" });
+      const row = async (): Promise<boolean> => JSON.stringify((await probe({ do: "controls" }))?.windows ?? "").includes(`${testAgent} is always allowed`);
+      if (await waitFor(async () => await press("ArcMod"), 6) === undefined) return "there is no ArcMod tab in Settings";
+      if (await waitFor(async () => await row() ? true : undefined, 6) === undefined) return "Settings doesn't show the agent";
+      if (await press(`Remove ${testAgent}`) === undefined) return "there is no Remove button";
+      if (!await agent.said(/^closed/)) return "the agent stayed connected";
+      if (await other.said(/^closed/, 1)) return "another program was disconnected too";
+      if (await waitFor(async () => await row() ? undefined : true, 5) === undefined) return "Settings still shows the agent";
+    } finally { await agent.end(); await other.end(); }
+    return await again();
+  });
+  // The real agents, one after the other: each is a choice of its own.
+  const names = ["with Claude Code always allowed, Codex is still asked about, also when Claude Code started it", "Always Allow Codex is its own choice, and both are in Settings"] as const;
+  if (claudeCode === undefined || codex === undefined) {
+    for (const name of names) report({ name, outcome: "untested", detail: "Claude Code and Codex aren't both installed on this Mac" });
+  } else {
+    const programs = { claudeCode, codex };
+    const allowed = async (app: "Claude Code" | "Codex"): Promise<string | undefined> => {
+      const first = realAgentConnects(app, programs);
+      const wrong = await during(first, async () => await asked(first, "Always Allow", app) ?? await connected(first));
+      if (wrong !== undefined) return wrong;
+      const later = realAgentConnects(app, programs);
+      return await during(later, async () => await silently(later));
+    };
+    await step(names[0], async () => {
+      const wrong = await allowed("Claude Code");
+      if (wrong !== undefined) return wrong;
+      const alone = realAgentConnects("Codex", programs);
+      const asksAlone = await during(alone, async () => await asked(alone, "Cancel", "Codex"));
+      if (asksAlone !== undefined) return asksAlone;
+      const inside = realAgentConnects("Codex in Claude Code", programs);
+      return await during(inside, async () => await asked(inside, "Cancel", "Codex"));
+    });
+    await step(names[1], async () => {
+      const wrong = await allowed("Codex");
+      if (wrong !== undefined) return wrong;
+      await probe({ do: "press", item: "Arc > Settings…" });
+      const rows = async (): Promise<string> => JSON.stringify((await probe({ do: "controls" }))?.windows ?? "");
+      const both = await waitFor(async () => { await probe({ do: "pressControl", window: "Settings.", name: "ArcMod" }); const shown = await rows(); return ["Claude Code", "Codex"].every((app) => shown.includes(`${app} is always allowed`)) ? true : undefined; }, 6);
+      return both === undefined ? "Settings doesn't show both" : undefined;
+    });
+  }
   await start();
 } };
 
@@ -3863,7 +4050,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, littleArcKeeps, littleArcEarlier, agentPages, developerTools, windowDialogs, playwrightTools, arcmodCommand, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
+export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, littleArcKeeps, littleArcEarlier, agentPages, developerTools, alwaysAllowed, windowDialogs, playwrightTools, arcmodCommand, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

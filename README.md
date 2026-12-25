@@ -123,6 +123,7 @@ ArcMod's own settings are in **Settings → ArcMod**:
 | **Netflix**, **Spotify** and sites you added | How each one plays: Automatic, Normal Tab, Normal Tab, as Safari, or Safari's Engine. |
 | **Other sites** | Adds a site, or removes the choices you made. |
 | **Agent browser tools** | Lets coding agents use [ArcMod's agent tools](#agent-browser-tools). |
+| **Claude Code is always allowed** | Shown for each agent you chose [Always Allow](#always-allow-an-agent) for. **Remove** makes ArcMod ask again, and disconnects it. |
 
 ## Netflix and Spotify
 
@@ -199,7 +200,8 @@ in your own ArcMod, so it can work on pages that need your logins:
 
 3. When Claude first uses a browser tool, ArcMod asks **Allow remote debugging?**. Choose **Allow**. You're asked once
    per Claude session, and never for a session that doesn't use the browser. After **Cancel**, that session doesn't ask
-   again. If you change your mind, reconnect the `playwright` server with `/mcp`.
+   again. If you change your mind, reconnect the `playwright` server with `/mcp`. To never be asked again, read
+   [Always allow an agent](#always-allow-an-agent) first.
 
 Claude sees only the tabs it opened. They open in the background, so the tab you're looking at stays put, and they
 close when the session ends. Claude can't list, read, or close your tabs, and other Claude sessions can't touch its tabs.
@@ -313,7 +315,7 @@ you're browsing in, with your tabs and logins:
    ```
 
 3. Choose **Allow** when ArcMod asks **Allow remote debugging?**. chrome-devtools-mcp connects twice, so you're asked
-   twice.
+   twice. After [Always Allow](#always-allow-an-agent), you aren't asked.
 
 Note that an allowed tool can read and change *everything* in that browser, including your logins. Turn the setting
 off again when you're done.
@@ -321,7 +323,41 @@ off again when you're done.
 If ArcMod won't quit, look for a question left open on a window. When a tool answers a page's question for you, such as
 "Leave site?", the page gets the answer, but the question can stay on screen. Close it, then quit.
 
-**Settings → ArcMod → Agent browser tools** turns off the first two. The third depends only on Chromium's own setting.
+### Always allow an agent
+
+When Claude Code or Codex is the one connecting, the question says which, and has a third button: **Always Allow Claude
+Code** or **Always Allow Codex**. After that, that one connects without a question, also after you restart ArcMod or your
+Mac. Each is a choice of its own: allowing one never allows the other.
+
+> [!WARNING]
+> "Always" means every session of that app from then on, in any project, and every program or script it runs. All of them
+> can use everything you're signed in to, without asking you: read your mail, send messages, buy things. ArcMod can't see
+> which tool is connecting. Playwright's tools and `arcmod` keep to their own tabs by themselves, but
+> chrome-devtools-mcp, or any script Claude writes, gets the whole browser: all your tabs, cookies and saved data.
+
+ArcMod doesn't show when something is connected: Chrome's bar about it doesn't appear in Arc's windows. So after **Always
+Allow**, nothing on screen tells you that an agent is using your browser.
+
+To take it back, choose **Remove** in **Settings → ArcMod**. That also disconnects the sessions that are connected at that
+moment.
+
+ArcMod recognizes the app by its maker's signature on the program that's running, not by its name. Codex is the
+command-line program, also when the ChatGPT app runs it. If Claude Code starts Codex, or the other way round, the nearest
+one counts: a browser tool that Codex started is asked about as Codex.
+
+ArcMod asks as before, without the third button, if:
+
+- the program wasn't started by Claude Code or Codex, or has outlived the session that started it
+- it can't tell for certain, for example because the program has already quit
+
+It isn't a lock against harmful software on your Mac. A program that runs under your account can start Claude Code or
+Codex itself and connect that way. Without **Always Allow**, you'd at least see a question.
+
+### Turning it off
+
+**Settings → ArcMod → Agent browser tools** turns off Playwright's tools, `arcmod`, and ArcMod's MCP server. It doesn't
+stop chrome-devtools-mcp or other tools that connect by themselves, whether you allow them each time or always. To stop
+everything, turn off **Allow remote debugging for this browser instance** in `chrome://inspect/#remote-debugging`.
 
 ## Passkeys
 

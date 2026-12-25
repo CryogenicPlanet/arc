@@ -1565,6 +1565,27 @@ static NSView *ArcModStreamingRows(void) {
 	return ArcModSettingsGroup(rows);
 }
 
+// The apps chosen with Always Allow in "Allow remote debugging?". The engine keeps the list, and only that question adds to it.
+static NSView *ArcModAgentRows(void) {
+	NSMutableArray<NSView *> *rows = [NSMutableArray arrayWithObject:
+		ArcModSettingsRow(@"Agent browser tools", @"Lets coding agents such as Claude work in tabs of their own here, after you choose Allow, or in a separate ArcMod in the background. They can't see your tabs. Turning this off closes theirs.",
+			ArcModSettingsSwitch(ArcModAgentToolsOn(), @selector(setAgentTools:), ArcModIsEverydayBuild()))];
+	Class engine = NSClassFromString(@"ArcWebContents");
+	SEL allowed = NSSelectorFromString(@"arcmodAllowedAgents");
+	NSArray<NSDictionary<NSString *, NSString *> *> *agents = [engine respondsToSelector:allowed] ? ((id (*)(id, SEL))objc_msgSend)(engine, allowed) : @[];
+	for (NSDictionary<NSString *, NSString *> *agent in agents) {
+		NSButton *remove = ArcModSettingsButton(@"Remove", @selector(removeAgent:), YES);
+		remove.identifier = agent[@"id"];
+		// Its cell is what VoiceOver reads.
+		remove.cell.accessibilityLabel = [NSString stringWithFormat:@"Remove %@", agent[@"name"]];
+		[rows addObject:ArcModSettingsRow([NSString stringWithFormat:@"%@ is always allowed", agent[@"name"]],
+			[NSString stringWithFormat:@"Every %@ session, and every program it runs, can control this whole browser with your logins, without asking. Also while the switch above is off. Removing it disconnects them.", agent[@"name"]], remove)];
+	}
+	[rows addObject:ArcModSettingsRow(@"Let apps run JavaScript in tabs", @"AppleScript's execute javascript, for apps you've let control ArcMod. It can read and change any page you're signed in to.",
+		ArcModSettingsSwitch(ArcModAppleScriptJavaScriptOn(), @selector(setAppleScriptJavaScript:), YES))];
+	return ArcModSettingsGroup(rows);
+}
+
 static NSView *ArcModBuildSettingsPane(void) {
 	BOOL agent = ArcModAgentSession().length > 0;
 	NSTextField *name = [NSTextField textFieldWithString:ArcModAppName()];
@@ -1606,12 +1627,7 @@ static NSView *ArcModBuildSettingsPane(void) {
 		ArcModSettingsLabel(@"Video and music", 13, NSFontWeightSemibold, NSColor.labelColor),
 		ArcModStreamingRows(),
 		ArcModSettingsLabel(@"Agents", 13, NSFontWeightSemibold, NSColor.labelColor),
-		ArcModSettingsGroup(@[
-			ArcModSettingsRow(@"Agent browser tools", @"Lets coding agents such as Claude work in tabs of their own here, after you choose Allow, or in a separate ArcMod in the background. They can't see your tabs. Turning this off closes theirs.",
-				ArcModSettingsSwitch(ArcModAgentToolsOn(), @selector(setAgentTools:), ArcModIsEverydayBuild())),
-			ArcModSettingsRow(@"Let apps run JavaScript in tabs", @"AppleScript's execute javascript, for apps you've let control ArcMod. It can read and change any page you're signed in to.",
-				ArcModSettingsSwitch(ArcModAppleScriptJavaScriptOn(), @selector(setAppleScriptJavaScript:), YES)),
-		]),
+		ArcModAgentRows(),
 		ArcModSettingsLabel(@"Your data", 13, NSFontWeightSemibold, NSColor.labelColor),
 		ArcModSettingsGroup(@[
 			ArcModSettingsRow(@"Import from Arc", @"Brings over your logins, spaces, folders, tabs, history, extensions and settings. Arc isn't changed.",
@@ -1745,6 +1761,11 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 }
 - (void)setTidyTitles:(NSSwitch *)sender { ArcModSetTidyTitlesOn(sender.state == NSControlStateValueOn); }
 - (void)setAgentTools:(NSSwitch *)sender { ArcModSetAgentToolsOn(sender.state == NSControlStateValueOn); }
+- (void)removeAgent:(NSButton *)sender {
+	Class engine = NSClassFromString(@"ArcWebContents");
+	SEL remove = NSSelectorFromString(@"arcmodRemoveAllowedAgent:");
+	if ([engine respondsToSelector:remove]) ((void (*)(id, SEL, NSString *))objc_msgSend)(engine, remove, sender.identifier);
+}
 - (void)setAppleScriptJavaScript:(NSSwitch *)sender {
 	[NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:ArcModAppleScriptJavaScriptKey];
 }
@@ -1848,6 +1869,8 @@ static void ArcModInstallSettingsPane(void) {
 	gOriginalItemSelected = (ItemSelectedIMP)ArcModReplaceMethod(style, selected, (IMP)ArcModItemSelected);
 	gOriginalSettingsShowWindow = (ShowWindowIMP)ArcModReplaceMethod(controller, @selector(showWindow:), (IMP)ArcModSettingsShowWindow);
 	// The answer to a question about a service is one of the pane's choices.
+	// From the engine, also after Remove. The pane is rebuilt after the click that caused it has ended.
+	[NSNotificationCenter.defaultCenter addObserverForName:@"ArcModAllowedAgentsChanged" object:nil queue:nil usingBlock:^(__unused NSNotification *note) { dispatch_async(dispatch_get_main_queue(), ^{ ArcModRefreshSettingsPane(); }); }];
 	[NSNotificationCenter.defaultCenter addObserverForName:ArcModStreamingAnswerSavedNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) { ArcModRefreshSettingsPane(); }];
 	ArcModLog(@"settings: ArcMod pane installed");
 }
