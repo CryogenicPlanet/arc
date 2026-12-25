@@ -1,6 +1,6 @@
 // What the live tests do. Each group starts from a fresh test profile. Add a check here for every bug that reaches the
 // everyday ArcMod, and make it look at the visible result.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -2455,12 +2455,15 @@ const agentPrograms = (): { readonly known: string; readonly claimsToBeClaude: s
   return { known: signed("helper", "company.thebrowser.Browser.mod.test-agent"), claimsToBeClaude: signed("claude", "com.anthropic.claude-code"), claimsToBeCodex: signed("codex", "codex"), namedCodex: signed("by others/codex") };
 };
 interface AgentConnection { readonly said: (line: RegExp, seconds?: number) => Promise<boolean>; readonly end: () => Promise<void> }
-// Connects through agent-client.ts. The test agent itself, or a program that one started, as an agent runs its tools.
-const agentConnects = (who: "test agent" | "test agent's tool" | "unrelated" | "claims to be Claude" | "claims to be Codex" | "is named codex"): AgentConnection => {
-  const programs = agentPrograms();
-  const client = join(import.meta.dir, "agent-client.ts");
-  const command = { "test agent": [programs.known, client], "test agent's tool": [programs.known, client, "--through", process.execPath], unrelated: [process.execPath, client], "claims to be Claude": [programs.claimsToBeClaude, client, "--through", process.execPath], "claims to be Codex": [programs.claimsToBeCodex, client, "--through", process.execPath], "is named codex": [programs.namedCodex, client, "--through", process.execPath] }[who];
-  const child = Bun.spawn([...command, portFile], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+type Command = readonly [string, ...string[]];
+// A copy of Bun that runs a command and waits for it, as an agent runs its tools.
+const startedBy = (program: string, command: Command): Command => [program, "-e", "process.exit(await Bun.spawn(process.argv.slice(1), { stdio: ['inherit', 'inherit', 'inherit'] }).exited)", ...command];
+// One that quits right away. The command waits until it's launchd's, so nothing that started it is among its parents,
+// and neither is an agent that runs these checks. The shell around it keeps stdin open, which Bun closes with the child.
+const leftBy = (program: string, command: Command): Command => ["/bin/sh", "-c", '"$@"; cat', "sh", program, "-e", "Bun.spawn(process.argv.slice(1), { stdio: ['inherit', 'inherit', 'inherit'] }).unref(); process.exit()",
+  "/bin/sh", "-c", 'while [ "$(ps -o ppid= -p $$)" -ne 1 ]; do sleep 0.1; done; exec "$@"', "sh", ...command];
+const connects = (command: Command): AgentConnection => {
+  const child = Bun.spawn([...command], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   const lines: string[] = [];
   void (async () => { for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) lines.push(...chunk.split("\n")); })();
   return {
@@ -2468,13 +2471,32 @@ const agentConnects = (who: "test agent" | "test agent's tool" | "unrelated" | "
     end: async () => { child.stdin.end(); await child.exited; },
   };
 };
+const agentClient = join(import.meta.dir, "agent-client.ts");
+const agentConnects = (who: "test agent" | "test agent's tool" | "test agent's tool, after it quit" | "unrelated" | "claims to be Claude" | "claims to be Codex" | "is named codex"): AgentConnection => {
+  const programs = agentPrograms();
+  const client = (program: string): Command => [program, agentClient, portFile];
+  const tool = client(process.execPath);
+  return connects({
+    "test agent": client(programs.known), "test agent's tool": startedBy(programs.known, tool), "test agent's tool, after it quit": leftBy(programs.known, tool), unrelated: leftBy(process.execPath, tool),
+    "claims to be Claude": leftBy(process.execPath, startedBy(programs.claimsToBeClaude, tool)), "claims to be Codex": leftBy(process.execPath, startedBy(programs.claimsToBeCodex, tool)), "is named codex": leftBy(process.execPath, startedBy(programs.namedCodex, tool)),
+  }[who]);
+};
+// Connects from zsh, which can give its connection to another process: $1 is the DevToolsActivePort file, and with "shared"
+// as $2 a second process has the connection too.
+const connectsFromShell = `zmodload zsh/net/tcp
+{ read port; read address } < $1
+ztcp 127.0.0.1 $port; fd=$REPLY
+[[ $2 = shared ]] && { sleep 60 <&$fd & }
+print -rn -- "GET $address HTTP/1.1"$'\r\n'"Host: 127.0.0.1:$port"$'\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n' >&$fd
+read -r reply <&$fd; [[ $reply = *" 101 "* ]] && print open
+cat; [[ $2 = shared ]] && kill $!`;
 // The real ones, if this Mac has them. Each runs with an empty home folder, so there's no account and nothing of the
 // person's. Claude Code starts the program as an MCP server; Codex starts it as a command.
 const [claudeCode, codex] = ["claude", "codex"].map((name) => Bun.which(name, { PATH: `${process.env.PATH ?? ""}:${join(homedir(), ".local/bin")}:/opt/homebrew/bin` }) ?? undefined);
 const realAgentConnects = (who: "Claude Code" | "Codex" | "Codex in Claude Code", programs: { readonly claudeCode: string; readonly codex: string }): AgentConnection => {
   const home = mkdtempSync(join(scratch, "agent-home-"));
   const log = join(home, "said.log");
-  const client = [process.execPath, join(import.meta.dir, "agent-client.ts"), "--log", log, portFile];
+  const client = [process.execPath, agentClient, "--log", log, portFile];
   const byCodex = [programs.codex, "sandbox", "-c", 'sandbox_mode="danger-full-access"', "--", ...client];
   const env = { HOME: home, CODEX_HOME: home, PATH: "/usr/bin:/bin:/opt/homebrew/bin", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
   const [command, ...args] = who === "Claude Code" ? client : byCodex;
@@ -2505,8 +2527,8 @@ const alwaysAllowed: Group = { name: "always allow an agent", run: async (_site,
     return await answerRemoteDebugging(wrong !== undefined ? "Cancel" : button === "Always Allow" ? `Always Allow ${app ?? ""}` : button) ?? wrong;
   };
   const connected = async (agent: AgentConnection): Promise<string | undefined> => await agent.said(/^targets/) ? undefined : "it didn't get connected";
-  const silently = async (agent: AgentConnection): Promise<string | undefined> => {
-    const open = await agent.said(/^targets/, 6);
+  const silently = async (agent: AgentConnection, sign = /^targets/): Promise<string | undefined> => {
+    const open = await agent.said(sign, 6);
     if (await questionSays() !== undefined) { await answerRemoteDebugging("Cancel"); return "ArcMod asked"; }
     return open ? undefined : "it didn't get connected";
   };
@@ -2551,6 +2573,37 @@ const alwaysAllowed: Group = { name: "always allow an agent", run: async (_site,
     if (wrong !== undefined) return wrong;
     const others = agentConnects("is named codex");
     return await during(others, async () => await asked(others, "Cancel", undefined));
+  });
+  await step("a tool that outlived the agent is asked about without its name", async () => {
+    const tool = agentConnects("test agent's tool, after it quit");
+    return await during(tool, async () => await asked(tool, "Cancel", undefined));
+  });
+  // As after an update. macOS can't tell then whose program is running, so it could be another agent's.
+  await step("so is a tool whose program was replaced or deleted while it runs", async () => {
+    const program = join(scratch, "agent-programs", "updated");
+    const ready = `${program}.port`;
+    const after = async (change: () => void): Promise<string | undefined> => {
+      copyFileSync(agentPrograms().claimsToBeCodex, program);
+      rmSync(ready, { force: true });
+      const tool = connects(startedBy(agentPrograms().known, [program, agentClient, ready]));
+      return await during(tool, async () => {
+        if (!await tool.said(/^started/)) return "the tool didn't start";
+        change();
+        symlinkSync(portFile, ready);
+        return await asked(tool, "Cancel", undefined);
+      });
+    };
+    const replaced = await after(() => { copyFileSync("/usr/bin/true", `${program}.new`); renameSync(`${program}.new`, program); });
+    const deleted = await after(() => rmSync(program));
+    return replaced === undefined && deleted === undefined ? undefined : `replaced: ${replaced ?? "fine"}; deleted: ${deleted ?? "fine"}`;
+  });
+  await step("so is a connection that two of its processes share", async () => {
+    const shell = (how: "alone" | "shared"): AgentConnection => connects(startedBy(agentPrograms().known, ["/bin/zsh", "-c", connectsFromShell, "zsh", portFile, how]));
+    const alone = shell("alone");
+    const unshared = await during(alone, async () => await silently(alone, /^open/));
+    if (unshared !== undefined) return `not even one process's connection is recognized: ${unshared}`;
+    const shared = shell("shared");
+    return await during(shared, async () => await asked(shared, "Cancel", undefined));
   });
   await step("it still holds after a restart", async () => {
     await quit();
@@ -2695,6 +2748,22 @@ const windowDialogs: Group = { name: "window dialogs", run: async (_site, report
     const back = await settled(2);
     await close(socket);
     return alone ?? back;
+  }));
+  report(await watch("a full-screen window's dialog opens over it, and the screen stays on it", async () => {
+    const switches = async (): Promise<number> => Number((await probe({ do: "screens" }))?.switches);
+    const toggle = async (): Promise<unknown> => await probe({ do: "send", window: "Arc.BrowserWindow", command: "toggleFullScreen:" });
+    await toggle();
+    const entered = await waitFor(async () => { const window = await browser(); return window?.fullScreen && window.onSpace ? true : undefined; }, 8);
+    await Bun.sleep(1500);
+    const before = await switches();
+    const socket = entered === undefined ? "the window didn't go full screen" : await ask();
+    const wrong = typeof socket === "string" ? socket : await settled(2) ?? (!(await dialog())?.onSpace ? "the dialog is on another space" : !(await dialog())?.attached ? "the dialog isn't attached to the window" : undefined);
+    await close(socket);
+    const switched = await switches() - before;
+    await toggle();
+    const left = await waitFor(async () => { const window = await browser(); return window !== undefined && !window.fullScreen ? true : undefined; }, 8);
+    await Bun.sleep(1000);
+    return wrong ?? (switched !== 0 ? `the screen changed spaces ${switched} times` : left === undefined ? "the window stayed full screen" : undefined);
   }));
   report(await watch("a dialog closes with its window, and the connection is refused", async () => {
     const socket = await ask();

@@ -11,7 +11,7 @@ import { forgetWindows } from "./saved-state";
 import { hasTurn, marked, takeTurn } from "./turn";
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
-export type Window = { readonly class: string; readonly title: string; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly sheet: boolean; readonly parent: number; readonly attached: boolean; readonly fullScreen: boolean; readonly number: number; readonly covered: number };
+export type Window = { readonly class: string; readonly title: string; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly sheet: boolean; readonly parent: number; readonly attached: boolean; readonly fullScreen: boolean; readonly number: number; readonly covered: number; readonly onSpace: boolean };
 export type MenuItem = { readonly path: string; readonly enabled: boolean };
 export type Target = { readonly id: string; readonly type: string; readonly url: string; readonly webSocketDebuggerUrl: string };
 

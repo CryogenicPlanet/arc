@@ -461,18 +461,23 @@ static NSDictionary *answer(NSDictionary *request) {
       [windows addObject:@{@"number": @(window.windowNumber), @"class": NSStringFromClass(window.class), @"title": window.title ?: @"",
         @"x": @(window.frame.origin.x), @"y": @(window.frame.origin.y), @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"parent": @(window.sheetParent.windowNumber), @"attached": @(window.sheetParent != nil || window.parentWindow != nil),
         @"fullScreen": @((window.styleMask & NSWindowStyleMaskFullScreen) != 0),
-        @"covered": @(window.titlebarAppearsTransparent ? 0 : NSMaxY(window.contentView.frame) - NSMaxY(window.contentLayoutRect))}];
+        @"onSpace": @(window.onActiveSpace),
+        @"covered": @(window.titlebarAppearsTransparent && window.titleVisibility == NSWindowTitleHidden ? 0 : NSMaxY(window.contentView.frame) - NSMaxY(window.contentLayoutRect))}];
     }
     return @{@"windows": windows};
   }
-  // Each screen without its menu bar and Dock, in the coordinates of "windows".
+  // Each screen without its menu bar and Dock, in the coordinates of "windows". "switches": how often macOS went to another
+  // space since this was first asked.
   if ([action isEqual:@"screens"]) {
+    static NSInteger switches = 0;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) { switches++; }]; });
     NSMutableArray *screens = [NSMutableArray new];
     for (NSScreen *screen in NSScreen.screens) {
       NSRect area = screen.visibleFrame;
       [screens addObject:@{@"x": @(area.origin.x), @"y": @(area.origin.y), @"width": @(area.size.width), @"height": @(area.size.height)}];
     }
-    return @{@"screens": screens};
+    return @{@"screens": screens, @"switches": @(switches)};
   }
   // How many windows macOS takes the app to have: AppKit's own answers (Dock clicks, quitting after the last window), the
   // Window menu, and the ones that apps which share windows would list.
