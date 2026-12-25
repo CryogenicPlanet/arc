@@ -36,6 +36,7 @@ static const void *kUnofferedKey = &kUnofferedKey;
 static const void *kVisitKey = &kVisitKey;
 static const void *kPlayedKey = &kPlayedKey;
 NSString *const ArcModFairPlayKey = @"ArcModFairPlay";
+NSNotificationName const ArcModStreamingAnswerSavedNotification = @"ArcModStreamingAnswerSaved";
 
 // The engine's methods, as they were before ArcMod's hooks, so ArcMod's own calls don't come back through them.
 static void (*originalSetUrl)(id, SEL, NSURL *);
@@ -1254,9 +1255,13 @@ static void ArcModMoveTo(ArcModLayer next, ArcModLayer failed, id contents, NSUR
 		else [ArcModLayers() learn:next why:ArcModLayerRefused for:service];
 	}
 	ArcModApplyStreamingLayers();
-	if (next == ArcModLayerSafari) ArcModShowStreaming(contents, url);
+	if (next == ArcModLayerSafari) {
+		ArcModShowStreaming(contents, url);
+		return;
+	}
+	ArcModHideStreaming(contents);
 	// The engine changes what the site sees at the next request.
-	else originalReload(ArcModSend(contents, @"navigationController"), @selector(reload));
+	originalReload(ArcModSend(contents, @"navigationController"), @selector(reload));
 }
 
 // This way failed: go on to the next.
@@ -1295,18 +1300,30 @@ static void ArcModOfferNext(id contents, NSURL *url) {
 	[alert addButtonWithTitle:@"Not Now"];
 	[asking setObject:alert.window forKey:site];
 	ArcModLayer failed = ArcModLayerOf(contents, url);
+	BOOL incognito = ArcModIsIncognito(ArcModContextOf(contents));
 	__weak id weakContents = contents;
 	[alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse response) {
+		// Settings may have changed the name that the page is saved under while the question was open.
+		NSString *service = ArcModRecordNameOf(url);
+		if (response == NSAlertSecondButtonReturn) [ArcModOfferedSites() addObject:service];
+		// A closed tab can still have its address, but not its page.
 		id tab = weakContents;
-		NSURL *now = tab ? ArcModSend(tab, @"url") : nil;
-		if (response == NSAlertSecondButtonReturn) [ArcModOfferedSites() addObject:site];
-		if (response != NSAlertFirstButtonReturn || ![now isKindOfClass:NSURL.class] || ![ArcModRecordNameOf(now) isEqualToString:site]) return;
-		// Safari's engine was switched off in Settings while the question was open.
-		if (next == ArcModLayerSafari && !ArcModSafariStreamingOn()) return;
+		if (response != NSAlertFirstButtonReturn || !tab || ![ArcModSend(tab, @"nativeView") isKindOfClass:NSView.class]) return;
+		NSURL *now = ArcModSend(tab, @"url");
+		if (![now isKindOfClass:NSURL.class] || ![ArcModRecordNameOf(now) isEqualToString:service]) return;
+		if (next == ArcModLayerSafari && !ArcModSafariStreamingOn()) {
+			NSAlert *off = [NSAlert new];
+			off.messageText = @"Safari's engine is switched off";
+			off.informativeText = @"It was switched off in Settings → ArcMod while the question was open. To use it here, switch it on there and reload the page.";
+			[off beginSheetModalForWindow:window completionHandler:nil];
+			return;
+		}
 		// The answer is a choice, unless it's about one bad day. The tab goes where the button said, also if another tab or
 		// Settings moved the service meanwhile: this is the later answer.
-		if (failed == ArcModLayerTab && !ArcModIsIncognito(ArcModContextOf(tab))) [ArcModLayers() pick:next for:site];
+		BOOL choice = failed == ArcModLayerTab && !incognito;
+		if (choice) [ArcModLayers() pick:next for:service];
 		ArcModMoveTo(next, failed, tab, now);
+		if (choice) [NSNotificationCenter.defaultCenter postNotificationName:ArcModStreamingAnswerSavedNotification object:nil];
 	}];
 }
 

@@ -1465,6 +1465,70 @@ const protectedMedia: Group = { name: "protected media", run: async (site, repor
     const kept = record(); await closeTab(asking.target);
     return moved === undefined ? "the tab isn't in Safari's engine after a yes" : /why = picked/.test(kept) ? undefined : `the answer wasn't kept: ${kept}`;
   }));
+  const did = (reply: Record<string, unknown> | undefined, what: string): boolean => reply?.[what] === true || reply?.[what] === 1;
+  const pressYes = async (): Promise<boolean> => did(await probe({ do: "button", window: "", title: "Use Safari's Engine" }), "pressed");
+  const covered = async (): Promise<boolean> => ((await probe({ do: "views", match: "ArcModStreamView" }))?.views as unknown[] | undefined ?? []).length > 0;
+  const saved = (): string => output(["defaults", "read", bundleId, "ArcModStreamingServices"]).replace(/\s+/g, " ");
+  // "0.0.1" stands in for example.com, and 127.0.0.1 for watch.example.com: a saved site counts for what ends in its name.
+  // 3 adds it in Settings (Safari's engine) and 0 takes it away again (Automatic).
+  for (const [name, before, meanwhile, under] of [["was added", undefined, 3, "0.0.1"], ["was taken away", 1, 0, "127.0.0.1"]] as const) {
+    await start();
+    report(await watch(`the question's button also works if the site it belongs to ${name} in Settings meanwhile`, async () => {
+      if (before !== undefined && !did(await probe({ do: "pick way", service: "0.0.1", way: before }), "picked")) return "nothing was picked";
+      const broken = await drm("refuse");
+      if (broken !== undefined) return broken;
+      if (await offer(8) === undefined) return "no offer after the license was refused";
+      if (!did(await probe({ do: "pick way", service: "0.0.1", way: meanwhile }), "picked")) return "nothing was picked";
+      if (await covered()) return "it moved before the answer, so this says nothing";
+      if (!await pressYes()) return "the offer has no Use Safari's Engine button";
+      if (!await onScreen("a020c0", 0.5)) return "the page isn't in Safari's engine after accepting";
+      return new RegExp(`"${under.replaceAll(".", "\\.")}" = \\{[^}]*layer = safari;[^}]*why = picked;`).test(saved()) ? undefined : `the answer wasn't kept for ${under}: ${saved()}`;
+    }));
+  }
+  await start();
+  report(await watch("the question's button says so if Safari's engine was switched off in Settings meanwhile", async () => {
+    const broken = await drm("refuse");
+    if (broken !== undefined) return broken;
+    if (await offer(8) === undefined) return "no offer after the license was refused";
+    if (!did(await probe({ do: "safari engine", on: false }), "set")) return "the switch wasn't found";
+    if (!await pressYes()) return "the offer has no Use Safari's Engine button";
+    const said = await waitFor(async () => JSON.stringify((await probe({ do: "sheet" }))?.texts ?? []).includes("Safari's engine is switched off") ? true : undefined, 5);
+    if (said === undefined) return "it says nothing";
+    if (await covered() || record() !== "nothing") return `it moved all the same: ${record()}`;
+    if (!did(await probe({ do: "button", window: "", title: "OK" }), "pressed")) return "the message has no OK button";
+    return await waitFor(async () => await offer(0.3) === undefined ? true : undefined, 4) === undefined ? "the message stayed" : undefined;
+  }));
+  await start();
+  report(await watch("an open Settings pane shows the answer to the question", async () => {
+    const broken = await drm("refuse");
+    if (broken !== undefined) return broken;
+    if (await offer(8) === undefined) return "no offer after the license was refused";
+    await probe({ do: "press", item: "Arc > Settings…" });
+    const pane = await waitFor(async () => did(await probe({ do: "pressControl", window: "Settings.", name: "ArcMod" }), "pressed") ? true : undefined, 6);
+    if (pane === undefined) return "there is no ArcMod tab in Settings";
+    const row = async (service: string): Promise<boolean> => ((await probe({ do: "controls" }))?.windows as readonly { readonly window: string; readonly controls: readonly { readonly value: string }[] }[] | undefined ?? [])
+      .some((window) => window.window.startsWith("Settings.") && window.controls.some((control) => control.value === service));
+    if (await waitFor(async () => await row("Netflix") ? true : undefined, 6) === undefined) return "the pane shows no services";
+    if (await row("127.0.0.1")) return "the site was there before the answer";
+    if (!await pressYes()) return "the offer has no Use Safari's Engine button";
+    return await waitFor(async () => await row("127.0.0.1") ? true : undefined, 5) === undefined ? "the pane still shows the services from before" : undefined;
+  }));
+  await start();
+  report(await watch("the answer to the question of an incognito tab that has closed isn't saved", async () => {
+    await probe({ do: "press", item: "File > New Incognito Window" });
+    await Bun.sleep(2500);
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/color/20c040"}`);
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/drm?mode=refuse"}`);
+    if (await offer(15) === undefined) return "no offer after the license was refused";
+    const target = (await targets()).find((one) => one.url.includes("/drm?mode=refuse"));
+    if (target === undefined) return "the tab wasn't found";
+    await closeTab(target);
+    if (await waitFor(async () => (await targets()).some((one) => one.id === target.id) ? undefined : true, 6) === undefined) return "the tab didn't close";
+    // The question may go with its tab.
+    console.log(`     the question was still there: ${String(await pressYes())}`);
+    await Bun.sleep(1500);
+    return record() === "nothing" ? undefined : `it was saved: ${record()}`;
+  }));
   await start({ settings: { ArcModStreamingTestService: true } });
   // A slow connection or an ended sign-in looks the same.
   report(await watch("a streaming service that just gets no license asks, and doesn't move by itself", async () =>
