@@ -40,6 +40,8 @@ const toNext = async (lab: Lab, from: string, to: string, on: "master" | "tag"):
   report.check("the next update starts from this checkout", plist("ArcModRepository") === source, plist("ArcModRepository"));
   await quit();
   copy(app, kept(to));
+  // The release after this commit always has this commit's engine.
+  if (to === lab.plan.next && engine() === engine(kept(from))) console.log(`       ${from} and ${to} have the same engine, so nothing here shows that an update replaces it; setup --engine <another ArcCore.framework> does`);
   await opensAndQuits(lab, to);
 };
 export const fromNewestRelease = (lab: Lab): Promise<void> => toNext(lab, lab.plan.from, lab.plan.next, "master");

@@ -116,6 +116,10 @@ const launch = async (base: Readonly<Record<string, string>>): Promise<boolean> 
   must(["open", "-g", ...Object.entries(own).flatMap(([name, value]) => ["--env", `${name}=${value}`]), app]);
   return await comes(() => windows() > 0, 40);
 };
+// Without a connection the app offers nothing, which looks like a broken updater (seen on 2026-12-24).
+const reachesGitHub = async (): Promise<void> => {
+  if (await latestRelease().catch(() => undefined) === undefined) throw new Error("not tested: the app asks the real GitHub for the newest release, and this Mac can't reach it");
+};
 const question = /Update ArcMod to v[\d.]+\?/;
 const offered = async (): Promise<boolean> => {
   // The item is called "Update to …" once it knows of a newer release.
@@ -134,6 +138,7 @@ const emptyTrash = (): void => {
 
 const updateButton = async ({ github, report }: Lab, which: typeof old | typeof next): Promise<void> => {
   report.note(`${which}: Update in ArcMod's menu`);
+  await reachesGitHub();
   await end();
   forget(id);
   const base = prepare(github.url);
@@ -201,6 +206,7 @@ export const oneLine = async ({ github, report }: Lab): Promise<void> => {
 export const questions = async ({ github, report }: Lab): Promise<void> => {
   for (const [stamp, wanted] of [[longAgo, question], ["v99.0.0", /ArcMod is up to date/]] as const) {
     report.note(`Check for Updates…, installed as ${stamp}`);
+    await reachesGitHub();
     await end();
     forget(id);
     const base = prepare(github.url);

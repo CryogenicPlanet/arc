@@ -81,8 +81,12 @@ that fails without it.
   - Making a release: once the live tests have passed, put the pair in `tested`. `tools/build-dmg.ts` refuses to build a
     versioned release while it's wrong, and prints the right one. It also refuses when an updater changed since both were
     last run for real: `bun tools/update-rehearsal/run.ts` does that in about 20 minutes, with a stand-in for GitHub, and
-    records it in `resources/update-rehearsal.json`. An engine that isn't on GitHub yet goes in with `--engine`. The
-    downloaded app asks the real GitHub for the newest version, so those parts need a connection.
+    records it in `resources/update-rehearsal.json`. An engine that isn't on GitHub yet goes in with `--engine`. So
+    does any other engine while the pin is still the last release's, or the run can't show that an update replaces the
+    engine. The downloaded app asks the real GitHub for the newest version, so those parts need a connection.
+  - The last full run (2026-12-24) went from v0.3.0 to this commit and on to a release after it, with another compiled
+    engine for the new ones. All 15 parts passed. The parts with the downloaded app's Update button and its question first
+    failed because the test Mac had lost its connection, and passed when it was back. They now say so.
   - The value for v0.2.4 is computed from its tag with today's list of files. No checkout can match it, because the
     builder itself counts and has changed since. v0.2.4 has the old builder, so its own checkout still needs
     `--untested`; all of this holds from the next release on.

@@ -75,13 +75,15 @@ const engineFile = async (pin: Pin, framework: string | undefined): Promise<stri
 const release = async (tag: string, framework?: string): Promise<Readonly<Record<string, string>>> => {
   rename();
   const pin = pinIn(releases), file = await engineFile(pin, framework), sha256 = sum(file);
-  const save = (appChanges: string): void => { writeFileSync(join(releases, "resources/engine-release.json"), `${JSON.stringify({ ...pin, sha256, tested: { sha256, appChanges } }, null, 2)}\n`); };
+  // The next release may still pin the newest one's engine. A compiled one needs an address of its own then.
+  const url = framework === undefined ? pin.url : `${pin.url}.${tag}`;
+  const save = (appChanges: string): void => { writeFileSync(join(releases, "resources/engine-release.json"), `${JSON.stringify({ ...pin, url, sha256, tested: { sha256, appChanges } }, null, 2)}\n`); };
   save("0");
   if (existsSync(join(releases, "tools/engine-gate.ts"))) save(must(["bun", "-e", 'console.log((await import("./tools/engine-gate")).appChanges(process.cwd()))'], releases));
   inReleases("add", "-A");
   inReleases("commit", "-q", "-m", `Release ${tag}`);
   inReleases("tag", "-f", tag);
-  return { [new URL(pin.url).pathname]: file };
+  return { [new URL(url).pathname]: file };
 };
 
 // Arc itself, from this checkout, where Git LFS looks for it.
