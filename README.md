@@ -338,8 +338,8 @@ Mac. Each is a choice of its own: allowing one never allows the other.
 ArcMod doesn't show when something is connected: Chrome's bar about it doesn't appear in Arc's windows. So after **Always
 Allow**, nothing on screen tells you that an agent is using your browser.
 
-To take it back, choose **Remove** in **Settings → ArcMod**. That also disconnects the sessions that are connected at that
-moment.
+To take it back, choose **Remove** in **Settings → ArcMod**. That also disconnects every connection that ArcMod recognized
+as that app's. One that you allowed without the app's name in the question stays until its program or ArcMod quits.
 
 ArcMod recognizes the app by its maker's signature on the program that's running, not by its name. Codex is the
 command-line program, also when the ChatGPT app runs it. If Claude Code starts Codex, or the other way round, the nearest
@@ -349,6 +349,11 @@ ArcMod asks as before, without the third button, if:
 
 - the program wasn't started by Claude Code or Codex, or has outlived the session that started it
 - it can't tell for certain, for example because the program has already quit
+- an update replaced or deleted the agent's program, or one in between such as Node, while the session was running. The
+  question then says "An external app". Start a new session to be recognized again
+
+If your Keychain is locked, or you refused ArcMod's request to use it, ArcMod can't check who is always allowed, so it
+treats nobody as allowed. The question still names the app, but has no **Always Allow** button.
 
 It isn't a lock against harmful software on your Mac. A program that runs under your account can start Claude Code or
 Codex itself and connect that way. Without **Always Allow**, you'd at least see a question.

@@ -1868,9 +1868,9 @@ static void ArcModInstallSettingsPane(void) {
 	gOriginalToolbarItem = (ToolbarItemIMP)ArcModReplaceMethod(tabs, itemFor, (IMP)ArcModToolbarItem);
 	gOriginalItemSelected = (ItemSelectedIMP)ArcModReplaceMethod(style, selected, (IMP)ArcModItemSelected);
 	gOriginalSettingsShowWindow = (ShowWindowIMP)ArcModReplaceMethod(controller, @selector(showWindow:), (IMP)ArcModSettingsShowWindow);
-	// The answer to a question about a service is one of the pane's choices.
 	// From the engine, also after Remove. The pane is rebuilt after the click that caused it has ended.
 	[NSNotificationCenter.defaultCenter addObserverForName:@"ArcModAllowedAgentsChanged" object:nil queue:nil usingBlock:^(__unused NSNotification *note) { dispatch_async(dispatch_get_main_queue(), ^{ ArcModRefreshSettingsPane(); }); }];
+	// The answer to a question about a service is one of the pane's choices.
 	[NSNotificationCenter.defaultCenter addObserverForName:ArcModStreamingAnswerSavedNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) { ArcModRefreshSettingsPane(); }];
 	ArcModLog(@"settings: ArcMod pane installed");
 }
