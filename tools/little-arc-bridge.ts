@@ -7,14 +7,14 @@
 // it would keep running with no way back to it. Where a link replaces a page, the second site below takes the way Arc
 // already has for a link in another profile: close that Little Arc, then open one for the link. The third site is where
 // those two steps are handed over, so the dylib can leave out the first when the page has something to lose. The fourth
-// is where Arc puts a new Little Arc 30 points off another one.
+// is where Arc has decided where a new Little Arc goes.
 //
 // All four branch to code in the zero padding at the end of the __TEXT segment (after __eh_frame). It finds the
 // dylib's functions with dlsym; without them, Arc's own behavior stays.
 export const littleArcDecisionSite = 0x102a7cc08n;
 export const littleArcReplaceSite = 0x102a7b68cn;
 export const littleArcCloseSite = 0x102a7b9fcn;
-export const littleArcFrameSite = 0x1002c20ecn;
+export const littleArcFrameSite = 0x1002bfa2cn;
 export const littleArcBridgeAddress = 0x104153c00n;
 export const littleArcDecisionName = "ArcModLittleArcForRequest";
 export const littleArcReplaceName = "ArcModLittleArcReplaces";
@@ -24,7 +24,7 @@ export const littleArcFrameName = "ArcModLittleArcFrame";
 const DLSYM_STUB = 0x1035ad624n;
 const SESSION_TYPE = 0x10227b774n; // LittleBrowserSession's metadata accessor
 const MERGE_EFFECTS = 0x102a1fc9cn;
-const OFFSET_RECT = 0x1035ac214n; // CGRectOffset's stub
+const FIT_FRAME = 0x101705c2cn; // keeps a new Little Arc's frame on the screen
 const WINDOW_STATE_TYPE = 0x102264844n; // PersistedLittleBrowserState's, which the destroy helper takes
 const DESTROY = 0x100008314n;
 const DECISION_END = 0x102a7cbe0n; // returns w8
@@ -35,7 +35,7 @@ const KEEP_PATH = 0x102a7b6e0n;
 export const littleArcDecisionOriginal = Buffer.from("7403168bb60358f8e80316aa8be3df97", "hex");
 export const littleArcReplaceOriginal = Buffer.from("1f040071fb0314aaf40317aaa1020054", "hex");
 export const littleArcCloseOriginal = Buffer.from("e00316aa532e569768b240f9e00317aaa890fe97", "hex");
-export const littleArcFrameOriginal = Buffer.from("e00314aab0e8cb9404d0671e05d0771e4aa8cb94", "hex");
+export const littleArcFrameOriginal = Buffer.from("d36a68f8b50314f8e00315aaf40313aa80185194", "hex");
 
 const branch = (from: bigint, to: bigint, link = false): number => {
   const delta = to - from;
@@ -122,10 +122,10 @@ const instructions: readonly number[] = [
   0xa94123e0, // ldp x0, x8, [sp, #0x10]
   0xa8c27bfd, // ldp x29, x30, [sp], #0x20
   branch(at(49), MERGE_EFFECTS), // returns to Arc's code
-  // Arc's call, then the dylib's answer for the frame it gave (d0-d3). x23 is the new window, x20 the other one.
+  // Arc's call, then the dylib's answer for the frame it gave (d0-d3). x22 is the new window.
   0xa9bd7bfd, // stp x29, x30, [sp, #-0x30]!
   0x910003fd, // mov x29, sp
-  branch(at(52), OFFSET_RECT, true),
+  branch(at(52), FIT_FRAME, true),
   0x6d0107e0, // stp d0, d1, [sp, #0x10]
   0x6d020fe2, // stp d2, d3, [sp, #0x20]
   adrX1(55, FRAME_NAME),
@@ -135,8 +135,8 @@ const instructions: readonly number[] = [
   0x6d4107e0, // ldp d0, d1, [sp, #0x10]
   0x6d420fe2, // ldp d2, d3, [sp, #0x20]
   near(CBZ_X9, 61, 65),
-  0xaa1703e0, // mov x0, x23
-  0xaa1403e1, // mov x1, x20
+  0xaa1603e0, // mov x0, x22
+  0xd503201f, // nop
   0xd63f0120, // blr x9
   0xa8c37bfd, // ldp x29, x30, [sp], #0x30
   0xd65f03c0, // ret
