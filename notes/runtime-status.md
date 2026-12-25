@@ -136,7 +136,8 @@ that fails without it.
   - Checks, all in `restarts`: "a new install offers the import from Arc, and pages behind the offer get their titles",
     "the import offer makes way for a save panel, and never comes on an incognito window", "Quit in the menu asks while
     the import offer is open, and the offer comes back if you stay", "Quit works while the import offer is open, and the
-    next launch asks again" and "closing the window with the import offer is no answer: the next launch asks again".
+    next launch asks again", "closing the window with the import offer is no answer: the next launch asks again" and "the
+    import offer comes back after a quit that was called off because of a download".
   - Not tested: that the offer stays away while Arc is slow to quit, and "Couldn't open the import window", which only
     the everyday ArcMod shows. Test builds don't check for updates, so the live tests can't reach the update question or
     its result. The rehearsal of the updaters does (`questions`). In both the main queue stood still on v0.3.0's app and

@@ -320,8 +320,9 @@ const allOpen = async (parts: readonly string[]): Promise<string | undefined> =>
 // A link or file that another app opens while ArcMod isn't running, which starts it. Arc keeps these aside until its
 // windows are back (AppState.urlsToOpenAfterStateRestoration) and opens them then, a path that a running Arc never uses.
 // macOS brings the windows back only if "Close windows when quitting an application" is off, so both ways are tried.
-// macOS often starts an app without the link it was started for, whatever the app (seen on 2026-12-22 with one that has
-// nothing of ours in it), so a start only counts if the event arrived. Returns why there's nothing to look at.
+// After about a week without a restart, macOS often starts an app without its link, whatever the app (seen on 2026-12-22
+// with one that has nothing of ours in it), so a start only counts if the event arrived. Returns why there's nothing to
+// look at.
 const notDelivered = "macOS started ArcMod without delivering the link or file";
 const startWith = async (opening: readonly string[], restore: boolean, prepare: () => Promise<void>, tries = 4): Promise<string | undefined> => {
   await start({ restore });

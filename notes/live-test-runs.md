@@ -43,12 +43,13 @@ Search again for `BrowserView::GetBrowserViewForBrowser`, `BrowserElementsViews:
 
 - **A link starts ArcMod, and the tabs from before seem gone** (2026-12-23): they aren't. If macOS doesn't bring the windows
   back, only Little Arc opens. Arc's own engine does the same, and the sidebar is back in the next ordinary window. The
-  check used to look for the tabs without opening one. macOS loses most links that start an app on the test Mac,
-  so these checks are often "not tested". It isn't ArcMod: a bare app loses them too, signed with a certificate or not
+  check used to look for the tabs without opening one. macOS lost most links that start an app on the test Mac,
+  so these checks were often "not tested". It wasn't ArcMod: a bare app lost them too, signed with a certificate or not
   (14 of 18 and 16 of 18). macOS keeps a list of apps by process ID, and after a week without a restart that list still
   has old apps under IDs that are in use again. It then ignores the note that a link is coming. The system log says
   "Attempted to hint an app for which we already have an app" for each of the 9 lost links in a run of 10, and not for
-  the one that arrived. Restarting that Mac should help; not tried.
+  the one that arrived. Restarting that Mac helped (2026-12-24): the bare app got 10 of 10 links, and none of
+  the start checks was "not tested". If they are again, restart it.
 - **Scrolling in incognito** (2026-12-17): reported, never reproduced. A long local page scrolled the same in both kinds of window. Real sites and a hand on a trackpad weren't tested.
 - **Archive Tab after selecting a background tab** (2026-12-21): works, and has a check.
 - **Agents followed your selected tab** (2026-12-21): Computer Use drives Arc's window, so it shares your selection. ArcMod's agent tools and Playwright address each page directly, and have a check.

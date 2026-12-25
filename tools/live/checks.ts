@@ -1588,6 +1588,24 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
   await Bun.sleep(8000);
   report(await watch("the import offer doesn't come back after Not Now", async () =>
     offerRestart ?? (await offers() === undefined ? undefined : "the offer came back on the next launch")));
+  // Quitting from outside skips Quit's own question. Arc then asks about the download while macOS waits for its answer, a
+  // state that Quit in the menu doesn't reach if you stay.
+  await start({ settings: { ArcModOfferImportInTests: true } });
+  report(await watch("the import offer comes back after a quit that was called off because of a download", async () => {
+    if (await waitFor(offers, 70) === undefined) return "no import offer on the first launch";
+    const page = await openTab(`${site.url}/next`);
+    await page.evaluate("location='/slow.bin';1");
+    await Bun.sleep(3000);
+    page.close();
+    const says = async (): Promise<string> => JSON.stringify((await probe({ do: "controls" }))?.windows ?? "");
+    const asks = async (): Promise<true | undefined> => /Downloads in progress/.test(await says()) ? true : undefined;
+    // Not from inside the app, where the test would be waiting for its own answer.
+    output(["osascript", "-e", "ignoring application responses", "-e", `tell application id "${bundleId}" to quit`, "-e", "end ignoring"]);
+    if (await waitFor(asks, 8) === undefined) return "Arc didn't ask about the download";
+    await probe({ do: "button", window: "", title: "Keep browsing" });
+    if (await waitFor(async () => await asks() === undefined ? true : undefined, 5) === undefined) return "Arc's question stayed open after Keep browsing";
+    return await waitFor(async () => /Bring your Arc over/.test(await says()) ? true : undefined, 8) === undefined ? "the offer wasn't back after 8 seconds" : undefined;
+  }));
   // With `restore` off, macOS doesn't save the window either.
   await start({ restore: true });
   (await openTab(`${site.url}/color/20c040`)).close();
@@ -1610,7 +1628,7 @@ const restarts: Group = { name: "restarts", run: async (site, report) => {
     if (await open() !== 1) return `${await open()} windows after the restart`;
     return appSaid(/launch: nothing to restore/) === undefined ? undefined : "ArcMod took a restart for a launch with nothing to restore";
   }));
-  // On the second Mac, macOS often starts an app without giving it the link, also an app that isn't ArcMod. Then there's
+  // After about a week without a restart, macOS often starts an app without giving it the link, whatever the app. Then there's
   // nothing to look at, so it tries again, and reports "untested" instead of passing or failing.
   const byLink = async (triesLeft: number): Promise<{ readonly arrived: boolean; readonly problem?: string }> => {
     const problem = await start({ opening: [`${site.url}/color/20c0c0`], settings: { openExternalLinksInLittleBrowserEnabled: false, ArcModLittleArcLinksDefaulted: true } })
