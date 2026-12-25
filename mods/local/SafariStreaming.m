@@ -1243,20 +1243,13 @@ static ArcModVisit *ArcModVisitAfter(ArcModLayer failed, id contents, NSURL *url
 	return visit;
 }
 
-// This way failed: go on to the next. Moving away from the normal tab is remembered, for the next tab too. A failure of
-// FairPlay counts for this visit only, because it can be one bad day.
-static void ArcModMoveOn(id contents, NSURL *url) {
+// Moving away from the normal tab is remembered, for the next tab too. A failure of FairPlay counts for this visit only,
+// because it can be one bad day.
+static void ArcModMoveTo(ArcModLayer next, ArcModLayer failed, id contents, NSURL *url) {
 	NSString *service = ArcModRecordNameOf(url);
-	if (!service) return;
-	ArcModLayer now = ArcModLayerOf(contents, url), next = ArcModNextLayer(contents, url);
-	ArcModVisit *visit = ArcModVisitAfter(now, contents, url);
-	if (next == ArcModLayerNone) {
-		ArcModNothingWorked(contents, url);
-		return;
-	}
-	visit.layer = next;
+	ArcModVisitAfter(failed, contents, url).layer = next;
 	id context = ArcModContextOf(contents);
-	if (now == ArcModLayerTab) {
+	if (failed == ArcModLayerTab) {
 		if (ArcModIsIncognito(context)) ArcModIncognitoSessionOf(contents, context).layers[service] = @(next);
 		else [ArcModLayers() learn:next why:ArcModLayerRefused for:service];
 	}
@@ -1264,6 +1257,18 @@ static void ArcModMoveOn(id contents, NSURL *url) {
 	if (next == ArcModLayerSafari) ArcModShowStreaming(contents, url);
 	// The engine changes what the site sees at the next request.
 	else originalReload(ArcModSend(contents, @"navigationController"), @selector(reload));
+}
+
+// This way failed: go on to the next.
+static void ArcModMoveOn(id contents, NSURL *url) {
+	if (!ArcModRecordNameOf(url)) return;
+	ArcModLayer now = ArcModLayerOf(contents, url), next = ArcModNextLayer(contents, url);
+	if (next != ArcModLayerNone) {
+		ArcModMoveTo(next, now, contents, url);
+		return;
+	}
+	(void)ArcModVisitAfter(now, contents, url);
+	ArcModNothingWorked(contents, url);
 }
 
 // Not sure that the site refused: ask.
@@ -1296,21 +1301,12 @@ static void ArcModOfferNext(id contents, NSURL *url) {
 		NSURL *now = tab ? ArcModSend(tab, @"url") : nil;
 		if (response == NSAlertSecondButtonReturn) [ArcModOfferedSites() addObject:site];
 		if (response != NSAlertFirstButtonReturn || ![now isKindOfClass:NSURL.class] || ![ArcModRecordNameOf(now) isEqualToString:site]) return;
-		// The answer is a choice, unless it's about one bad day. It's saved after the move, which starts from where the tab is.
-		BOOL choice = failed == ArcModLayerTab && !ArcModIsIncognito(ArcModContextOf(tab));
-		ArcModLayer way = ArcModLayerOf(tab, now);
-		// Another tab, or Settings, moved the service while the question was open, and this tab hasn't followed yet.
-		if (way == failed) {
-			ArcModMoveOn(tab, now);
-		} else {
-			(void)ArcModVisitAfter(failed, tab, now);
-			if (way == ArcModLayerSafari) ArcModShowStreaming(tab, now);
-			else originalReload(ArcModSend(tab, @"navigationController"), @selector(reload));
-		}
-		ArcModLayer moved = way == failed ? ArcModVisitOf(tab, now).layer : way;
-		if (!choice || moved == ArcModLayerNone || moved == ArcModLayerTab) return;
-		[ArcModLayers() pick:moved for:site];
-		ArcModApplyStreamingLayers();
+		// Safari's engine was switched off in Settings while the question was open.
+		if (next == ArcModLayerSafari && !ArcModSafariStreamingOn()) return;
+		// The answer is a choice, unless it's about one bad day. The tab goes where the button said, also if another tab or
+		// Settings moved the service meanwhile: this is the later answer.
+		if (failed == ArcModLayerTab && !ArcModIsIncognito(ArcModContextOf(tab))) [ArcModLayers() pick:next for:site];
+		ArcModMoveTo(next, failed, tab, now);
 	}];
 }
 

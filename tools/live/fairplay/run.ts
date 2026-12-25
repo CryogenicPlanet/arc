@@ -417,8 +417,8 @@ try {
     await start({ args: sounds, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
     // WebKit takes any license, and fails where the protected part starts. Spotify then skips on, track after track.
     // Then it asks for the key again. Spotify's player doesn't listen any more, so the engine has to notice by itself.
-    for (const [player, query] of [["one that answers each key request", "&again"], ["one that answers only the first, as Spotify's", ""]] as const) await step(`tracks that stop after a few seconds, one after another, get the question (${player})`, async () => {
-      const tab = await openTab(`${safari}/music.html?stream&answer=bad${query}&lead&skip`);
+    for (const [player, query] of [["one that answers each key request", "&again"], ["one that answers only the first, as Spotify's", ""], ["the same, with the key's line before everything, as Spotify writes it", "&keyfirst"]] as const) await step(`tracks that stop after a few seconds, one after another, get the question (${player})`, async () => {
+      const tab = await openTab(`${safari}/music.html?stream&answer=bad${query}${query === "&keyfirst" ? "" : "&lead"}&skip`);
       const asked = await waitFor(question, 75); say("page", await music(tab).catch(() => "gone"));
       if (asked === undefined) { await closeTab(tab.target); return "no question"; }
       const pressed = await probe({ do: "button", window: "", title: "Use Safari's Engine" }); say("pressed", pressed);
@@ -679,6 +679,16 @@ try {
       const tab = await openTab(`${safari}/fair.html?stream`);
       const wrong = await playing(tab); const count = await views(); await closeTab(tab.target);
       return wrong ?? (count === 0 ? undefined : "it opened in the Safari view");
+    });
+    await start({ args: on, settings: { ArcModFairPlay: true, ArcModStreamingTestSite: true } });
+    await step("the question's button does what it says, also after another way was picked in Settings meanwhile", async () => {
+      const tab = await openTab(`${safari}/fair.html?stream&refuse=close`);
+      if (await waitFor(async () => (await windows()).find((w) => /Alert|Sheet/.test(w.class) && w.title === ""), 14) === undefined) return "no question";
+      const answer = await probe({ do: "pick way", service: "netflix.com", way: 1 });
+      if (answer?.picked !== true && answer?.picked !== 1) return "nothing was picked";
+      say("pressed", await probe({ do: "button", window: "", title: "Use Safari's Engine" }));
+      const moved = await covered(); await closeTab(tab.target);
+      return moved ? undefined : "it isn't in Safari's engine";
     });
     await start({ settings: { ArcModFairPlay: false, ArcModStreamingTestSite: true } });
     await step("switched off, the site opens in the Safari view as before", async () => {

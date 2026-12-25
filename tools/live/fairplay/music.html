@@ -9,8 +9,10 @@ const SKD='skd://302f80dd-411e-4886-bca5-bb1f8018a024:77FD1889AAF4143B085548B3C0
 const join=(...p)=>{const out=new Uint8Array(p.reduce((n,x)=>n+x.length,0));let at=0;for(const x of p){out.set(x,at);at+=x.length}return out};
 const u32=n=>new Uint8Array(new Uint32Array([n]).buffer),utf16=s=>new Uint8Array(new Uint16Array([...s].map(c=>c.charCodeAt(0))).buffer);
 const files=(async()=>({tracks:await(await fetch('/vectors/audio.json')).json(),token:(await(await fetch('/vectors/token.txt')).text()).trim(),cert:new Uint8Array(await(await fetch('/vectors/fairplay.cer')).arrayBuffer())}))();
-const playlist=t=>`#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n${t.clear||!q.has('lead')?'':lead}${t.clear?'':`#EXT-X-KEY:METHOD=SAMPLE-AES,URI="${SKD}",KEYFORMATVERSIONS="1",KEYFORMAT="com.apple.streamingkeydelivery"\n`}#EXT-X-MAP:URI="${t.url}",BYTERANGE="${t.map}"\n${t.segments.map(([d,r])=>`#EXTINF:${d},\n#EXT-X-BYTERANGE:${r}\n${t.url}`).join('\n')}\n#EXT-X-ENDLIST`;
-// Two segments from the unprotected copy first, as Spotify's tracks start without protection.
+const key=`#EXT-X-KEY:METHOD=SAMPLE-AES,URI="${SKD}",KEYFORMATVERSIONS="1",KEYFORMAT="com.apple.streamingkeydelivery"\n`;
+const playlist=t=>`#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n${t.clear?'':q.has('keyfirst')?key+lead:q.has('lead')?lead+key:key}#EXT-X-MAP:URI="${t.url}",BYTERANGE="${t.map}"\n${t.segments.map(([d,r])=>`#EXTINF:${d},\n#EXT-X-BYTERANGE:${r}\n${t.url}`).join('\n')}\n#EXT-X-ENDLIST`;
+// Two segments from the unprotected copy first, as Spotify's tracks start without protection. `keyfirst`: behind the key's
+// line, which its player writes before everything. WebKit then plays none of it without the key.
 let lead='';files.then(({tracks:[,,,t]})=>{lead=`#EXT-X-MAP:URI="${t.url}",BYTERANGE="${t.map}"\n${t.segments.slice(0,2).map(([d,r])=>`#EXTINF:${d},\n#EXT-X-BYTERANGE:${r}\n${t.url}`).join('\n')}\n#EXT-X-DISCONTINUITY\n`});
 let el=null,ctx=null,address=null,wanted=null;
 function element(){el=document.createElement('video');el.volume=.03;S.element=(S.element||0)+1;
