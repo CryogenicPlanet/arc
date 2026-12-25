@@ -5,7 +5,7 @@
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { browserWindows, clickLink, linkOpens, markOf, rightClick, selectTab, selectWithMouse, shownPage, splitIsShown, tabId, tabPlaces, unexpectedWindow, withPlaces, type Group, type TabPlace } from "./checks";
+import { browserWindows, clickLink, linkOpens, markOf, pdf, rightClick, selectTab, selectWithMouse, shownPage, splitIsShown, tabId, tabPlaces, unexpectedWindow, withPlaces, type Group, type TabPlace } from "./checks";
 import { finalApp } from "../build-paths";
 import { addEmptySpace, bundleId, closeTab, isVisible, openFromOutside, openTab, probe, quit, start, targets, tell, waitFor, watch, windows } from "./harness";
 import menuInventory from "../../resources/shortcut-menu-inventory.json";
@@ -380,7 +380,6 @@ export const startedByLink: Group = { name: "links that start ArcMod", run: asyn
 
 // Files, addresses and pages handed over by macOS or another app, with Arc already running. `open -a` names the test
 // app, so nothing else on the Mac is asked.
-const pdf = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
 const openInApp = (...what: readonly string[]): void => { Bun.spawnSync(["open", "-g", "-a", finalApp("ArcModValidation"), ...what]); };
 const pageOpens = async (part: string): Promise<string | undefined> => {
   const target = await waitFor(async () => (await targets()).find((one) => one.url.includes(part)), 10);

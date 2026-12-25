@@ -481,6 +481,11 @@ static NSHashTable<ArcModStreamView *> *ArcModStreamViews(void) {
 	return views;
 }
 
+BOOL ArcModPlaysInSafarisEngine(NSWindow *window) {
+	for (ArcModStreamView *view in ArcModStreamViews()) if (view.window == window) return YES;
+	return NO;
+}
+
 static WKWebViewConfiguration *ArcModStreamingConfiguration(id contents) {
 	WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
 	configuration.websiteDataStore = ArcModStreamingStore(contents);

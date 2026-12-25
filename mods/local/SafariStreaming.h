@@ -11,6 +11,8 @@ void ArcModInstallSafariStreaming(void);
 BOOL ArcModSafariStreamingAvailable(void);
 BOOL ArcModSafariStreamingOn(void);
 void ArcModSetSafariStreamingOn(BOOL on);
+@class NSWindow;
+BOOL ArcModPlaysInSafarisEngine(NSWindow *window); // whether one of its pages is shown by Safari's engine now
 
 // FairPlay in the tab itself, by the engine. The setting starts the engine with ArcFairPlay, so it counts from the next launch.
 extern NSString *const ArcModFairPlayKey;

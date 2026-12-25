@@ -1,6 +1,6 @@
 # Little Arc kept old pages running where you couldn't see them
 
-**SEV-2** · Found 2026-12-22 · Since v0.1.0 · Not fixed yet
+**SEV-2** · Found 2026-12-22 · In v0.1.0 to v0.3.0 · Fixed in the next version
 
 When a link opened in Little Arc, the page that was there before disappeared but kept running, sound included. Each new link added one more hidden page, and you couldn't get back to any of them. They only stopped when you closed Little Arc.
 
@@ -38,31 +38,31 @@ This comes from **One Little Arc** in **Settings → ArcMod**, which is on by de
 
 Our first version of the fix closed the old page every time. That could have ended a call or thrown away text you had typed, which is worse than a hidden page, so we held it back.
 
-- **Running (one-little-arc):** a link takes the old page's place only when nothing can be lost. Otherwise it opens in its own window.
-- **Running (one-little-arc):** links and files you open together each get their own Little Arc, a little apart.
-- **Planned:** the engine tells ArcMod when a page is in a call, is downloading, or has text you typed.
+- **Done:** a link takes the old page's place only when nothing can be lost. The old page closes and goes to your Archive, as when you close Little Arc yourself. Otherwise the link opens in its own window.
+- **Done:** links and files you open together each get their own Little Arc, a little apart.
+- **Done:** the engine tells ArcMod when a page has something to lose: text you typed or a form you changed, a call, a shared screen, a download, sound, or a sign-in window that is still open. When it can't tell, the page stays. A PDF always stays, because nothing can tell whether you filled in a form there.
 
 ## Structural fixes
 
 ### Stop it from happening
 
-- **Running (one-little-arc):** tests that open links and files together, a second apart and a minute apart, and fail if a page is left with no window or tab. One asks every page whether it's still running and playing sound.
+- **Done:** tests that open links and files together, a second apart and a minute apart, and fail if a page is left with no window or tab. One asks every page whether it's still running. Nine more put something to lose on a page and check that it stays.
 
 ### Notice it sooner
 
-- **Running (entry-points):** the list of every way to start something in Arc, which found this one. It fails when a way has neither a test nor a written reason.
+- **Done:** the list of every way to start something in Arc, which found this one. It fails when a way has neither a test nor a written reason.
 - **Planned:** look for pages running with no window or tab after every group of tests, not only the Little Arc ones.
 
 ### Find the cause faster
 
-- **Running (one-little-arc):** the new tests name the pages that are running unseen, instead of only saying that one is missing.
+- **Done:** the new tests name the pages that are running unseen, instead of only saying that one is missing.
 - **Planned:** when a test fails on something ArcMod changed on purpose, run it again with that setting off before anything else.
 
 Nothing is planned for the wait for the test Mac.
 
 ### Do less harm
 
-- **Running (one-little-arc):** a page that gives up its place is closed, so it can't go on running where you can't see it.
+- **Done:** a page that gives up its place is closed, so it can't go on running where you can't see it.
 
 You could already turn One Little Arc off, but nothing told you that pages were missing.
 
