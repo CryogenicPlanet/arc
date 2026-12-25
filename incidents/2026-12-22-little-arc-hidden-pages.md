@@ -1,6 +1,6 @@
 # Little Arc kept old pages running where you couldn't see them
 
-**SEV-2** · Found 2026-12-22 · In v0.1.0 to v0.3.0 · Fixed in the next version
+**SEV-2** · Found 2026-12-22 · In v0.1.0 to v0.3.0 · Fixed in v0.4.0
 
 When a link opened in Little Arc, the page that was there before disappeared but kept running, sound included. Each new link added one more hidden page, and you couldn't get back to any of them. They only stopped when you closed Little Arc.
 
