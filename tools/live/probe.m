@@ -104,6 +104,14 @@ static NSWindow *mainOne(id self, SEL command) { return mainWindow; }
 static void replace(Class owner, SEL selector, IMP implementation) {
   method_setImplementation(class_getInstanceMethod(owner, selector), implementation);
 }
+// A new browser window comes to the front of an app that is active. In the background macOS sometimes leaves it behind the
+// others, and then AppleScript's "front window" is another one.
+static void (*showInFront[2])(NSWindow *, SEL, id);
+static void showAsActive(NSWindow *self, SEL command, id sender) {
+  BOOL shown = self.visible;
+  showInFront[command == @selector(orderFront:)](self, command, sender);
+  if (!shown && self.visible && [NSStringFromClass(self.class) isEqual:@"Arc.BrowserWindow"]) [self orderFrontRegardless];
+}
 // The first view of this kind on screen, in or under this one.
 static id shownView(NSView *view, BOOL (^wanted)(NSView *)) {
   if (!view || view.hiddenOrHasHiddenAncestor) return nil;
@@ -138,6 +146,8 @@ static BOOL focusWindow(NSString *wanted) {
     replace(NSApplication.class, @selector(isActive), (IMP)isActive);
     replace(NSApplication.class, @selector(keyWindow), (IMP)focused);
     replace(NSApplication.class, @selector(mainWindow), (IMP)mainOne);
+    showInFront[0] = (void (*)(NSWindow *, SEL, id))method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(makeKeyAndOrderFront:)), (IMP)showAsActive);
+    showInFront[1] = (void (*)(NSWindow *, SEL, id))method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(orderFront:)), (IMP)showAsActive);
   });
   for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp didChangeValueForKey:key];
   [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
