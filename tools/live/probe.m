@@ -220,14 +220,18 @@ static void logFavicons(void) {
   if (zoom) setZoomLevel = (void (*)(id, SEL, float))method_setImplementation(zoom, (IMP)logZoomLevel);
 }
 
+// A modal loop that's stopped without an event, unlike by a person's click, ends only when the next event comes.
+static void endModalLoop(void) {
+  [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+}
+
 // Presses the button with this title in a window, through accessibility as VoiceOver would. Chrome's own dialogs
 // have no AppKit buttons.
 // AppKit's own alerts don't list their buttons to accessibility while they're modal, so look through the views too.
 static BOOL clickButton(NSView *view, NSString *title) {
   if ([view isKindOfClass:NSButton.class] && [((NSButton *)view).title isEqual:title]) {
     [(NSButton *)view performClick:nil];
-    // A modal loop stopped from a timer ends only when the next event comes.
-    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+    endModalLoop();
     return YES;
   }
   for (NSView *child in view.subviews) if (clickButton(child, title)) return YES;
@@ -245,8 +249,13 @@ static BOOL pressButton(id element, NSString *title, int depth) {
   if ([@[NSAccessibilityButtonRole, NSAccessibilityCheckBoxRole, NSAccessibilityRadioButtonRole] containsObject:controlText(element, @selector(accessibilityRole))]) {
     NSString *name = controlText(element, @selector(accessibilityTitle));
     if (!name.length) name = controlText(element, @selector(accessibilityLabel));
-    // After this answer: the press may open or close a window.
-    if ([name isEqual:title] && [element respondsToSelector:@selector(accessibilityPerformPress)]) { dispatch_async(dispatch_get_main_queue(), ^{ [element accessibilityPerformPress]; }); return YES; }
+    // After this answer: the press may open or close a window. Not on the main queue: a question that the app asks from
+    // there keeps the queue waiting until it's answered, so the press would never come.
+    if ([name isEqual:title] && [element respondsToSelector:@selector(accessibilityPerformPress)]) {
+      CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ [element accessibilityPerformPress]; endModalLoop(); });
+      CFRunLoopWakeUp(CFRunLoopGetMain());
+      return YES;
+    }
   }
   NSArray *children = [element respondsToSelector:@selector(accessibilityChildren)] ? [element accessibilityChildren] : nil;
   for (id child in [children isKindOfClass:NSArray.class] ? children : @[]) if (pressButton(child, title, depth + 1)) return YES;
@@ -333,6 +342,8 @@ static id engineApplication;
 static NSString *newProfile;
 static NSNumber *safariStoreExists, *safariLogins; // nil: not looked yet
 static NSString *safariPut; // how setting the last cookie went
+static __weak id safariPage;                      // the page that last ran a script, held only by the app
+static BOOL safariPageAnswered;
 static NSArray *safariCookies;                    // each cookie's name, and its age in seconds
 static NSInteger clearings = -1;                  // what the engine said it cleared since "listen"
 static NSDictionary *safariData(NSDictionary *request) API_AVAILABLE(macos(14.0)) {
@@ -369,6 +380,7 @@ static NSDictionary *safariData(NSDictionary *request) API_AVAILABLE(macos(14.0)
     safariStoreExists = safariLogins = nil;
     safariCookies = nil;
     NSUUID *store = [[NSUUID alloc] initWithUUIDString:request[@"store"]];
+    (void)WKWebsiteDataStore.nonPersistentDataStore;  // until a process has made its first store, the next call crashes
     [WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *identifiers) {
       safariStoreExists = store && [identifiers containsObject:store] ? @YES : @NO; // @(a && b) would be the number 1
       // Asking for a store makes it, so only for one that's there. WebKit also can't delete one that somebody has open, so
@@ -547,8 +559,21 @@ static NSDictionary *answer(NSDictionary *request) {
       [queue addObjectsFromArray:view.subviews];
     }
     if (!found.count) return @{@"ran": @NO};
+    safariPage = found.firstObject;
     ((void (*)(id, SEL, NSString *, id))objc_msgSend)(found.firstObject, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), request[@"script"], nil);
     return @{@"ran": @YES};
+  }
+  // The page that last ran one, also when its tab is gone: whether it makes sound, and whether it answered the last time
+  // this was asked.
+  if ([action isEqual:@"webkitPage"]) {
+    id page = safariPage;
+    NSNumber *answered = @(safariPageAnswered);
+    safariPageAnswered = NO;
+    BOOL playing = page && ((BOOL (*)(id, SEL))objc_msgSend)(page, NSSelectorFromString(@"_isPlayingAudio"));
+    ((void (*)(id, SEL, NSString *, id))objc_msgSend)(page, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), @"'running'", ^(id value, NSError *error) {
+      safariPageAnswered = [value isEqual:@"running"];
+    });
+    return @{@"playing": @(playing), @"answered": answered};
   }
   if ([action isEqual:@"views"]) {
     NSMutableArray *views = [NSMutableArray new];
@@ -724,6 +749,12 @@ static NSDictionary *answer(NSDictionary *request) {
   if ([action isEqual:@"safariData"]) {
     if (@available(macOS 14.0, *)) return safariData(request);
     return @{@"old": @YES};
+  }
+  // Whether the engine plays this address's protected media in the tab itself.
+  if ([action isEqual:@"playsInTab"]) {
+    Class engine = NSClassFromString(@"ArcWebContents");
+    SEL plays = NSSelectorFromString(@"arcmodPlaysFairPlay:");
+    return @{@"plays": [engine respondsToSelector:plays] && ((BOOL (*)(id, SEL, NSURL *))objc_msgSend)(engine, plays, [NSURL URLWithString:request[@"url"]]) ? @YES : @NO};
   }
   // What the sheet on a window says.
   if ([action isEqual:@"sheet"]) {

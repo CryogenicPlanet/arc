@@ -1,6 +1,6 @@
 # ArcMod didn't notice text you selected on a page
 
-**SEV-3** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in the next version
+**SEV-3** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in v0.3.0
 
 With text selected on a page, **Edit > Copy URL as Quote** stayed greyed out. So did **Edit > Find > Use Selection to Find** when the find bar was open. In Arc, both turn on.
 
@@ -26,7 +26,7 @@ Our menu test accepted greyed-out items. We had even said that Copy URL as Quote
 
 ## Immediate fixes
 
-- **Done, in the next version:** the engine tells Arc whenever your selection changes.
+- **Done, in v0.3.0:** the engine tells Arc whenever your selection changes.
 
 ## Structural fixes
 

@@ -88,6 +88,13 @@ that fails without it.
     (`build/release-source`, `tools/release-build.ts`) that's removed afterwards, also after a failure, Ctrl-C or a closed
     Terminal window. The checkout, its branch and its files stay as they are, and ArcMod keeps updating from it. Changes
     that were only in that checkout aren't in the updated ArcMod.
+  - Stopping an update from source while it replaced the app (Ctrl-C, or closing its Terminal window) left a broken app:
+    the old one was deleted before the new one was moved in. Deleting takes about 60 ms on the test Mac, so by hand it's
+    hard to hit; stops aimed at that moment hit it 8 out of 8 times (2026-12-23). With the checkout on another disk than
+    the app, it was the whole time the copy took.
+    Now the old app is only moved aside until the new one is in its place (`replaceApp` in `tools/build-paths.ts`), and
+    the next update clears up what a stopped one left. An update runs the updater of the version it starts from, so this
+    helps from the release after the one it ships in.
   - Check, in a fresh clone of a release with no `build/live-tests`: `bun tools/build-mod.ts --engine release --stage-only
     --debug` has to build. With one line changed in `mods/`, it has to refuse, and `bun tools/update.ts` with an older
     ArcMod still has to update to the release.
@@ -118,11 +125,13 @@ that fails without it.
   them and isn't waited for any more.
   - WebKit refuses to remove a store that's in use, so ArcMod tries for 30 s and again 10 s after each launch
     (`ArcModSafariStreamingRemovedStores` lists what's left). Before macOS 14 all profiles share one store, which stays.
-  - Checks: "a profile whose deletion is called off at "Leave site?" keeps its logins in Safari's engine" and "deleting a
-    profile deletes its logins in Safari's engine, also with a page open there". They move the test app's space to a new
-    profile by editing `StorableSidebar.json` and call the engine directly, as Arc's settings do last. Arc first moves the
-    profile's tabs elsewhere, and the checks don't. If Arc itself trips over a space whose profile is gone, that's the
-    check's doing.
+  - Checks: "a profile whose deletion is called off at "Leave site?" keeps its logins in Safari's engine" and "deleting
+    a profile deletes its logins in Safari's engine and ends its page there". The page plays a tone when its profile
+    goes. If its tab had been left and come back before, something in the app still holds the page, and it went on
+    playing with no window. ArcMod now closes the page itself. Its store's empty folder still waits for the next launch
+    then. Both move the test app's space to a new profile by editing `StorableSidebar.json` and call the engine
+    directly, as Arc's settings do last. Arc first moves the profile's tabs elsewhere, and the checks don't. If Arc
+    itself trips over a space whose profile is gone, that's the check's doing.
 - **Clear Browsing Data left the logins in Safari's engine.** Arc opens Chromium's own page for it, so the app never
   learned what was cleared. Arc Engine now says so once Chromium is done (`ArcModBrowsingDataCleared`: the profile's
   folder, site data, cache, and since when; from the release after v0.2.4), and ArcMod clears the same from that profile's

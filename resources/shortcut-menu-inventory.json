@@ -15,11 +15,11 @@
       "defaultShortcut": null,
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
+      "hidden": true,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "paintbrush",
         "arcTypeTravelID": "openBoostGallery",
+        "arcTypeTravelIcon": "paintbrush",
         "arcTypeTravelTriggers": "Boost Gallery; Boosts Gallery; Boost Store; Boosts Store"
       },
       "bindingId": null
@@ -40,8 +40,8 @@
         "arcKeyBindingID": "showSidebar",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
         "arcTypeTravelCandidateBump": 0.5,
-        "arcTypeTravelIcon": "sidebar.left",
         "arcTypeTravelID": "toggleSidebar",
+        "arcTypeTravelIcon": "sidebar.left",
         "arcTypeTravelTriggers": "Toggle Sidebar;"
       },
       "bindingId": "showSidebar"
@@ -56,8 +56,8 @@
       "defaultShortcut": "Alt+Cmd+g",
       "tag": 0,
       "nativeIdentifier": "gptMessage",
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "gptMessage"
       },
@@ -78,8 +78,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "goForward",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "arrow.right",
         "arcTypeTravelID": "goForward",
+        "arcTypeTravelIcon": "arrow.right",
         "arcTypeTravelTriggers": "Go Forward; Forward; Navigate Forward"
       },
       "bindingId": "goForward"
@@ -94,11 +94,11 @@
       "defaultShortcut": null,
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
+      "hidden": true,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "exclamationmark.triangle",
-        "arcTypeTravelID": "cancelTrace"
+        "arcTypeTravelID": "cancelTrace",
+        "arcTypeTravelIcon": "exclamationmark.triangle"
       },
       "bindingId": null
     },
@@ -115,8 +115,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "person.fill",
-        "arcTypeTravelID": "changeProfile"
+        "arcTypeTravelID": "changeProfile",
+        "arcTypeTravelIcon": "person.fill"
       },
       "bindingId": null
     },
@@ -131,11 +131,11 @@
       "tag": 0,
       "nativeIdentifier": null,
       "hidden": false,
-      "allowedWhenHidden": false,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "zoomOut",
-        "arcTypeTravelIcon": "minus.magnifyingglass",
-        "arcTypeTravelID": "zoomOut"
+        "arcTypeTravelID": "zoomOut",
+        "arcTypeTravelIcon": "minus.magnifyingglass"
       },
       "bindingId": "zoomOut"
     },
@@ -152,8 +152,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "heart.circle",
         "arcTypeTravelID": "visitHelpCenter",
+        "arcTypeTravelIcon": "heart.circle",
         "arcTypeTravelTriggers": "Question; Inquiry; Help Center; Help; Resources"
       },
       "bindingId": null
@@ -171,8 +171,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "book.closed",
-        "arcTypeTravelID": "aboutArc"
+        "arcTypeTravelID": "aboutArc",
+        "arcTypeTravelIcon": "book.closed"
       },
       "bindingId": null
     },
@@ -189,8 +189,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "arrow.uturn.forward",
-        "arcTypeTravelID": "redo"
+        "arcTypeTravelID": "redo",
+        "arcTypeTravelIcon": "arrow.uturn.forward"
       },
       "bindingId": null
     },
@@ -204,8 +204,8 @@
       "defaultShortcut": null,
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "collapseAllFolders"
       },
@@ -221,8 +221,8 @@
       "defaultShortcut": null,
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "rename"
       },
@@ -242,9 +242,9 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "viewDownloads",
-        "arcTypeTravelDisregardCache": false,
-        "arcTypeTravelIcon": "arrow.down.circle",
+        "arcTypeTravelDisregardCache": true,
         "arcTypeTravelID": "openDownloads",
+        "arcTypeTravelIcon": "arrow.down.circle",
         "arcTypeTravelTriggers": "Downloads"
       },
       "bindingId": "viewDownloads"
@@ -259,8 +259,8 @@
       "defaultShortcut": null,
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "expandAllFolders"
       },
@@ -276,8 +276,8 @@
       "defaultShortcut": "Ctrl+Cmd+",
       "tag": 0,
       "nativeIdentifier": "cycleTabBackward",
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "cycleTabBackward",
         "arcKeyBindingPriority": "overrideWebView"
@@ -299,8 +299,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "pinTab",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
-        "arcTypeTravelIcon": "pin",
         "arcTypeTravelID": "pinTab",
+        "arcTypeTravelIcon": "pin",
         "arcTypeTravelTriggers": "save"
       },
       "bindingId": "pinTab"
@@ -320,8 +320,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "addSplitView",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
-        "arcTypeTravelIcon": "square.split.2x1",
         "arcTypeTravelID": "addSplitView",
+        "arcTypeTravelIcon": "square.split.2x1",
         "arcTypeTravelTriggers": "Add Split View; Split View; Create Split View Pane; New Split View; Split"
       },
       "bindingId": "addSplitView"
@@ -336,8 +336,8 @@
       "defaultShortcut": "Ctrl+Shift+\u0019",
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "cyclePreviousTab",
         "arcKeyBindingPriority": "overrideWebView",
@@ -355,8 +355,8 @@
       "defaultShortcut": "Shift+Cmd+E",
       "tag": 0,
       "nativeIdentifier": "peekEmail",
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "peekEmail",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView"
@@ -378,8 +378,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "removeSplitView",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
-        "arcTypeTravelIcon": "xmark.square",
         "arcTypeTravelID": "removeSplitView",
+        "arcTypeTravelIcon": "xmark.square",
         "arcTypeTravelTriggers": "Close Split View"
       },
       "bindingId": "removeSplitView"
@@ -415,10 +415,10 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "heart",
+        "KeyEquivalent": "♡",
         "arcTypeTravelID": "defaultBrowser",
-        "arcTypeTravelTriggers": "Default Browser;",
-        "KeyEquivalent": "♡"
+        "arcTypeTravelIcon": "heart",
+        "arcTypeTravelTriggers": "Default Browser;"
       },
       "bindingId": null
     },
@@ -436,8 +436,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "capturePage",
-        "arcTypeTravelIcon": "camera",
         "arcTypeTravelID": "capturePage",
+        "arcTypeTravelIcon": "camera",
         "arcTypeTravelTriggers": "Capture; Screenshot; Snapshot; Cut Out;"
       },
       "bindingId": "capturePage"
@@ -455,8 +455,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "flag",
-        "arcTypeTravelID": "recordTrace"
+        "arcTypeTravelID": "recordTrace",
+        "arcTypeTravelIcon": "flag"
       },
       "bindingId": null
     },
@@ -470,8 +470,8 @@
       "defaultShortcut": "Cmd+",
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "developerTools_Alternate",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView"
@@ -491,8 +491,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "textformat",
         "arcTypeTravelID": "showSpellingAndGrammar",
+        "arcTypeTravelIcon": "textformat",
         "arcTypeTravelTriggers": "Show Spelling; Show Grammar; Spelling; Grammar"
       },
       "bindingId": null
@@ -510,8 +510,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "moon.stars.fill",
         "arcTypeTravelID": "darkMode",
+        "arcTypeTravelIcon": "moon.stars.fill",
         "arcTypeTravelTitle": "Switch to Dark Mode",
         "arcTypeTravelTriggers": "Switch to Dark Mode; Switch Dark Mode; Dark Mode; Night Mode"
       },
@@ -531,8 +531,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcTypeTravelCandidateBump": 0.1,
-        "arcTypeTravelIcon": "keyboard",
         "arcTypeTravelID": "essentialKeyboardShortcuts",
+        "arcTypeTravelIcon": "keyboard",
         "arcTypeTravelTriggers": "Essential Keyboard Shortcuts; keyboard; shortcuts"
       },
       "bindingId": null
@@ -551,8 +551,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "resetSpace",
-        "arcTypeTravelIcon": "arrow.backward.to.line",
-        "arcTypeTravelID": "expandPinnedTabs"
+        "arcTypeTravelID": "expandPinnedTabs",
+        "arcTypeTravelIcon": "arrow.backward.to.line"
       },
       "bindingId": "resetSpace"
     },
@@ -569,8 +569,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "book",
-        "arcTypeTravelID": "showAll"
+        "arcTypeTravelID": "showAll",
+        "arcTypeTravelIcon": "book"
       },
       "bindingId": null
     },
@@ -587,8 +587,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "book.closed",
         "arcTypeTravelID": "privacyPolicy",
+        "arcTypeTravelIcon": "book.closed",
         "arcTypeTravelTriggers": "Privacy Policy"
       },
       "bindingId": null
@@ -603,8 +603,8 @@
       "defaultShortcut": "Cmd+",
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "goBack_Alternate"
       },
@@ -623,8 +623,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "exclamationmark.triangle",
         "arcTypeTravelID": "openTaskManager",
+        "arcTypeTravelIcon": "exclamationmark.triangle",
         "arcTypeTravelTriggers": "\"Task; Manager; Task Manager; Cpu; Memory: RAM\""
       },
       "bindingId": null
@@ -642,8 +642,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "person.fill",
         "arcTypeTravelID": "newProfile",
+        "arcTypeTravelIcon": "person.fill",
         "arcTypeTravelTriggers": "Profile"
       },
       "bindingId": null
@@ -663,8 +663,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "copyCurrentURLMarkdown",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "doc.on.doc",
         "arcTypeTravelID": "copyCurrentURLAsMarkdown",
+        "arcTypeTravelIcon": "doc.on.doc",
         "arcTypeTravelTriggers": "Copy Link as Markdown; Copy Markdown"
       },
       "bindingId": "copyCurrentURLMarkdown"
@@ -679,11 +679,11 @@
       "defaultShortcut": null,
       "tag": 0,
       "nativeIdentifier": "editBoostMenuItem",
-      "hidden": false,
+      "hidden": true,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "paintbrush",
         "arcTypeTravelID": "editBoost",
+        "arcTypeTravelIcon": "paintbrush",
         "arcTypeTravelTriggers": "Boost; New Boost; Create boost; extension; Boost the Current Page; Edit Boost"
       },
       "bindingId": null
@@ -703,9 +703,9 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "fullscreen",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
-        "arcTypeTravelDisregardCache": false,
-        "arcTypeTravelIcon": "arrow.up.left.and.arrow.down.right",
+        "arcTypeTravelDisregardCache": true,
         "arcTypeTravelID": "togglefullscreen",
+        "arcTypeTravelIcon": "arrow.up.left.and.arrow.down.right",
         "arcTypeTravelTriggers": "Enter Full Screen; Exit Full Screen; Full Screen; Toggle Full Screen"
       },
       "bindingId": "fullscreen"
@@ -723,8 +723,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "character.cursor.ibeam",
-        "arcTypeTravelID": "renameSpace"
+        "arcTypeTravelID": "renameSpace",
+        "arcTypeTravelIcon": "character.cursor.ibeam"
       },
       "bindingId": null
     },
@@ -742,9 +742,9 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "viewLibrary",
-        "arcTypeTravelDisregardCache": false,
-        "arcTypeTravelIcon": "archivebox",
+        "arcTypeTravelDisregardCache": true,
         "arcTypeTravelID": "openLibrary",
+        "arcTypeTravelIcon": "archivebox",
         "arcTypeTravelTriggers": "Library"
       },
       "bindingId": "viewLibrary"
@@ -764,8 +764,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "showLittleArc",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "macwindow.on.rectangle",
         "arcTypeTravelID": "newLittleBrowserWindow",
+        "arcTypeTravelIcon": "macwindow.on.rectangle",
         "arcTypeTravelTriggers": "Quick Lookup, Mini Window, Floating Window"
       },
       "bindingId": "showLittleArc"
@@ -785,8 +785,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "hideArc",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "macwindow",
         "arcTypeTravelID": "hideArc",
+        "arcTypeTravelIcon": "macwindow",
         "arcTypeTravelTriggers": "Hide Arc"
       },
       "bindingId": "hideArc"
@@ -805,8 +805,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "findPrevious",
-        "arcTypeTravelIcon": "arrow.left",
         "arcTypeTravelID": "findPrevious",
+        "arcTypeTravelIcon": "arrow.left",
         "arcTypeTravelTriggers": "Previous"
       },
       "bindingId": "findPrevious"
@@ -825,8 +825,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "clearExplore",
-        "arcTypeTravelIcon": "bubbles.and.sparkles",
         "arcTypeTravelID": "clearUnpinnedTabs",
+        "arcTypeTravelIcon": "bubbles.and.sparkles",
         "arcTypeTravelTriggers": "Close Unpinned Tabs; Clear Tabs; Clear Today"
       },
       "bindingId": "clearExplore"
@@ -862,8 +862,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "networkInspector",
-        "arcTypeTravelIcon": "wifi",
         "arcTypeTravelID": "networkInspector",
+        "arcTypeTravelIcon": "wifi",
         "arcTypeTravelTriggers": "Network Inspector;"
       },
       "bindingId": "networkInspector"
@@ -881,8 +881,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "square.grid.2x2.fill",
-        "arcTypeTravelID": "selectAll"
+        "arcTypeTravelID": "selectAll",
+        "arcTypeTravelIcon": "square.grid.2x2.fill"
       },
       "bindingId": null
     },
@@ -900,8 +900,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "jumpToSelection",
-        "arcTypeTravelIcon": "arrow.turn.right.down",
         "arcTypeTravelID": "jumpToSelection",
+        "arcTypeTravelIcon": "arrow.turn.right.down",
         "arcTypeTravelTriggers": "Jump to Selected; Selection"
       },
       "bindingId": "jumpToSelection"
@@ -920,8 +920,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "openSpaceManager",
-        "arcTypeTravelIcon": "rectangle.portrait.on.rectangle.portrait",
         "arcTypeTravelID": "openSpaceManager",
+        "arcTypeTravelIcon": "rectangle.portrait.on.rectangle.portrait",
         "arcTypeTravelTriggers": "Space Management; Organize; Toggle Space Manager; View Spaces"
       },
       "bindingId": "openSpaceManager"
@@ -936,8 +936,8 @@
       "defaultShortcut": null,
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "duplicate"
       },
@@ -958,8 +958,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "closeWindow",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "xmark.circle",
         "arcTypeTravelID": "closeWindow",
+        "arcTypeTravelIcon": "xmark.circle",
         "arcTypeTravelTriggers": "Exit Window"
       },
       "bindingId": "closeWindow"
@@ -978,8 +978,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcTypeTravelCandidateBump": 0.1,
-        "arcTypeTravelIcon": "list.clipboard",
-        "arcTypeTravelID": "copyArcInfo"
+        "arcTypeTravelID": "copyArcInfo",
+        "arcTypeTravelIcon": "list.clipboard"
       },
       "bindingId": null
     },
@@ -997,8 +997,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcTypeTravelCandidateBump": 0.1,
-        "arcTypeTravelIcon": "list.clipboard",
-        "arcTypeTravelID": "revealArcData"
+        "arcTypeTravelID": "revealArcData",
+        "arcTypeTravelIcon": "list.clipboard"
       },
       "bindingId": null
     },
@@ -1016,8 +1016,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "share",
-        "arcTypeTravelIcon": "square.and.arrow.up",
         "arcTypeTravelID": "share",
+        "arcTypeTravelIcon": "square.and.arrow.up",
         "arcTypeTravelTitle": "Share URL",
         "arcTypeTravelTriggers": "Share"
       },
@@ -1033,11 +1033,11 @@
       "defaultShortcut": null,
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
+      "hidden": true,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "chevron.down",
         "arcTypeTravelID": "expandPinnedSection",
+        "arcTypeTravelIcon": "chevron.down",
         "arcTypeTravelTriggers": "Expand Pinned Tabs; Show Pinned Tabs; Pinned"
       },
       "bindingId": null
@@ -1055,8 +1055,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "arrow.up.left.and.arrow.down.right",
         "arcTypeTravelID": "expandSplitViewPane",
+        "arcTypeTravelIcon": "arrow.up.left.and.arrow.down.right",
         "arcTypeTravelTriggers": "Expand; Expand Split View; Maximize"
       },
       "bindingId": null
@@ -1074,8 +1074,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "sparkles",
         "arcTypeTravelID": "automaticMode",
+        "arcTypeTravelIcon": "sparkles",
         "arcTypeTravelTitle": "Switch to Automatic Appearance",
         "arcTypeTravelTriggers": "Switch to Automatic Appearance; Switch Automatic Mode; Automatic Mode"
       },
@@ -1096,8 +1096,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "viewSource",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
-        "arcTypeTravelIcon": "curlybraces",
         "arcTypeTravelID": "viewSource",
+        "arcTypeTravelIcon": "curlybraces",
         "arcTypeTravelTriggers": "View Source;"
       },
       "bindingId": "viewSource"
@@ -1115,8 +1115,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "photo.on.rectangle.angled",
         "arcTypeTravelID": "viewScreenshotsAndCaptures",
+        "arcTypeTravelIcon": "photo.on.rectangle.angled",
         "arcTypeTravelTriggers": "Screenshots; Captures; Videos; Media"
       },
       "bindingId": null
@@ -1136,8 +1136,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "newWindow",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "plus.rectangle",
         "arcTypeTravelID": "newWindow",
+        "arcTypeTravelIcon": "plus.rectangle",
         "arcTypeTravelTriggers": "Create Window; Copy Window; Duplicate Window"
       },
       "bindingId": "newWindow"
@@ -1157,8 +1157,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "newNote",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
-        "arcTypeTravelIcon": "note.text",
         "arcTypeTravelID": "newNote",
+        "arcTypeTravelIcon": "note.text",
         "arcTypeTravelTriggers": "Create Note; Note; Scratchpad"
       },
       "bindingId": "newNote"
@@ -1177,8 +1177,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "reloadPage",
-        "arcTypeTravelIcon": "arrow.clockwise",
         "arcTypeTravelID": "reloadPage",
+        "arcTypeTravelIcon": "arrow.clockwise",
         "arcTypeTravelTriggers": "Reload Page"
       },
       "bindingId": "reloadPage"
@@ -1198,8 +1198,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "reopenLastClosedTab",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "arrow.uturn.backward",
         "arcTypeTravelID": "reopenClosedTab",
+        "arcTypeTravelIcon": "arrow.uturn.backward",
         "arcTypeTravelTriggers": "Reopen Closed Tab"
       },
       "bindingId": "reopenLastClosedTab"
@@ -1218,8 +1218,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "hideOthers",
-        "arcTypeTravelIcon": "macwindow",
         "arcTypeTravelID": "hideOthers",
+        "arcTypeTravelIcon": "macwindow",
         "arcTypeTravelTriggers": "Hide Others"
       },
       "bindingId": "hideOthers"
@@ -1238,8 +1238,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "pasteAndMatchStyle",
-        "arcTypeTravelIcon": "list.clipboard",
         "arcTypeTravelID": "pasteAndMatchStyle",
+        "arcTypeTravelIcon": "list.clipboard",
         "arcTypeTravelTriggers": "Paste Without Formatting"
       },
       "bindingId": "pasteAndMatchStyle"
@@ -1258,8 +1258,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "revealTabInSidebar",
-        "arcTypeTravelIcon": "arrow.left.circle",
         "arcTypeTravelID": "revealTabInSidebar",
+        "arcTypeTravelIcon": "arrow.left.circle",
         "arcTypeTravelTriggers": "Show Tab in Sidebar; Reveal in Sidebar; Go to Current Tab"
       },
       "bindingId": "revealTabInSidebar"
@@ -1278,8 +1278,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "resetZoom",
-        "arcTypeTravelIcon": "magnifyingglass",
         "arcTypeTravelID": "actualSize",
+        "arcTypeTravelIcon": "magnifyingglass",
         "arcTypeTravelTriggers": "Reset Zoom"
       },
       "bindingId": "resetZoom"
@@ -1294,14 +1294,14 @@
       "defaultShortcut": "Ctrl+ ",
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "focusSidebar",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
         "arcTypeTravelCandidateBump": 0.5,
-        "arcTypeTravelIcon": "sidebar.left",
-        "arcTypeTravelID": "focusSidebar"
+        "arcTypeTravelID": "focusSidebar",
+        "arcTypeTravelIcon": "sidebar.left"
       },
       "bindingId": "focusSidebar"
     },
@@ -1318,8 +1318,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "safari",
         "arcTypeTravelID": "welcomeToArc",
+        "arcTypeTravelIcon": "safari",
         "arcTypeTravelTriggers": "Welcome to Arc"
       },
       "bindingId": null
@@ -1338,8 +1338,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "find",
-        "arcTypeTravelIcon": "magnifyingglass",
         "arcTypeTravelID": "find",
+        "arcTypeTravelIcon": "magnifyingglass",
         "arcTypeTravelTriggers": "Find in Page"
       },
       "bindingId": "find"
@@ -1358,8 +1358,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "focusNextSpace",
-        "arcTypeTravelIcon": "arrow.right.to.line",
         "arcTypeTravelID": "nextSpace",
+        "arcTypeTravelIcon": "arrow.right.to.line",
         "arcTypeTravelTriggers": "Focus Next Space"
       },
       "bindingId": "focusNextSpace"
@@ -1378,8 +1378,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "findAndReplace",
-        "arcTypeTravelIcon": "magnifyingglass",
-        "arcTypeTravelID": "findAndReplace"
+        "arcTypeTravelID": "findAndReplace",
+        "arcTypeTravelIcon": "magnifyingglass"
       },
       "bindingId": "findAndReplace"
     },
@@ -1411,11 +1411,11 @@
       "defaultShortcut": null,
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
+      "hidden": true,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "chevron.right",
         "arcTypeTravelID": "collapsePinnedSection",
+        "arcTypeTravelIcon": "chevron.right",
         "arcTypeTravelTriggers": "Collapse Pinned Tabs; Hide Pinned Tabs; Pinned"
       },
       "bindingId": null
@@ -1435,8 +1435,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "selectPreviousTab",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "arrow.left",
-        "arcTypeTravelID": "previousTab"
+        "arcTypeTravelID": "previousTab",
+        "arcTypeTravelIcon": "arrow.left"
       },
       "bindingId": "selectPreviousTab"
     },
@@ -1453,8 +1453,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "paintbrush",
         "arcTypeTravelID": "viewBoosts",
+        "arcTypeTravelIcon": "paintbrush",
         "arcTypeTravelTriggers": "Boosts"
       },
       "bindingId": null
@@ -1469,8 +1469,8 @@
       "defaultShortcut": "Ctrl+Cmd+",
       "tag": 0,
       "nativeIdentifier": "cycleTabForward",
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "cycleTabForward",
         "arcKeyBindingPriority": "overrideWebView"
@@ -1487,11 +1487,11 @@
       "defaultShortcut": null,
       "tag": 0,
       "nativeIdentifier": "newBoostMenuItem",
-      "hidden": false,
+      "hidden": true,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "paintbrush",
         "arcTypeTravelID": "newBoost",
+        "arcTypeTravelIcon": "paintbrush",
         "arcTypeTravelTriggers": "Boost; New Boost; Create boost; extension; Boost the Current Page; Edit Boost"
       },
       "bindingId": null
@@ -1511,8 +1511,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "copyCurrentURL",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "doc.on.doc",
         "arcTypeTravelID": "copyCurrentURL",
+        "arcTypeTravelIcon": "doc.on.doc",
         "arcTypeTravelTriggers": "Copy URL; Copy Link"
       },
       "bindingId": "copyCurrentURL"
@@ -1532,8 +1532,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "printPage",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
-        "arcTypeTravelIcon": "printer",
         "arcTypeTravelID": "printPage",
+        "arcTypeTravelIcon": "printer",
         "arcTypeTravelTriggers": "Print Page"
       },
       "bindingId": "printPage"
@@ -1549,11 +1549,11 @@
       "tag": 0,
       "nativeIdentifier": "capturePrettyScreenshot",
       "hidden": false,
-      "allowedWhenHidden": false,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "capturePrettyScreenshot",
-        "arcTypeTravelIcon": "camera.macro",
         "arcTypeTravelID": "capturePrettyScreenshot",
+        "arcTypeTravelIcon": "camera.macro",
         "arcTypeTravelTriggers": "Screenshot in Portrait Mode; Capture Portrait; Portrait Mode; Screenshot"
       },
       "bindingId": "capturePrettyScreenshot"
@@ -1572,8 +1572,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "useSelectionForFind",
-        "arcTypeTravelIcon": "magnifyingglass",
         "arcTypeTravelID": "useSelectionForFind",
+        "arcTypeTravelIcon": "magnifyingglass",
         "arcTypeTravelTriggers": "Find Selection; Find Selected"
       },
       "bindingId": "useSelectionForFind"
@@ -1592,9 +1592,9 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "viewArchive",
-        "arcTypeTravelDisregardCache": false,
-        "arcTypeTravelIcon": "archivebox",
+        "arcTypeTravelDisregardCache": true,
         "arcTypeTravelID": "viewArchive",
+        "arcTypeTravelIcon": "archivebox",
         "arcTypeTravelTriggers": "Archive"
       },
       "bindingId": "viewArchive"
@@ -1614,8 +1614,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "goBack",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "arrow.backward",
         "arcTypeTravelID": "back",
+        "arcTypeTravelIcon": "arrow.backward",
         "arcTypeTravelTriggers": "Go Back; Back; Navigate Back"
       },
       "bindingId": "goBack"
@@ -1648,12 +1648,12 @@
       "tag": 0,
       "nativeIdentifier": null,
       "hidden": false,
-      "allowedWhenHidden": false,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "archiveTab",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "archivebox",
         "arcTypeTravelID": "archiveTab",
+        "arcTypeTravelIcon": "archivebox",
         "arcTypeTravelTriggers": "Exit Tab; Unload; Deselect; Close"
       },
       "bindingId": "archiveTab"
@@ -1671,8 +1671,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "puzzlepiece",
         "arcTypeTravelID": "manageExtensions",
+        "arcTypeTravelIcon": "puzzlepiece",
         "arcTypeTravelTriggers": "Manage Extensions; Extensions; Plugins; Chrome Extensions"
       },
       "bindingId": null
@@ -1692,8 +1692,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "quitArc",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "hand.wave",
         "arcTypeTravelID": "quitArc",
+        "arcTypeTravelIcon": "hand.wave",
         "arcTypeTravelTriggers": "Quit App"
       },
       "bindingId": "quitArc"
@@ -1713,8 +1713,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "minimize",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "arrow.down.right.and.arrow.up.left",
-        "arcTypeTravelID": "minimize"
+        "arcTypeTravelID": "minimize",
+        "arcTypeTravelIcon": "arrow.down.right.and.arrow.up.left"
       },
       "bindingId": "minimize"
     },
@@ -1745,8 +1745,8 @@
       "defaultShortcut": "Ctrl+\t",
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "cycleNextTab",
         "arcKeyBindingPriority": "overrideWebView",
@@ -1769,8 +1769,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "newIncognitoWindow",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "macwindow.on.rectangle",
         "arcTypeTravelID": "newIncognitoWindow",
+        "arcTypeTravelIcon": "macwindow.on.rectangle",
         "arcTypeTravelTriggers": "Create Incognito Window; New Private Window; Incognito"
       },
       "bindingId": "newIncognitoWindow"
@@ -1789,8 +1789,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "forceReloadPage",
-        "arcTypeTravelIcon": "arrow.clockwise",
         "arcTypeTravelID": "forceReloadPage",
+        "arcTypeTravelIcon": "arrow.clockwise",
         "arcTypeTravelTriggers": "Force Reload; Force Refresh"
       },
       "bindingId": "forceReloadPage"
@@ -1809,8 +1809,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "zoomIn",
-        "arcTypeTravelIcon": "plus.magnifyingglass",
-        "arcTypeTravelID": "zoomIn"
+        "arcTypeTravelID": "zoomIn",
+        "arcTypeTravelIcon": "plus.magnifyingglass"
       },
       "bindingId": "zoomIn"
     },
@@ -1828,8 +1828,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcTypeTravelCandidateBump": 1.5,
-        "arcTypeTravelIcon": "arrow.down.doc",
         "arcTypeTravelID": "exportArcNotes",
+        "arcTypeTravelIcon": "arrow.down.doc",
         "arcTypeTravelTriggers": "Export Notes; Backup Notes; Download Notes"
       },
       "bindingId": null
@@ -1847,8 +1847,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "list.clipboard",
-        "arcTypeTravelID": "paste"
+        "arcTypeTravelID": "paste",
+        "arcTypeTravelIcon": "list.clipboard"
       },
       "bindingId": null
     },
@@ -1865,8 +1865,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "trash",
         "arcTypeTravelID": "clearCache",
+        "arcTypeTravelIcon": "trash",
         "arcTypeTravelTriggers": "Clear Cache"
       },
       "bindingId": null
@@ -1881,13 +1881,13 @@
       "defaultShortcut": "Shift+Cmd+D",
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
+      "hidden": true,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "toggleToolbar",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
-        "arcTypeTravelIcon": "rectangle.topthird.inset.filled",
         "arcTypeTravelID": "toggleToolbar",
+        "arcTypeTravelIcon": "rectangle.topthird.inset.filled",
         "arcTypeTravelTriggers": "Toggle Hide Show Toolbar;"
       },
       "bindingId": "toggleToolbar"
@@ -1906,8 +1906,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "focusPreviousSpace",
-        "arcTypeTravelIcon": "arrow.left.to.line",
         "arcTypeTravelID": "previousSpace",
+        "arcTypeTravelIcon": "arrow.left.to.line",
         "arcTypeTravelTriggers": "Focus Previous Space"
       },
       "bindingId": "focusPreviousSpace"
@@ -1925,8 +1925,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "sun.max",
         "arcTypeTravelID": "lightMode",
+        "arcTypeTravelIcon": "sun.max",
         "arcTypeTravelTitle": "Switch to Light Mode",
         "arcTypeTravelTriggers": "Switch to Light Mode; Switch Light Mode; Light Mode"
       },
@@ -1942,8 +1942,8 @@
       "defaultShortcut": "Ctrl+Cmd+j",
       "tag": 0,
       "nativeIdentifier": "joinLiveMeeting",
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "joinLiveMeeting",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView"
@@ -1964,8 +1964,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "viewHistory",
-        "arcTypeTravelIcon": "book",
         "arcTypeTravelID": "history",
+        "arcTypeTravelIcon": "book",
         "arcTypeTravelTriggers": "Show History; History"
       },
       "bindingId": "viewHistory"
@@ -1983,8 +1983,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "sunrise",
         "arcTypeTravelID": "sendCurrentTabToDia",
+        "arcTypeTravelIcon": "sunrise",
         "arcTypeTravelTitle": "Send Tab to Dia",
         "arcTypeTravelTriggers": "Send Tab to Dia"
       },
@@ -2004,8 +2004,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "clearArchive",
-        "arcTypeTravelIcon": "archivebox",
         "arcTypeTravelID": "clearArchive",
+        "arcTypeTravelIcon": "archivebox",
         "arcTypeTravelTriggers": "Clear Archive; Delete Archive"
       },
       "bindingId": "clearArchive"
@@ -2020,12 +2020,12 @@
       "defaultShortcut": null,
       "tag": 0,
       "nativeIdentifier": "newLegacyBoostMenuItem",
-      "hidden": false,
+      "hidden": true,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcTypeTravelCandidateBump": 0.5,
-        "arcTypeTravelIcon": "burst",
         "arcTypeTravelID": "newLegacyBoost",
+        "arcTypeTravelIcon": "burst",
         "arcTypeTravelTriggers": "Create legacy boost; legacy boost"
       },
       "bindingId": null
@@ -2044,8 +2044,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "newSpace",
-        "arcTypeTravelIcon": "plus.rectangle.portrait",
         "arcTypeTravelID": "newSpace",
+        "arcTypeTravelIcon": "plus.rectangle.portrait",
         "arcTypeTravelTriggers": "Create New Space"
       },
       "bindingId": "newSpace"
@@ -2064,8 +2064,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "savePageAs",
-        "arcTypeTravelIcon": "square.and.arrow.down",
         "arcTypeTravelID": "save",
+        "arcTypeTravelIcon": "square.and.arrow.down",
         "arcTypeTravelTriggers": "Save Page; Save File"
       },
       "bindingId": "savePageAs"
@@ -2080,14 +2080,14 @@
       "defaultShortcut": "Ctrl+Alt+n",
       "tag": 0,
       "nativeIdentifier": "newNoteInSplitView",
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "newNoteInSplitView",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
         "arcTypeTravelCandidateBump": 0.9,
-        "arcTypeTravelIcon": "note.text",
         "arcTypeTravelID": "newNoteInSplitView",
+        "arcTypeTravelIcon": "note.text",
         "arcTypeTravelTriggers": "Create Note in Split View; Note Split; Scratchpad Split"
       },
       "bindingId": "newNoteInSplitView"
@@ -2105,8 +2105,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "plus.circle",
         "arcTypeTravelID": "addExtension",
+        "arcTypeTravelIcon": "plus.circle",
         "arcTypeTravelTriggers": "Install Extensions; Extension Store; Plugins; Chrome Extensions; Chrome Store"
       },
       "bindingId": null
@@ -2125,8 +2125,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "captureFullPage",
-        "arcTypeTravelIcon": "newspaper",
         "arcTypeTravelID": "captureFullPage",
+        "arcTypeTravelIcon": "newspaper",
         "arcTypeTravelTriggers": "Full Page Capture; Capture Entire Page; Screenshot Full Page; Capture Full Page; Screenshot"
       },
       "bindingId": "captureFullPage"
@@ -2145,8 +2145,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "findNext",
-        "arcTypeTravelIcon": "arrow.right",
         "arcTypeTravelID": "findNext",
+        "arcTypeTravelIcon": "arrow.right",
         "arcTypeTravelTriggers": "Next"
       },
       "bindingId": "findNext"
@@ -2165,8 +2165,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "newEasel",
-        "arcTypeTravelIcon": "scribble.variable",
         "arcTypeTravelID": "newEasel",
+        "arcTypeTravelIcon": "scribble.variable",
         "arcTypeTravelTriggers": "Mood Board"
       },
       "bindingId": "newEasel"
@@ -2186,8 +2186,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "toggleDeveloperMode",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
-        "arcTypeTravelIcon": "hammer.fill",
         "arcTypeTravelID": "toggleDeveloperMode",
+        "arcTypeTravelIcon": "hammer.fill",
         "arcTypeTravelTriggers": "Developer Mode; Enable Developer Mode; Disable Developer Mode;"
       },
       "bindingId": "toggleDeveloperMode"
@@ -2205,8 +2205,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "ellipsis.message",
         "arcTypeTravelID": "contactTheTeam",
+        "arcTypeTravelIcon": "ellipsis.message",
         "arcTypeTravelTriggers": "Idea; Feedback; Request; Feature Request; Send Feedback; Report Bug; Bug; Question"
       },
       "bindingId": null
@@ -2225,8 +2225,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "separateTabFromSplitView",
-        "arcTypeTravelIcon": "scissors",
         "arcTypeTravelID": "separateTabFromSplitView",
+        "arcTypeTravelIcon": "scissors",
         "arcTypeTravelTriggers": "Separate from split view; separate tab"
       },
       "bindingId": "separateTabFromSplitView"
@@ -2245,8 +2245,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "javaScriptConsole",
-        "arcTypeTravelIcon": "terminal",
         "arcTypeTravelID": "javaScriptConsole",
+        "arcTypeTravelIcon": "terminal",
         "arcTypeTravelTriggers": "Toggle console; Console; Javascript Console; JS console"
       },
       "bindingId": "javaScriptConsole"
@@ -2262,13 +2262,13 @@
       "tag": 0,
       "nativeIdentifier": null,
       "hidden": false,
-      "allowedWhenHidden": false,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "exit",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
-        "arcTypeTravelDisregardCache": false,
-        "arcTypeTravelIcon": "escape",
+        "arcTypeTravelDisregardCache": true,
         "arcTypeTravelID": "exit",
+        "arcTypeTravelIcon": "escape",
         "arcTypeTravelTriggers": "Exit; Exit Modal; Exit Full Screen"
       },
       "bindingId": "exit"
@@ -2286,8 +2286,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "sparkles",
         "arcTypeTravelID": "checkForUpdates",
+        "arcTypeTravelIcon": "sparkles",
         "arcTypeTravelTriggers": "Download; Update; Check for Updates"
       },
       "bindingId": null
@@ -2302,8 +2302,8 @@
       "defaultShortcut": null,
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "resetTab",
         "arcTypeTravelTriggers": "Reset Tab;"
@@ -2323,8 +2323,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "clock",
         "arcTypeTravelID": "resourcesReleaseNotes",
+        "arcTypeTravelIcon": "clock",
         "arcTypeTravelTriggers": "Changelog;Whats new;What's new;arc updates"
       },
       "bindingId": null
@@ -2343,8 +2343,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "cast",
-        "arcTypeTravelIcon": "rectangle.portrait.and.arrow.right.fill",
-        "arcTypeTravelID": "cast"
+        "arcTypeTravelID": "cast",
+        "arcTypeTravelIcon": "rectangle.portrait.and.arrow.right.fill"
       },
       "bindingId": "cast"
     },
@@ -2363,8 +2363,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "inspectElements",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
-        "arcTypeTravelIcon": "scope",
         "arcTypeTravelID": "inspectElements",
+        "arcTypeTravelIcon": "scope",
         "arcTypeTravelTriggers": "Inspect Element;"
       },
       "bindingId": "inspectElements"
@@ -2382,8 +2382,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "scissors",
-        "arcTypeTravelID": "cut"
+        "arcTypeTravelID": "cut",
+        "arcTypeTravelIcon": "scissors"
       },
       "bindingId": null
     },
@@ -2402,8 +2402,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "selectNextTab",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "arrow.right",
-        "arcTypeTravelID": "nextTab"
+        "arcTypeTravelID": "nextTab",
+        "arcTypeTravelIcon": "arrow.right"
       },
       "bindingId": "selectNextTab"
     },
@@ -2422,8 +2422,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "copyCurrentURLAsQuote",
         "arcKeyBindingPriority": "overrideWebView",
-        "arcTypeTravelIcon": "quote.bubble",
         "arcTypeTravelID": "copyCurrentURLAsQuote",
+        "arcTypeTravelIcon": "quote.bubble",
         "arcTypeTravelTriggers": "Copy URL as Quote; Copy Quote; Copy Link to Highlight"
       },
       "bindingId": "copyCurrentURLAsQuote"
@@ -2441,8 +2441,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "paintbrush.pointed.fill",
         "arcTypeTravelID": "editSpaceTheme",
+        "arcTypeTravelIcon": "paintbrush.pointed.fill",
         "arcTypeTravelTriggers": "Theme; Edit Theme; Edit Space Theme"
       },
       "bindingId": null
@@ -2461,8 +2461,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "clearCookies",
-        "arcTypeTravelIcon": "trash",
         "arcTypeTravelID": "clearCookies",
+        "arcTypeTravelIcon": "trash",
         "arcTypeTravelTriggers": "Clear Cookies"
       },
       "bindingId": "clearCookies"
@@ -2477,8 +2477,8 @@
       "defaultShortcut": "Cmd+",
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "goForward_Alternate"
       },
@@ -2497,8 +2497,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "doc.on.doc",
-        "arcTypeTravelID": "copy"
+        "arcTypeTravelID": "copy",
+        "arcTypeTravelIcon": "doc.on.doc"
       },
       "bindingId": null
     },
@@ -2517,8 +2517,8 @@
       "runtimeAttributes": {
         "arcKeyBindingID": "developerTools",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView",
-        "arcTypeTravelIcon": "hammer.fill",
         "arcTypeTravelID": "devTools",
+        "arcTypeTravelIcon": "hammer.fill",
         "arcTypeTravelTriggers": "Developer Tools; Debug Tools; Devtools"
       },
       "bindingId": "developerTools"
@@ -2537,8 +2537,8 @@
       "allowedWhenHidden": false,
       "runtimeAttributes": {
         "arcKeyBindingID": "newBlankWindow",
-        "arcTypeTravelIcon": "macwindow.on.rectangle",
         "arcTypeTravelID": "blankWindow",
+        "arcTypeTravelIcon": "macwindow.on.rectangle",
         "arcTypeTravelTriggers": "Create Window"
       },
       "bindingId": "newBlankWindow"
@@ -2554,7 +2554,7 @@
       "tag": 0,
       "nativeIdentifier": null,
       "hidden": false,
-      "allowedWhenHidden": false,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {
         "arcKeyBindingID": "openTabIn",
         "arcKeyBindingPriority": "promptAfterConsumedByWebView"
@@ -2574,8 +2574,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "opticaldiscdrive",
         "arcTypeTravelID": "restoreData",
+        "arcTypeTravelIcon": "opticaldiscdrive",
         "arcTypeTravelTriggers": "Restore; Backup"
       },
       "bindingId": null
@@ -2593,8 +2593,8 @@
       "hidden": false,
       "allowedWhenHidden": false,
       "runtimeAttributes": {
-        "arcTypeTravelIcon": "scribble.variable",
         "arcTypeTravelID": "viewEaselsAndNotes",
+        "arcTypeTravelIcon": "scribble.variable",
         "arcTypeTravelTriggers": "Easels; Notes"
       },
       "bindingId": null
@@ -2759,8 +2759,8 @@
       "defaultShortcut": "Shift+Cmd+-",
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {},
       "bindingId": null
     },
@@ -2924,8 +2924,8 @@
       "defaultShortcut": "Cmd+=",
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {},
       "bindingId": null
     },
@@ -2939,8 +2939,8 @@
       "defaultShortcut": "Cmd+=",
       "tag": 0,
       "nativeIdentifier": null,
-      "hidden": false,
-      "allowedWhenHidden": false,
+      "hidden": true,
+      "allowedWhenHidden": true,
       "runtimeAttributes": {},
       "bindingId": null
     },

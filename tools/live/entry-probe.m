@@ -40,6 +40,18 @@ static BOOL listMenu(NSMenu *menu, NSString *prefix, NSString *wanted, NSMutable
   return NO;
 }
 
+// The item that a key starts although no menu shows it.
+static NSMenuItem *keyOnlyItem(NSMenu *menu, SEL command) {
+  if ([menu.delegate respondsToSelector:@selector(menuNeedsUpdate:)]) [menu.delegate menuNeedsUpdate:menu];
+  [menu update];
+  for (NSMenuItem *item in menu.itemArray) {
+    if (!item.submenu && item.hidden && item.allowsKeyEquivalentWhenHidden && item.action == command) return item;
+    NSMenuItem *found = item.submenu ? keyOnlyItem(item.submenu, command) : nil;
+    if (found) return found;
+  }
+  return nil;
+}
+
 // The menu as a person sees it before opening a submenu, with "-" for each line between groups.
 static NSArray *titlesOf(NSMenu *menu) {
   NSMutableArray *titles = [NSMutableArray new];
@@ -204,6 +216,15 @@ NSDictionary *entryAnswer(NSDictionary *request) {
     listMenu([request[@"menu"] isEqual:@"dock"] ? [NSApp.delegate applicationDockMenu:NSApp] : NSApp.mainMenu, @"", nil, items);
     listHidden = NO;
     return @{@"items": items};
+  }
+  // Starts such an item the way macOS does when its key is pressed, after this answer.
+  if ([action isEqual:@"pressKeyOnly"]) {
+    NSMenuItem *item = keyOnlyItem(NSApp.mainMenu, NSSelectorFromString(request[@"command"]));
+    if (!item) return @{@"error": @"there is no hidden item that a key can start"};
+    if (!item.enabled) return @{@"error": @"it's greyed out"};
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ [item.menu performActionForItemAtIndex:[item.menu indexOfItem:item]]; });
+    CFRunLoopWakeUp(CFRunLoopGetMain());
+    return @{@"key": shortcutOf(item)};
   }
   if ([action isEqual:@"everyMenu"]) return window ? @{@"menus": everyMenu(window)} : @{@"error": @"no such window"};
   // Right-clicks something by its words and lists its menu, or presses `item` in it. With `button`, presses a control

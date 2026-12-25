@@ -77,8 +77,8 @@ export function parseNibMenu(buffer: Buffer): MenuEntry[] {
         const integer = take(8).readBigInt64LE(); value = Number(integer);
         if (!Number.isSafeInteger(value)) invalid("unsafe integer"); break;
       }
-      case 4: value = true; break;
-      case 5: value = false; break;
+      case 4: value = false; break;
+      case 5: value = true; break;
       case 6: value = take(4).readFloatLE(); break;
       case 7: value = take(8).readDoubleLE(); break;
       case 8: value = take(variable()); break;

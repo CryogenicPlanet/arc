@@ -8,7 +8,7 @@ It's a SEV-1 because starting ArcMod again didn't help, and an app that doesn't 
 
 ## Detection
 
-**Automated test.** A new test for deleting a profile hit it, in a test build for the next version. The released v0.2.4 then crashed the same way. Nobody had reported it.
+**Automated test.** A new test for deleting a profile hit it, in a test build for v0.3.0. The released v0.2.4 then crashed the same way. Nobody had reported it.
 
 Our older tests missed it because none of them started ArcMod with a second profile.
 
@@ -53,7 +53,7 @@ cd ~/Library/Application\ Support/ArcMod/User\ Data && cp "Local State" "Local S
 
 **The error:** `Expected a loaded profile 'Profile 1' to be available`. The ignored field is `shouldLoadAllProfilesAtStartup`.
 
-**Commits:** engine `71c78158` (v0.2.5) and `34526cb7` (next version); app `06fd2b0` and `bd7c023`.
+**Commits:** engine `71c78158` (v0.2.5) and `34526cb7` (v0.3.0); app `06fd2b0` and `bd7c023`.
 
 **Not proven:** that Arc's own engine starts in both cases. Its code loads every profile (`0x2d3d020`), but we haven't run it that far. v0.2.0, v0.2.2, and v0.2.3 weren't tested either.
 
@@ -66,7 +66,7 @@ cd ~/Library/Application\ Support/ArcMod/User\ Data && cp "Local State" "Local S
 | `profilePath` | ArcMod's data folder | Used |
 | `applicationID` | 0, for Arc | Not needed: our engine is only for Arc |
 | `isProduction` | yes | Not used. Arc's engine reads it in 7 places we haven't compared |
-| `sessionRestorationPolicy` | 0, "open where I left off" | Ignored up to v0.2.5. Used in the next version |
+| `sessionRestorationPolicy` | 0, "open where I left off" | Ignored up to v0.2.5. Used in v0.3.0 |
 | `shouldLoadAllProfilesAtStartup` | yes | Ignored up to v0.2.4. Used since v0.2.5 |
 | `quitRunLoopOnTermination` | no | Not needed: Chromium ends that way anyway |
 | `userDefaultsSuiteName` | nothing | Not needed |

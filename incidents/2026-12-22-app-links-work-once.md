@@ -1,6 +1,6 @@
 # Zoom and Slack links worked only once
 
-**SEV-2** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in the next version
+**SEV-2** · Found 2026-12-22 · In v0.2.0 to v0.2.5 · Fixed in v0.3.0
 
 The first link that opened another app, such as Zoom or Slack, worked. After that, every such link in every tab did nothing until you restarted ArcMod. Nothing told you why.
 
@@ -30,21 +30,21 @@ The first link that opened another app, such as Zoom or Slack, worked. After tha
 
 ## Immediate fixes
 
-- **Done, in the next version:** every click asks again, as in Arc.
-- **Done, in the next version:** links inside frames, forms, and redirects now show Arc's question. Before, Chrome's own question could stay hidden behind another tab.
-- **Done, in the next version:** the old bug also happened to stop pages in Claude's tabs from asking you over and over. Those pages now can't open other apps, unless you've just clicked in them yourself.
+- **Done, in v0.3.0:** every click asks again, as in Arc.
+- **Done, in v0.3.0:** links inside frames, forms, and redirects now show Arc's question. Before, Chrome's own question could stay hidden behind another tab.
+- **Done, in v0.3.0:** the old bug also happened to stop pages in Claude's tabs from asking you over and over. Those pages now can't open other apps, unless you've just clicked in them yourself.
 
 ## Structural fixes
 
 ### Stop it from happening
 
-- **Running:** tests that click three times in a row, with Open, Cancel, and "Always open", from links, frames, forms, redirects, and new tabs. They pass with the fixes. We still have to see them fail on v0.2.4.
+- **Done:** tests that click three times in a row, with Open, Cancel, and "Always open", from links, frames, forms, redirects, and new tabs. They fail on v0.2.4 and pass with the fixes.
 - **Done:** we looked at every other value in our engine that is set once and never set back. None of the others causes a problem you'd run into.
 - **Planned:** when our notes mention a shared value, list everything that changes it before writing code.
 
 ### Notice it sooner
 
-- **Running:** the same tests go into the full run that every new engine has to pass.
+- **Done, in v0.3.0:** the same tests are in the full run that every new engine has to pass.
 
 ### Do less harm
 
@@ -54,6 +54,6 @@ Nothing is planned. Saying when a link is ignored would be wrong most of the tim
 
 **Commits:** engine `e8a2f72a`, `cefe7147`, `d28c4735`, and `babc6cad`.
 
-Keeping Claude's tabs from opening apps took three tries. The first missed links that open a new page. The second missed a tab that is the first page after a start. Tests for all of these pass on a build with every fix (engine `7dff7ff7`).
+Keeping Claude's tabs from opening apps took three tries. The first missed links that open a new page. The second missed a tab that is the first page after a start. Tests for all of these pass on builds with every fix (engines `7dff7ff7` and `08dc524e`): 30 of 30. On v0.2.4, 28 of 30 fail.
 
 We checked 213 yes/no values in the engine, and 38 of them only ever change one way. [The full list](../notes/engine-searches-2026-12-22.md#values-that-are-set-once) says what each one does. One other is worth knowing: if the on-device AI service fails to load, it can't be tried again until ArcMod restarts. We left that as it is.
