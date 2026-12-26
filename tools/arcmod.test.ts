@@ -32,8 +32,12 @@ describe("commands", () => {
     expect(await read(["script", "t1", "-"], "return 1")).toEqual({ name: "script", tab: "t1", code: "return 1" });
     expect(await read(["close", "t1", "t2"])).toEqual({ name: "close", tabs: ["t1", "t2"] });
     expect(await read(["shot", "--on", "a3"])).toEqual({ name: "shot", tab: undefined, full: false, on: "a3" });
-    expect(toolDefinitions.map(({ name }) => name)).toEqual(["open", "read", "do", "script", "wait", "tabs", "windows", "close", "shot"]);
+    expect(toolDefinitions.map(({ name }) => name)).toEqual(["open", "read", "do", "script", "wait", "tabs", "here", "windows", "close", "shot"]);
     expect(await read(["wait", "t2", "Saved", "--gone", "Loading", "--for=10m"])).toEqual({ name: "wait", tab: "t2", text: "Saved", gone: "Loading", url: undefined, closed: false, for: "10m" });
+    expect(await read(["tabs", "--all"])).toEqual({ name: "tabs", all: true });
+    expect(await read(["tabs"])).toEqual({ name: "tabs", all: false });
+    expect(await read(["here"])).toEqual({ name: "here" });
+    expect(await read(["do", "u3", "click a7"])).toEqual({ name: "do", tab: "u3", steps: ["click a7"] });
     expect(await read(["wait", "--closed"])).toMatchObject({ name: "wait", tab: undefined, closed: true });
     expect(await read(["events", "t2", "--since", "0", "--json"])).toEqual({ name: "events", tab: "t2", since: 0, for: undefined, json: true });
     expect(decode("open", { url: "example.com", incognito: true, profile: "Work" })).toContain("none of a profile's logins");

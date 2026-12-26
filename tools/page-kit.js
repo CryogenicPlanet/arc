@@ -2,7 +2,29 @@
 // (tools/playwright-parts.ts); these are the questions that tools/page-driver.ts asks it. One kit for each loaded page
 // of each frame, also when the page goes away and comes back as it was: `seq` is in all its references.
 // oxlint-disable-next-line no-unused-vars -- tools/page-driver.ts puts this file in a page and calls it there
-const createKit = (InjectedScript, renderOutline, seq) => {
+const createKit = (InjectedScript, renderOutline, seq, isBorrowed) => {
+  // In a tab of the person's, everything this adds to the page goes again, also if nobody comes back to say so. These
+  // replace the functions in this script world only.
+  const added = new AbortController();
+  const observers = new Set();
+  let alarm;
+  const leave = () => {
+    clearTimeout(alarm);
+    added.abort();
+    for (const observer of observers) observer.disconnect();
+    globalThis.__pwCleanupScreenshot?.();
+    delete globalThis.arcmodKit;
+  };
+  const stay = () => { clearTimeout(alarm); alarm = setTimeout(leave, 120_000); };
+  if (isBorrowed) {
+    const { addEventListener: add } = EventTarget.prototype;
+    EventTarget.prototype.addEventListener = function (type, listener, options) {
+      const given = typeof options === "object" && options !== null ? options : { capture: options === true };
+      add.call(this, type, listener, { ...given, signal: given.signal === undefined ? added.signal : AbortSignal.any([given.signal, added.signal]) });
+    };
+    globalThis.MutationObserver = class extends MutationObserver { constructor(changed) { super(changed); observers.add(this); } disconnect() { super.disconnect(); observers.delete(this); } };
+    stay();
+  }
   const injected = new InjectedScript(globalThis, {
     isUnderTest: false, sdkLanguage: "javascript", frameSeq: seq, testIdAttributeName: "data-testid", stableRafCount: 1,
     browserName: "chromium", shouldPrependErrorPrefix: false, isUtilityWorld: true, customEngines: [],
@@ -11,7 +33,7 @@ const createKit = (InjectedScript, renderOutline, seq) => {
   const mouseEvents = ["pointermove", "mousemove", "pointerdown", "mousedown", "pointerup", "mouseup", "click"];
   let interception;
   const watches = new Map();
-  return {
+  const kit = {
     seq,
     outline() {
       const root = document.querySelector("body,frameset,:root:not(html)");
@@ -98,5 +120,8 @@ const createKit = (InjectedScript, renderOutline, seq) => {
     restore() { globalThis.__pwCleanupScreenshot?.(); },
     focus(element) { return injected.focusNode(element, true); },
     isFileField(element) { return element.nodeName === "INPUT" && element.type === "file"; },
+    leave,
   };
+  if (!isBorrowed) return kit;
+  return Object.fromEntries(Object.entries(kit).map(([name, does]) => [name, typeof does !== "function" || does === leave ? does : (...given) => { stay(); return does(...given); }]));
 };

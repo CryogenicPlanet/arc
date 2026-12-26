@@ -95,7 +95,7 @@ const ownText = (lines: readonly string[]): ReadonlyMap<number, string> => {
 // The frames in it that show nothing.
 export const emptyFrames = (snapshot: string): readonly string[] => [...snapshot.matchAll(/^\s*- '?iframe(?: "(?:[^"\\]|\\.)*")?(?: \[active\])? \[ref=((?:f\d+)?e\d+)\](?: \[cursor=pointer\])?'?$/gm)].map(([, reference = ""]) => reference);
 export const noteMissing = (snapshot: string, references: ReadonlySet<string>): string => snapshot.split("\n").map((line) => emptyFrames(line).some((reference) => references.has(reference))
-  ? `${line}: (what's in this frame is missing, because the page came back as it was; goto its address loads it anew)` : line).join("\n");
+  ? `${line}: (what's in this frame is missing, because the page came back as it was; only loading the page anew brings it back)` : line).join("\n");
 export const withOwnText = (snapshot: string): readonly string[] => [...new Set(ownText(snapshot.split("\n")).values())];
 // Playwright's outline without what's filled in in these elements.
 export const hideText = (snapshot: string, references: ReadonlySet<string>): string => {

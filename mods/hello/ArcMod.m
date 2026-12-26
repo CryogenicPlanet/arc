@@ -1707,7 +1707,7 @@ static NSArray<NSView *> *ArcModSkillRows(void) {
 // The apps chosen with Always Allow in "Allow remote debugging?". The engine keeps the list, and only that question adds to it.
 static NSView *ArcModAgentRows(void) {
 	NSMutableArray<NSView *> *rows = [NSMutableArray arrayWithObject:
-		ArcModSettingsRow(@"Agent browser tools", @"Lets coding agents such as Claude work in tabs of their own here, after you choose Allow, or in a separate ArcMod in the background. They can't see your tabs. Turning this off closes theirs.",
+		ArcModSettingsRow(@"Agent browser tools", @"Lets coding agents such as Claude work here after you choose Allow, or in a separate ArcMod in the background. One that you allow can see and use all your open tabs, signed in as you. Turning this off closes the tabs it opened, not yours.",
 			ArcModSettingsSwitch(ArcModAgentToolsOn(), @selector(setAgentTools:), ArcModIsEverydayBuild()))];
 	[rows addObject:ArcModCommandRow()];
 	[rows addObjectsFromArray:ArcModSkillRows()];
@@ -1719,8 +1719,11 @@ static NSView *ArcModAgentRows(void) {
 		remove.identifier = agent[@"id"];
 		// Its cell is what VoiceOver reads.
 		remove.cell.accessibilityLabel = [NSString stringWithFormat:@"Remove %@", agent[@"name"]];
-		[rows addObject:ArcModSettingsRow([NSString stringWithFormat:@"%@ is always allowed", agent[@"name"]],
-			[NSString stringWithFormat:@"Every %@ session, and every program it runs, can control this whole browser with your logins, without asking. Also while the switch above is off. Removing it disconnects them.", agent[@"name"]], remove)];
+		// The words of the engine's question. Without agent tools arcmod does nothing, whoever is allowed.
+		NSString *detail = [agent[@"id"] isEqual:@"arcmod"]
+			? @"This is for every program on this Mac that uses arcmod, until you remove it here. They can use everything you're signed in to, without asking. Removing it disconnects them."
+			: [NSString stringWithFormat:@"Every %@ session, and every program it runs, can control this whole browser with your logins, without asking. Also while the switch above is off. Only arcmod has a permission of its own. Removing it disconnects them.", agent[@"name"]];
+		[rows addObject:ArcModSettingsRow([NSString stringWithFormat:@"%@ is always allowed", agent[@"name"]], detail, remove)];
 	}
 	[rows addObject:ArcModSettingsRow(@"Let apps run JavaScript in tabs", @"AppleScript's execute javascript, for apps you've let control ArcMod. It can read and change any page you're signed in to.",
 		ArcModSettingsSwitch(ArcModAppleScriptJavaScriptOn(), @selector(setAppleScriptJavaScript:), YES))];

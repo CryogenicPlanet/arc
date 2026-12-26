@@ -3,7 +3,7 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { crc32, deflateSync } from "node:zlib";
+import { crc32, deflateSync, inflateSync } from "node:zlib";
 import { startAgent, type TestAgent } from "../arcmod-fixture";
 import { connect } from "../browser-connection";
 import { isWholeScript } from "../tab-proxy-server";
@@ -2383,8 +2383,8 @@ const agentPages: Group = { name: "agent pages while you browse", run: async (si
 // chrome://inspect. Returns what Chrome wrote to DevToolsActivePort: the port and the path.
 const portFile = join(userData, "DevToolsActivePort");
 const remoteDebuggingTitle = "Allow remote debugging?";
-const startWithRemoteDebugging = async (): Promise<readonly string[] | undefined> => {
-  await start();
+const startWithRemoteDebugging = async (prepare: () => Promise<void> = start): Promise<readonly string[] | undefined> => {
+  await prepare();
   await quit();
   const state = join(userData, "Local State");
   const saved: unknown = JSON.parse(readFileSync(state, "utf8"));
@@ -2882,6 +2882,19 @@ const copying: Group = { name: "Edit > Copy", run: async (site, report) => {
   await start();
 } };
 
+// The width and height in a PNG file that's complete and shows more than one color, or what's wrong with it.
+const sizeOfPicture = (path: string): string => {
+  if (!existsSync(path)) return `no file ${path}`;
+  const png = readFileSync(path);
+  if (!png.subarray(1, 4).equals(Buffer.from("PNG"))) return "not a PNG";
+  const parts: Buffer[] = [];
+  for (let at = 8; at + 8 <= png.length; at += 12 + png.readUInt32BE(at)) if (png.toString("latin1", at + 4, at + 8) === "IDAT") parts.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+  const [width, height, dot] = [png.readUInt32BE(16), png.readUInt32BE(20), png[25] === 6 ? 4 : 3];
+  const dots = inflateSync(Buffer.concat(parts));
+  if (dots.length !== height * (1 + width * dot)) return `${dots.length} bytes for ${width} by ${height}`;
+  return new Set(dots).size < 8 ? "all one color" : `${width} ${height}`;
+};
+
 // The app as the everyday ArcMod runs, with your tab on screen. A connection of the test's own, allowed like the others,
 // says which tabs there really are.
 const behindYourTab = async (yours: string) => {
@@ -2900,10 +2913,20 @@ const behindYourTab = async (yours: string) => {
   await waitFor(async () => await onScreen("20c040", 0.5) ? true : undefined, 10);
   const frontApp = (): string => output(["lsappinfo", "info", "-only", "name", output(["lsappinfo", "front"])]);
   const front = frontApp();
-  // What a person would notice: a dialog on the window, another tab on screen, or another app in front.
+  const before = await windows();
+  const mine = before.find((window) => window.class === "Arc.BrowserWindow");
+  const keyboard = before.find((window) => window.key)?.number;
+  // What a person would notice: a dialog on the window, the keyboard in another one, another Space, another tab on
+  // screen, or another app in front.
   const disturbed = async (): Promise<string | undefined> => {
-    const others = (await windows()).filter((window) => window.class !== "Arc.BrowserWindow").map((window) => window.class);
+    const all = await windows();
+    const others = all.filter((window) => window.class !== "Arc.BrowserWindow").map((window) => window.class);
     if (others.length > 0) return `your window got company: ${others.join(", ")}`;
+    const now = all.find((window) => window.number === mine?.number);
+    if (mine === undefined || now === undefined) return "your window is gone";
+    if (now.onSpace !== mine.onSpace || now.fullScreen !== mine.fullScreen) return `your window was ${mine.onSpace ? "" : "not "}on the Space that's shown, and ${mine.fullScreen ? "" : "not "}in full screen. That changed`;
+    const has = all.find((window) => window.key);
+    if (has?.number !== keyboard && has?.number !== mine.number) return `the keyboard went to ${has === undefined ? "no window" : `another window, ${has.title}`}`;
     if (!await onScreen("20c040", 0.5)) return "your tab is no longer the one on screen";
     const selected = await tell("get URL of active tab of front window");
     if (!selected.endsWith("?yours")) return `the selected tab is ${selected}`;
@@ -3426,7 +3449,8 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     const answer = await say(one, "script", "t1", "return [...document.querySelectorAll('button')].length");
     if (!/\n5\n/.test(answer)) return `the script answered ${answer.slice(0, 200)}`;
     const picture = (await say(one, "shot", "t1")).trim().split("\n").at(-1) ?? "";
-    if (!existsSync(picture) || !readFileSync(picture).subarray(1, 4).equals(Buffer.from("PNG"))) return `the picture is ${picture}`;
+    const [size, wanted] = [sizeOfPicture(picture), await say(one, "script", "t1", "return `${innerWidth} ${innerHeight}`")];
+    if (!wanted.split("\n").includes(size)) return `the picture is ${size}, and the page answered ${wanted.slice(0, 200)}`;
     const refused = await say(one, "do", "t1", 'upload button "File" /etc/hosts');
     if (!refused.includes("was refused")) return `uploading /etc/hosts answered ${refused.slice(0, 300)}`;
     const uploaded = await say(one, "do", "t1", 'upload button "File" note.txt', "wait from the project");
@@ -3548,7 +3572,12 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     const popup = /It opened (t\d+)/.exec(await say(one, "do", tab, 'click link "Pop up"', "wait 1s", 'click button "Ask"'))?.[1] ?? "none";
     // Pop-ups of the checks before can still be open.
     await say(one, "do", popup, `goto ${site.url}/form?this-popup`);
-    await tell('tell (first tab of front window whose URL contains "?this-popup") to close');
+    // AppleScript hears of the new address a little later.
+    const isClosed = await waitFor(async () => {
+      await tell('tell (first tab of front window whose URL contains "?this-popup") to close');
+      return (await pages()).some(({ url }) => url.includes("?this-popup")) ? undefined : true;
+    }, 8);
+    if (isClosed === undefined) return "the test couldn't close the pop-up";
     const live = (await following).said;
     if (!live.includes(`"event":"opened","tabs":["${popup}"],"opener":"${tab}"`)) return `as it happened it said ${live.slice(0, 600)}`;
     await say(one, "close", tab);
@@ -3557,6 +3586,266 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     const missing = wanted.filter((start) => !past.some((line) => line.startsWith(start)));
     if (missing.length > 0) return `it left out ${missing.join(", ")}: ${past.join(" / ").slice(0, 900)}`;
     return past.join("").includes("?yours") ? "it tells about your tab" : await disturbed();
+  }));
+  // Runs in a tab of yours, as its page. What a visitor would leave there: events, changes, another size, a dialog that's
+  // answered, the focus.
+  const asYou = async (part: string, expression: string): Promise<string> => {
+    const { sessionId } = await observer.send("Target.attachToTarget", { targetId: (await pages()).find(({ url }) => url.includes(part))?.id ?? "", flatten: true });
+    const { result } = await observer.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, String(sessionId));
+    await observer.send("Target.detachFromTarget", { sessionId: String(sessionId) });
+    return isRecord(result) ? String(result.value) : "";
+  };
+  const note = `document.body.innerHTML = ${JSON.stringify(shop)}; window.log = []; window.mark = String(Math.random());
+    for (const type of ["visibilitychange", "focus", "blur", "resize", "scroll", "click", "keydown", "beforeunload"]) addEventListener(type, (event) => { log.push(event.type); }, true);
+    setTimeout(() => new MutationObserver((changes) => { for (const { type } of changes) log.push(type); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true })); "noted"`;
+  const condition = "[mark, innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY, document.hidden, String(alert).includes('native code')].join(' ')";
+  const happenedThere = "log.join(' ') + (navigator.userActivation.hasBeenActive ? ' a click' : '')";
+  const isAttached = async (part: string): Promise<boolean> => {
+    const { targetInfos } = await observer.send("Target.getTargets");
+    return (Array.isArray(targetInfos) ? targetInfos : []).filter(isRecord).some(({ url, attached }) => String(url).includes(part) && attached === true);
+  };
+  // Answers the question that a page of yours asks in Arc's own sheet, as you would. An answer over the page protocol
+  // leaves the sheet open.
+  const sheet = async (): Promise<unknown> => (await windows()).find((window) => window.sheet && /Alert/.test(window.class));
+  const isAnswered = async (): Promise<boolean> => await waitFor(async () => await sheet() === undefined ? true : undefined, 5) === true;
+  const answerPage = async (text: string, button: string): Promise<string | undefined> => {
+    if (await waitFor(sheet, 5) === undefined) return "no question came up on your screen";
+    const texts = JSON.stringify((await probe({ do: "sheet" }))?.texts ?? []);
+    if (!texts.includes(text)) return `the question says ${texts}`;
+    const pressed = (await probe({ do: "button", window: "", title: button }))?.pressed;
+    if (pressed !== true && pressed !== 1) return `the question has no ${button} button: ${texts} ${JSON.stringify((await probe({ do: "controls" }))?.windows ?? []).slice(0, 900)}`;
+    return await isAnswered() ? undefined : `the question stayed after ${button}`;
+  };
+  // A question that's left open would fail every check after this one, and keep ArcMod from quitting.
+  const leavingNoQuestion = async (query: string, step: () => Promise<string | undefined>): Promise<string | undefined> => {
+    try { return await step(); } finally {
+      if (await sheet() !== undefined) {
+        for (const title of ["Cancel", "OK"]) await probe({ do: "button", window: "", title });
+        if (!await isAnswered()) await probe({ do: "dismiss" });
+      }
+      for (const { id, url } of await pages()) if (url.includes(`?${query}`)) await observer.send("Target.closeTarget", { targetId: id }).catch(() => undefined);
+      await observer.send("Target.activateTarget", { targetId: (await pages()).find(({ url }) => url.includes("?yours"))?.id ?? "" });
+    }
+  };
+  // Opens a tab of yours behind the one on screen, and says what the agent calls it.
+  const openYours = async (query: string): Promise<void> => {
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/form?${query}"}`);
+    await waitFor(async () => await shown(`?${query}`) ? true : undefined, 8);
+    await observer.send("Target.activateTarget", { targetId: (await pages()).find(({ url }) => url.includes("?yours"))?.id ?? "" });
+    if (await waitFor(async () => await onScreen("20c040", 0.5) && await asYou(query, "String(document.hidden)") === "true" ? true : undefined, 8) === undefined) throw new Error(`?${query} isn't in the background`);
+    await asYou(query, note);
+    await Bun.sleep(300);
+  };
+  const nameOf = async (agent: TestAgent, query: string): Promise<string> => new RegExp(`(u\\d+)[^\\n]*\\?${query}(?:\\n|$)`).exec(await say(agent, "tabs", "--all"))?.[1] ?? "none";
+  report(await watch("arcmod: tabs --all names your tabs, and reading one leaves no trace in it", async () => {
+    await openYours("mine");
+    const before = await asYou("?mine", condition);
+    const all = await say(one, "tabs", "--all");
+    const name = await nameOf(one, "mine");
+    if (name === "none" || !/The user's, in w\d+[^\n]*, in front:/.test(all) || !all.includes("?yours") || !/^t1 /m.test(all)) return `tabs --all answered ${all.slice(0, 900)}`;
+    if ((await say(one, "tabs")).includes("?mine")) return "tabs lists it too";
+    if (await asYou("?mine", "String(document.hasFocus())") !== "false") return "the page had the focus before, so this would prove nothing";
+    const page = await say(one, "read", name);
+    if (!page.includes('heading "Orders"')) return `read answered ${page.slice(0, 500)}`;
+    const answers = [await say(one, "script", name, "return document.title + 'title'"), await say(one, "wait", name, "Orders", "--for", "3s"), await say(one, "wait", name, "Never", "--for", "2s")].join("");
+    if (!answers.includes("title") || !answers.includes('"Orders" shows') || !answers.includes("nothing of that")) return `script and wait answered ${answers.slice(0, 700)}`;
+    if (await asYou("?mine", happenedThere) !== "") return `the page noticed: ${await asYou("?mine", happenedThere)}`;
+    const picture = (await say(one, "shot", name)).trim().split("\n").at(-1) ?? "";
+    if (!existsSync(picture) || readFileSync(picture).length < 3000) return `the picture is ${picture}`;
+    const after = await asYou("?mine", condition);
+    if (after !== before) return `it was ${before} and is ${after}`;
+    if (await asYou("?mine", "String(document.hasFocus())") !== "false") return "the page believes that it has the focus";
+    return (await asYou("?mine", happenedThere)).includes("click") ? "a picture passed for a click" : await disturbed();
+  }));
+  const clicked = { believes: "nothing yet" };
+  report(await watch("arcmod: acts in a tab of yours behind the one on screen, and hands it back as it was", async () => {
+    const [name, before] = [await nameOf(one, "mine"), await asYou("?mine", condition)];
+    const page = await say(one, "read", name);
+    const answer = await say(one, "do", `fill ${find(page, 'textbox "Name"')} Ada`, `select ${find(page, 'combobox "Color"')} Blue`, `click ${find(page, 'button "Save"')}`, "wait Saved");
+    if (!answer.includes("did all 4 steps") || !answer.includes("Saved Ada Blue trusted")) return `do answered ${answer.slice(0, 600)}`;
+    const after = await asYou("?mine", condition);
+    if (after !== before) return `it was ${before} and is ${after}`;
+    clicked.believes = await asYou("?mine", "String(document.hasFocus())");
+    if (!await isAttached("?mine")) return "it isn't attached after a command, so the next check would prove nothing";
+    if (await waitFor(async () => await isAttached("?mine") ? undefined : true, 75) === undefined) return "it's still attached after more than a minute";
+    const old = await say(one, "read", name, "--within", find(page, 'button "Save"'));
+    return old.includes("isn't on the page any more") ? await disturbed() : `a reference from before answered ${old.slice(0, 300)}`;
+  }));
+  // Chromium gives a page the focus for each click or key that comes over DevTools, and doesn't take it back when the
+  // emulated focus ends. DevTools has no command for that, so the engine has to.
+  report(await watch("arcmod: after a click, a tab of yours in the background doesn't go on believing that it has the focus", async () => {
+    if (clicked.believes !== "true") return `right after the click it said ${clicked.believes}, so this proves nothing`;
+    return await asYou("?mine", "String(document.hasFocus())") === "false" ? undefined : "it does. This needs a change in the engine";
+  }));
+  report(await watch("arcmod: here names the page in front, also in Little Arc and in a split", async () => {
+    const isNamed = async (what: string, query: string): Promise<string | undefined> => {
+      const { code, said } = await one.run(["here"]);
+      return code === 0 && said.startsWith(`${await nameOf(one, query)} is on screen, a tab of the user's.`) && said.includes(`?${query}`) ? undefined : `${what}, it answered ${said.slice(0, 300)}`;
+    };
+    const plain = await isNamed("with your tab in front", "yours") ?? await disturbed();
+    if (plain !== undefined) return plain;
+    const close = async (query: string): Promise<void> => {
+      for (const { id, url } of await pages()) if (url.includes(`?${query}`)) await observer.send("Target.closeTarget", { targetId: id });
+    };
+    openFromOutside(`${site.url}/color/20c0c0?little`);
+    if (!await onScreen("20c0c0", 0.4, "LittleBrowserWindow")) return "Little Arc doesn't show the page";
+    const little = await isNamed("with Little Arc in front", "little");
+    await close("little");
+    if (await waitFor(async () => await disturbed() === undefined ? true : undefined, 8) === undefined) return `after Little Arc, ${await disturbed()}`;
+    if (little !== undefined) return little;
+    // A split that a person opens from a link's menu. AppleScript knows which of its pages has the focus.
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/menu?left"}`);
+    await waitFor(async () => await shown("?left") && await asYou("?left", "String(document.hidden)") === "false" ? true : undefined, 8);
+    await asYou("?left", "link.href = '/color/20c060?right'; 1");
+    const { sessionId } = await observer.send("Target.attachToTarget", { targetId: (await pages()).find(({ url }) => url.includes("?left"))?.id ?? "", flatten: true });
+    const send: Page["send"] = async (method, params) => await observer.send(method, params, String(sessionId));
+    const { result } = await rightClick({ ...observer, send, evaluate: async (expression) => {
+      const { result: value } = await send("Runtime.evaluate", { expression, returnByValue: true });
+      return isRecord(value) ? value.value : undefined;
+    } }, "link", "Open Link in Split View");
+    await observer.send("Target.detachFromTarget", { sessionId: String(sessionId) });
+    if (result !== "pressed" || await waitFor(async () => await shown("?right") ? true : undefined, 8) === undefined) return `no split opened: ${result}`;
+    await Bun.sleep(1000);
+    const seen: string[] = [];
+    for (const _ of ["the page that has the focus", "the other one"]) {
+      const query = (await tell("get URL of active tab of front window")).split("?")[1] ?? "";
+      const wrong = await isNamed(`in a split with ?${query} in front`, query);
+      if (wrong !== undefined) return wrong;
+      seen.push(query);
+      await probe({ do: "focus", window: "Arc.BrowserWindow", type: "page" });
+      await Bun.sleep(500);
+    }
+    await close("right");
+    await close("left");
+    await observer.send("Target.activateTarget", { targetId: (await pages()).find(({ url }) => url.includes("?yours"))?.id ?? "" });
+    if (await waitFor(async () => await disturbed() === undefined ? true : undefined, 8) === undefined) return `after the split, ${await disturbed()}`;
+    return seen.toSorted().join(" ") === "left right" ? undefined : `only ${seen.join(" and ")} had the focus in the split, so this proves less than it says`;
+  }));
+  report(await watch("arcmod: a picture of the tab you're looking at changes nothing in it", async () => {
+    await asYou("?yours", `window.log = []; document.body.insertAdjacentHTML("beforeend", "<div id=inner style='position:fixed;left:0;top:0;width:60px;height:40px;overflow:auto'><p style='height:900px'>Row</p><button>Below</button></div>");
+      inner.scrollTop = 300; setTimeout(() => { for (const type of ["resize", "scroll"]) addEventListener(type, () => { log.push(type); }, true); visualViewport.addEventListener("resize", () => { log.push("zoom"); }); }, 200); 1`);
+    await Bun.sleep(500);
+    const now = "[innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY, inner.scrollTop, document.hidden].join(' ')";
+    const [name, before] = [await nameOf(one, "yours"), await asYou("?yours", now)];
+    if (!before.endsWith(" 0 0 300 false")) return `it isn't as the check needs it: ${before}`;
+    const said = await say(one, "shot", name);
+    const size = sizeOfPicture(said.trim().split("\n").at(-1) ?? "");
+    const [width = 0, height = 0, dots = 0] = before.split(" ").map(Number);
+    if (size !== `${Math.round(width * dots)} ${Math.round(height * dots)}`) return `the picture is ${size} of ${before}, and shot answered ${said.slice(0, 300)}`;
+    if (said.includes("dots for each") !== (dots !== 1) || (dots !== 1 && !said.includes(`${dots} dots`))) return `with ${dots} dots for each pixel it says ${said.slice(0, 200)}`;
+    const below = find(await say(one, "read", name), 'button "Below"');
+    if (below === "none") return "the button in the scrolled part isn't in the outline";
+    for (const more of [["--full"], ["--on", below]]) {
+      const refused = await one.run(["shot", name, ...more]);
+      if (refused.code !== 1 || !refused.said.includes("only a picture of what it shows now")) return `shot ${more.join(" ")} answered ${refused.said.slice(0, 300)}`;
+    }
+    await Bun.sleep(300);
+    const [after, happened] = [await asYou("?yours", now), await asYou("?yours", "log.join(' ')")];
+    await asYou("?yours", "inner.remove(); 1");
+    return after !== before || happened !== "" ? `it was ${before} and is ${after}, and the page noticed: ${happened}` : await disturbed();
+  }));
+  report(await watch("arcmod: closing a tab of yours whose page wants to ask first leaves the answer to you", async () => await leavingNoQuestion("draft", async () => {
+    await openYours("draft");
+    const name = await nameOf(one, "draft");
+    // Chromium only asks about a page that was used.
+    if (!(await say(one, "do", name, 'click textbox "Name"')).includes("did it")) return "the click before failed";
+    await asYou("?draft", "addEventListener('beforeunload', window.stay = (event) => event.preventDefault()); 1");
+    const closing = await one.run(["close", name]);
+    if (closing.code !== 1 || !closing.said.includes("the page asks the user in a dialog")) return `close answered ${closing.said.slice(0, 400)}`;
+    const reading = await one.run(["read", name]);
+    if (reading.code !== 1 || !reading.said.includes("asks the user something in a dialog")) return `read answered ${reading.said.slice(0, 400)}`;
+    if (!await shown("?draft")) return "the tab is gone before you answered";
+    // You say no.
+    const refusing = one.run(["wait", name, "--closed"]);
+    await Bun.sleep(1500);
+    const unasked = await answerPage("", "Cancel");
+    if (unasked !== undefined) return unasked;
+    const refused = await refusing;
+    if (refused.code !== 1 || !refused.said.includes("stays open: the page asked the user whether to leave it, and they said no")) return `after you said no, wait answered ${refused.said.slice(0, 400)}`;
+    if (!await shown("?draft")) return "it closed although you said no";
+    // The browser has to say that the question is gone, or every later command says that the page still asks.
+    const after = await one.run(["do", name, 'click textbox "Name"']);
+    if (after.code !== 0) return `after you said no, do answered ${after.said.slice(0, 400)}`;
+    const again = await one.run(["close", name]);
+    if (again.code !== 1 || !again.said.includes("the page asks the user in a dialog")) return `the second close answered ${again.said.slice(0, 400)}`;
+    const agreeing = one.run(["wait", name, "--closed"]);
+    await Bun.sleep(1500);
+    const wrong = await answerPage("", "Leave");
+    if (wrong !== undefined) return wrong;
+    const agreed = await agreeing;
+    if (agreed.code !== 0 || !agreed.said.includes(`${name} is closed`)) return `after you said yes, wait answered ${agreed.said.slice(0, 400)}`;
+    if (await waitFor(async () => await shown("?draft") ? undefined : true, 5) === undefined) return "it didn't close although you said yes";
+    await observer.send("Target.activateTarget", { targetId: (await pages()).find(({ url }) => url.includes("?yours"))?.id ?? "" });
+    return await waitFor(async () => await disturbed() === undefined ? true : undefined, 8) === undefined ? await disturbed() : undefined;
+  })));
+  report(await watch("arcmod: an alert in a tab of yours waits for you, and the tab works again once you've answered", async () => await leavingNoQuestion("alerts", async () => {
+    await openYours("alerts");
+    const name = await nameOf(one, "alerts");
+    await asYou("?alerts", `document.body.insertAdjacentHTML("beforeend", "<button onclick=alert('Order&#32;saved')>Tell</button>"); 1`);
+    const pressed = await one.run(["do", name, 'click button "Tell"', 'click textbox "Name"']);
+    if (pressed.code !== 1 || !pressed.said.includes("asks the user something in a dialog")) return `do answered ${pressed.said.slice(0, 400)}`;
+    const reading = await one.run(["read", name]);
+    if (reading.code !== 1 || !reading.said.includes("asks the user something in a dialog")) return `read answered ${reading.said.slice(0, 400)}`;
+    const wrong = await answerPage("Order saved", "OK");
+    if (wrong !== undefined) return wrong;
+    const after = await waitFor(async () => { const answered = await one.run(["do", name, 'click textbox "Name"']); return answered.code === 0 ? true : undefined; }, 5);
+    if (after === undefined) return `after you answered, read says ${(await say(one, "read", name)).slice(0, 400)}`;
+    await say(one, "close", name);
+    if (await waitFor(async () => await shown("?alerts") ? undefined : true, 5) === undefined) return "it didn't close";
+    await observer.send("Target.activateTarget", { targetId: (await pages()).find(({ url }) => url.includes("?yours"))?.id ?? "" });
+    return await waitFor(async () => await disturbed() === undefined ? true : undefined, 8) === undefined ? await disturbed() : undefined;
+  })));
+  report(await watch("arcmod: a tab that you close while the agent uses it is told as closed", async () => {
+    await openYours("closing");
+    const name = await nameOf(one, "closing");
+    if (!(await say(one, "read", name)).includes("Orders")) return "it couldn't be read before";
+    const waiting = one.run(["wait", name, "Never on this page"]);
+    await Bun.sleep(1000);
+    await tell('tell (first tab of front window whose URL contains "?closing") to close');
+    const { said } = await waiting;
+    if (!said.includes("the wait ended because the tab was closed, maybe by the user")) return `wait answered ${said.slice(0, 300)}`;
+    const after = await say(one, "read", name);
+    return after.includes(`${name} isn't open any more`) || after.includes(`There is no tab ${name}`) ? await disturbed() : `read answered ${after.slice(0, 300)}`;
+  }));
+  report(await watch("arcmod: a tab of yours moves or closes only by its own command", async () => {
+    const name = await nameOf(one, "mine");
+    const moved = await say(one, "do", name, `goto ${site.url}/form?mine-moved`);
+    if (!moved.includes("did it") || !moved.includes("?mine-moved")) return `goto answered ${moved.slice(0, 400)}`;
+    const closed = await say(one, "close", name);
+    if (!closed.includes(`Closed ${name}`) || await waitFor(async () => await shown("?mine") ? undefined : true, 5) === undefined) return `close answered ${closed.slice(0, 300)}`;
+    return await shown("?yours") && await shown("?second") ? await disturbed() : "another tab went with it";
+  }));
+  report(await watch("arcmod: your tabs outlast close all, the end of the session and a holder that's killed", async () => {
+    await openYours("kept");
+    const before = await asYou("?kept", condition);
+    const same = async (when: string): Promise<string | undefined> => {
+      if (!await shown("?kept") || !await shown("?yours")) return `${when}, a tab of yours is gone`;
+      const after = await asYou("?kept", condition);
+      return after === before ? undefined : `${when}, it was ${before} and is ${after}`;
+    };
+    for (const end of ["close all", "the agent", "the holder"]) {
+      const three = startAgent(folder, command);
+      const opening = say(three, "open", `${site.url}/form?three`);
+      const wrong = await answerRemoteDebugging("Allow");
+      if (wrong !== undefined) return wrong;
+      await opening;
+      const name = await nameOf(three, "kept");
+      if (!(await say(three, "read", name)).includes("Orders")) return `it can't read ${name}`;
+      const working = three.run(["do", name, "wait Never"]);
+      await Bun.sleep(1000);
+      if (!await isAttached("?kept")) return "it isn't in use, so this would prove nothing";
+      if (end === "close all") { await say(three, "close", "all"); if (await shown("?three")) return "close all left the agent's own tab"; }
+      if (end === "the holder") output(["pkill", "-KILL", "-f", `--hold .*"id":${three.child.pid},`]);
+      if (end !== "close all") three.child.kill("SIGKILL");
+      if (end !== "close all" && await waitFor(async () => await isAttached("?kept") ? undefined : true, 8) === undefined) return `after ${end} ended it's still attached`;
+      if (end === "close all") { await working; three.child.kill("SIGKILL"); await waitFor(async () => await isAttached("?kept") ? undefined : true, 8); }
+      const changed = await same(`after ${end}`);
+      if (changed !== undefined) return changed;
+    }
+    // Nobody is left to close the one of the killed holder.
+    await tell('tell (every tab of front window whose URL contains "?three") to close');
+    await tell('tell (first tab of front window whose URL contains "?kept") to close');
+    return await disturbed();
   }));
   report(await watch("arcmod: a headless incognito tab has a session of its own, without a window, that ends with its last tab", async () => {
     const cookie = async (tab: string): Promise<string> => await say(one, "script", tab, "return 'cookies: ' + document.cookie");
@@ -3616,24 +3905,27 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     const lines = async (): Promise<readonly string[]> => (await say(one, "windows")).split("\n").filter((line) => /^w\d+ /.test(line));
     const before = await tell("count windows");
     const opened: string[] = [];
-    for (const path of ["/form?mine-first", "/form?mine-second"]) {
-      const said = await say(one, "open", `${site.url}${path}`, "--incognito");
-      const tab = /^Opened (t\d+), incognito/.exec(said)?.[1];
-      if (tab === undefined) return `opening answered ${said.slice(0, 300)}`;
-      opened.push(tab);
-      const wrong = await disturbed();
-      if (wrong !== undefined) return wrong;
-    }
-    const marked = (await lines()).filter((line) => line.includes("incognito"));
-    if (marked.length !== 1 || Number(await tell("count windows")) !== Number(before) + 1) return `the windows are ${(await lines()).join(" / ")}`;
-    const cookies = await say(one, "script", opened[0] ?? "", "return 'cookies: ' + document.cookie");
-    if (!cookies.includes("cookies:") || cookies.includes("ordinary")) return `it has the profile's cookies: ${cookies.slice(0, 200)}`;
-    const page = await fill(one, opened[0] ?? "");
-    const saved = await say(one, "do", `click ${find(page, 'button "Save"')}`, "wait Saved");
-    if (!saved.includes("trusted")) return `the form answered ${saved.slice(0, 400)}`;
-    await say(one, "close", ...opened);
-    if (await waitFor(async () => await tell("count windows") === before ? true : undefined, 8) === undefined) return "its window stayed after its last tab closed";
-    return await disturbed();
+    try {
+      for (const path of ["/form?mine-first", "/form?mine-second"]) {
+        const said = await say(one, "open", `${site.url}${path}`, "--incognito");
+        const tab = /^Opened (t\d+), incognito/.exec(said)?.[1];
+        if (tab === undefined) return `opening answered ${said.slice(0, 300)}`;
+        opened.push(tab);
+        const wrong = await disturbed();
+        if (wrong !== undefined) return wrong;
+      }
+      const marked = (await lines()).filter((line) => line.includes("incognito"));
+      if (marked.length !== 1 || Number(await tell("count windows")) !== Number(before) + 1) return `the windows are ${(await lines()).join(" / ")}`;
+      const cookies = await say(one, "script", opened[0] ?? "", "return 'cookies: ' + document.cookie");
+      if (!cookies.includes("cookies:") || cookies.includes("ordinary")) return `it has the profile's cookies: ${cookies.slice(0, 200)}`;
+      const page = await fill(one, opened[0] ?? "");
+      const saved = await say(one, "do", `click ${find(page, 'button "Save"')}`, "wait Saved");
+      if (!saved.includes("trusted")) return `the form answered ${saved.slice(0, 400)}`;
+      await say(one, "close", ...opened);
+      if (await waitFor(async () => await tell("count windows") === before ? true : undefined, 8) === undefined) return "its window stayed after its last tab closed";
+      return await disturbed();
+    // Also after a failure: the checks after this one look at the windows too.
+    } finally { await say(one, "close", ...opened); }
   }));
   report(await watch("arcmod: a tab goes to your incognito window only if asked for both, and shares that window's session", async () => {
     const lines = async (): Promise<readonly string[]> => (await say(one, "windows")).split("\n").filter((line) => /^w\d+ /.test(line));
@@ -3660,7 +3952,8 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     const page = await fill(one, tab);
     const saved = await say(one, "do", `fill ${find(page, 'textbox "Name"')} Ada`, `click ${find(page, 'button "Save"')}`, "wait Saved");
     if (!saved.includes("Saved Ada Red trusted")) return `the form answered ${saved.slice(0, 400)}`;
-    if ((await say(one, "tabs")).includes("?secret")) return "it sees the tab you had there";
+    if ((await say(one, "tabs")).includes("?secret")) return "tabs lists the one you had there";
+    if (!/The user's, in w\d+, incognito[^\n]*:\nu\d+ \(incognito\) [^\n]*\?secret/.test(await say(one, "tabs", "--all"))) return `tabs --all doesn't say that it's incognito: ${await say(one, "tabs", "--all")}`;
     await say(one, "close", tab);
     if (!await shown("?secret")) return "your tab there went too";
     await tell("close front window");
@@ -3729,6 +4022,37 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
   }));
   two.child.kill("SIGKILL");
   observer.close();
+  await startWithRemoteDebugging(async () => { await withPlaces(site); });
+  const three = startAgent(folder, command);
+  report(await watch("arcmod: closing a favorite or a pinned tab leaves it in the sidebar, also after a restart", async () => {
+    const places = tabPlaces.filter(([, location]) => location !== "unpinned");
+    for (const place of places) { await selectTab(await tabId(place)); await Bun.sleep(1500); }
+    await tell(`tell front window to make new tab with properties {URL:"${site.url}/color/20c040?yours"}`);
+    const listing = say(three, "tabs", "--all");
+    const wrong = await answerRemoteDebugging("Allow");
+    if (wrong !== undefined) return wrong;
+    const listed = await listing;
+    for (const place of places) {
+      const name = new RegExp(`(u\\d+)[^\\n]*${markOf(place)}`).exec(listed)?.[1];
+      if (name === undefined) return `the ${place[0]} isn't on the list: ${listed.slice(0, 600)}`;
+      const said = await say(three, "close", name);
+      if (!said.startsWith(`Closed ${name}`)) return `closing the ${place[0]} answered ${said.slice(0, 300)}`;
+    }
+    await Bun.sleep(2000);
+    const left = async (when: string): Promise<string | undefined> => {
+      for (const place of places) if (await tabId(place).catch(() => "") === "") return `${when} the ${place[0]} isn't in the sidebar any more`;
+      return undefined;
+    };
+    const again = await say(three, "tabs", "--all");
+    const open = places.find((place) => again.includes(markOf(place)));
+    if (open !== undefined) return `the ${open[0]}'s page is still open`;
+    const gone = await left("after close,");
+    if (gone !== undefined) return gone;
+    if (!await quit()) return "ArcMod didn't quit";
+    await start({ keepData: true });
+    return await left("after a restart,");
+  }));
+  three.child.kill("SIGKILL");
   await start();
 } };
 

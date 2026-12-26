@@ -101,9 +101,12 @@ static BOOL isActive(id self, SEL command) { return YES; }
 static NSWindow *focused(id self, SEL command) { return focusedWindow; }
 static BOOL isMain(NSWindow *self, SEL command) { return self == mainWindow; }
 static NSWindow *mainOne(id self, SEL command) { return mainWindow; }
-static void replace(Class owner, SEL selector, IMP implementation) {
-  method_setImplementation(class_getInstanceMethod(owner, selector), implementation);
+static IMP replace(Class owner, SEL selector, IMP implementation) {
+  return method_setImplementation(class_getInstanceMethod(owner, selector), implementation);
 }
+// The window that AppKit gives the keyboard to, also after focusWindow() says another one.
+static NSWindow *(*realKeyWindow)(id, SEL);
+static NSWindow *windowWithKeys(void) { return realKeyWindow ? realKeyWindow(NSApp, @selector(keyWindow)) : NSApp.keyWindow; }
 // A new browser window comes to the front of an app that is active. In the background macOS sometimes leaves it behind the
 // others, and then AppleScript's "front window" is another one. A window that's put behind another on purpose stays there.
 static void (*showInFront[2])(NSWindow *, SEL, id);
@@ -151,7 +154,7 @@ static BOOL focusWindow(NSString *wanted) {
     replace(NSWindow.class, @selector(isKeyWindow), (IMP)isFocused);
     replace(NSWindow.class, @selector(isMainWindow), (IMP)isMain);
     replace(NSApplication.class, @selector(isActive), (IMP)isActive);
-    replace(NSApplication.class, @selector(keyWindow), (IMP)focused);
+    realKeyWindow = (NSWindow *(*)(id, SEL))replace(NSApplication.class, @selector(keyWindow), (IMP)focused);
     replace(NSApplication.class, @selector(mainWindow), (IMP)mainOne);
     orderWindow = (void (*)(NSWindow *, SEL, NSWindowOrderingMode, NSInteger))method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(orderWindow:relativeTo:)), (IMP)noteOrder);
     showInFront[0] = (void (*)(NSWindow *, SEL, id))method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(makeKeyAndOrderFront:)), (IMP)showAsActive);
@@ -469,7 +472,7 @@ static NSDictionary *answer(NSDictionary *request) {
       [windows addObject:@{@"number": @(window.windowNumber), @"class": NSStringFromClass(window.class), @"title": window.title ?: @"",
         @"x": @(window.frame.origin.x), @"y": @(window.frame.origin.y), @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"parent": @(window.sheetParent.windowNumber), @"attached": @(window.sheetParent != nil || window.parentWindow != nil),
         @"fullScreen": @((window.styleMask & NSWindowStyleMaskFullScreen) != 0),
-        @"onSpace": @(window.onActiveSpace),
+        @"onSpace": @(window.onActiveSpace), @"key": @(window == windowWithKeys()),
         @"covered": @(window.titlebarAppearsTransparent && window.titleVisibility == NSWindowTitleHidden ? 0 : NSMaxY(window.contentView.frame) - NSMaxY(window.contentLayoutRect))}];
     }
     return @{@"windows": windows};

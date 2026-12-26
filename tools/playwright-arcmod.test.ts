@@ -83,6 +83,7 @@ describe("a client's own tabs", () => {
     expect(await proxy.windows()).toEqual({
       windows: [{ id: 7, shared: "one", profile: "default", isIncognito: false, isFront: true, size: "800 by 600 at 10, 20" }, { id: 8, shared: "one", profile: "work", isIncognito: false, isFront: false, size: "800 by 600 at 10, 20" }, { id: 9, shared: "one", profile: "hidden", isIncognito: true, isFront: false, size: "800 by 600 at 10, 20" }],
       profiles: [{ id: "default", folder: "Default", name: "Default" }, { id: "work", folder: "Profile 1", name: "Work" }],
+      front: undefined,
     });
     proxy.placeNext(agent, { window: 7, profile: "default" });
     const tab = await open(agent);

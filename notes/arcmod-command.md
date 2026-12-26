@@ -17,10 +17,10 @@ From reading Ardia's command and skill file (Apache 2.0). Ideas only: no code wa
 | Page text sits between marks with a number the page can't know | Taken |
 | Sessions found from the process that runs the command | Taken, and the caller is checked (below) |
 | A short skill file, with the details in the command's own help | Taken |
-| About 80 commands, with aliases and many flags | Not taken. Ten commands |
+| About 80 commands, with aliases and many flags | Not taken. Eleven commands |
 | JavaScript with Playwright-like handles, run outside the page | Not taken. It needs a sandbox to be safe. Steps plus page scripts cover most of it |
-| Cookies, raw DevTools commands, the clipboard, reading any open tab | Not taken. The proxy refuses all of it on purpose |
-| `here`, the person's current tab, taken without asking | Not taken. See below |
+| Cookies, raw DevTools commands, the clipboard | Not taken. The proxy refuses all of it on purpose |
+| `here` and the person's other open tabs, once the connection is allowed | Taken, since 2026-12-25. See below |
 | Saved logins, recorded flows, site notes, daily reports | Not taken |
 
 ## How it works
@@ -41,7 +41,8 @@ arcmod mcp      ─┘                       └ tools/tab-proxy.ts    ┘
   with it the logins the person allowed for one agent. So the holder asks macOS for the caller's process number
   (`LOCAL_PEERPID`) and only answers if the nearest agent above it is the one the connection belongs to. An agent that
   another agent started, or that runs in the same terminal, has to ask the person itself.
-- **The proxy is the same one** as for Playwright's MCP server, with the same refusals and the same setting. There's no
+- **The proxy is the same one** as for Playwright's MCP server, with the same setting. For the agent's own tabs it refuses
+  the same. There's no
   port and no secret this time: the page driver runs in the holder and talks to the proxy directly. No code of the
   agent's runs in the holder.
 - **Where a tab goes.** By default, the window the person used last, in the profile the session started in. `windows` lists
@@ -49,7 +50,7 @@ arcmod mcp      ─┘                       └ tools/tab-proxy.ts    ┘
   `--profile` pass a choice from that list on to `Target.createTarget`. Pages and Playwright can't make that choice. The person's
   incognito windows are on the list, marked, because the user wanted to be able to use one. It takes `--incognito` and
   `--window` together, so that nobody ends up in one by its name alone. A tab there shares that
-  window's logins, but the tabs already in it can't be seen. An allowed agent can use every profile that's in use, with its logins.
+  window's logins. An allowed agent can use every profile that's in use, with its logins.
 - **Incognito** opens a window of ArcMod's for the agent, because the user wants to see it. Chromium keeps one incognito
   session for each profile, so the window shares the logins of the person's own ones. With `--headless` it's a session of
   the agent's own (`Target.createBrowserContext`) that ends with its last tab. Those tabs are hidden targets, because
@@ -61,6 +62,58 @@ arcmod mcp      ─┘                       └ tools/tab-proxy.ts    ┘
 - **What a page says** can't pass for ours. Titles, names and texts stay between the marks. Something in a page that looks
   like a reference (`Close [a5]`) gets round brackets, and a frame that loads another page gets new letters. Hidden
   characters go, and so does everything after 200,000 characters.
+
+### The person's own tabs
+
+Until 2026-12-25 no agent could see a tab it hadn't opened, and a hand-over of single tabs was planned (**Give This Tab to
+Claude**). The user decided against that: whoever they allow may use the whole browser. A raw DevTools connection, which the
+same **Allow** gives, could do that all along. Only our proxy kept `arcmod` from it.
+
+`tabs --all` lists the person's tabs as `u1`, `u2` and so on, and `here` names the one on screen. A command that names one
+borrows it. These are the rules, and what keeps them:
+
+- **Nothing takes a tab away from the person unless a command says so.** The proxy closes the agent's tabs in several
+  places: at the end of a session, after a lost connection, and when one shows a page that agents may not use. All of
+  them go by the list `tabs`. A borrowed tab is on a list of its own and is only let go. Besides, the proxy refuses to
+  close, reload or navigate a borrowed tab. The steps `goto`, `back`, `forward` and `reload` and the command `close` each get
+  permission for one such message (`allowOnce`). A click or a script of the agent's can still do any of it, as in any page.
+- **Only `arcmod` can borrow.** It's a function of the proxy's, not a DevTools message, so Playwright's MCP server can't.
+  Playwright would attach to every tab it sees.
+- **A short list of DevTools commands** works in a borrowed tab (`allowedInBorrowed`). It has none that change the window's
+  size, answer dialogs, add scripts to new pages or change requests.
+- **It leaves nothing behind.** `read`, `script` and `wait` don't change the page, and the page can't notice them. `do` and
+  `shot` need a page that draws and has the focus, so for that long it believes that it's on screen. Our script takes
+  its listeners out when the tab is given back, a minute after the last command, or after two minutes if the holder has died.
+- **The focus goes when the connection does.** For each click or key over DevTools, Chromium gives the page the focus
+  (`widget_host->Focus()` in `input_handler.cc`), and takes it back only when the person goes there and leaves. Our engine
+  takes it back when the last connection to the tab ends.
+- **A dialog is for the person.** It shows on their screen as always. Until they've answered, every command for that tab
+  ends at once and says so. What was going on in it has stopped: each step has a signal of its own, so nothing types on.
+- **`close` asks as ⌘W does.** It sends `Page.close`, which runs the page's `beforeunload`. `Target.closeTarget`, which the
+  agent's own tabs get, doesn't. `wait u1 --closed` then ends with the person's answer, whether it's yes or no.
+  A favorite or a pinned tab only loses its page and stays in the sidebar, as after ⌘W. AppleScript's `close` removes it.
+- **A command that has ended does nothing later.** It can give up while the browser or the page takes its time, and the
+  answer that comes then must not set off the next message: attach the tab, close it, click. So each such place looks again
+  first whether the command still goes on. A message that's already with a busy page can't be called back.
+- **No command waits forever.** A busy page answers nothing, and the commands for a tab wait for each other. So every
+  message to the browser gives up after 90 seconds at the latest, except the one that waits for the page's next change.
+- **What a borrowed page opens is the person's** too. ArcMod drops pop-ups of a tab that isn't on screen, and the agent hears
+  about it.
+- **A picture only of what shows now.** For a part or the whole of a page, Chromium gives the tab another size for a
+  moment, in front of the person, also with a `clip` that fits. Without one it doesn't, but then the picture has the screen's
+  resolution, and the answer says how many dots each of the page's pixels has.
+- **A name is never used again** in a session, also not by the next holder. Else a `close u1` from before a restart could mean
+  another tab.
+- **Nothing connects without a command.** What's left to do after a lost connection isn't done, because a new one could make
+  ArcMod ask the person for no reason they know of.
+- **`here` doesn't guess.** The engine names the page in ArcMod's front window of any kind (`frontTargetId` in
+  `Target.getArcModWindows`), also when another app is in front, as a terminal is. An older one doesn't, and then `here` says
+  that it needs a newer version.
+
+What the list goes by is pages, not Arc's tabs. A tab of the sidebar that's shown in two windows has a page in each, and
+gets two names. A Little Arc is in none of the windows, and listed after them. A tab that isn't loaded has no
+page, so the answer says that there may be others. It also can't say which are pinned. Tabs of another agent look like the
+person's, and are listed among them.
 
 ### Waiting, and what happened
 
@@ -143,7 +196,7 @@ moving and disabled elements, slow pages, dialogs, uploads):
   place before it starts, and see what the agent types. It gets no access to ArcMod by that.
 - Two conversations of one Codex process are told apart by a number they pass along. One that lies about it on purpose
   can reach the other's holder. Subagents of one Claude Code session share its tabs.
-- If the holder itself is killed, its tabs stay open.
+- If the holder itself is killed, the agent's tabs stay open.
 - After `back`, ArcMod can bring a page back just as it was. The driver isn't told about the page's frames then, so the outline says that their content is missing. `goto` with the page's address loads it anew.
 - Outlines, changes and errors only say that a password field is filled in. That covers fields of the type `password`, and
   those that say they're for one while the page shows it. A script can still read them, and a page can write a password
@@ -160,39 +213,12 @@ Wikipedia, and the same walk over MCP with the official MCP client (`@modelconte
 tried: Claude Code or Codex themselves, Codex's sandbox, a page that needs a login, and ArcMod crashing, as opposed to
 quitting, in the middle of a command.
 
-## `here`: the person's own tab (designed, not built)
-
-Today no agent can see a tab it didn't open. That stays the rule. `here` would mean **one tab that the person handed
-over**, never "whatever tab is on screen".
-
-**What the person does.** They right-click the tab and choose **Give This Tab to Claude (arc)**. The menu lists the
-sessions they've already allowed, by agent and folder. The tab then shows a mark. Clicking the mark takes the tab back.
-Taking it back also happens when the session ends, the tab closes or agent tools are turned off.
-
-**What the agent does.** `arcmod here` gives the tab a name such as `t4`, and `read`, `do`, `script` and `shot` work on
-it. If no tab was handed over, it says how the person can do that. It doesn't open a question: an agent shouldn't be able
-to ask for a tab again and again.
-
-| In that tab, the agent could | It could not |
-|---|---|
-| Read all of the page, also what the person typed | See any other tab, or what the tab showed before |
-| Click, fill in, and run scripts as the person | Close it, bring it to the front, or keep it after the session |
-| Follow links on the same site | Use it on another site: the hand-over ends there, and the person gives it again |
-| | Use `goto`, back or reload, which could lose unsaved work |
-
-**What has to be built.** The proxy may only learn of a hand-over from something the agent can't write to. A file or a
-socket won't do, since the agent has a shell. The allowed connection itself will: Arc Engine tells that one connection
-"tab X is yours now" and "tab X is no longer yours", after a click in ArcMod's own menu. The proxy then attaches without
-the parts meant for the agent's tabs: it leaves the person's dialogs alone, and lets go of the tab in place of closing it.
-This needs an engine change, a menu item and a security review of its own.
-
 ## Room for the next steps
 
-- **A visible sign.** The holder knows the agent, its folder, its tabs and what it's doing right now. The connection that
-  hands over tabs can carry that to ArcMod too. The engine already knows which tabs a connection opened.
+- **A visible sign.** The holder knows the agent, its folder, its tabs and what it's doing right now. The
+  engine already knows which tabs a connection opened. It matters more since an agent can work in the person's tabs.
 - **Finer permissions.** Every command passes one place in the holder, already sorted into reading and acting. "Reading
   only" or "only these sites" belongs in the proxy next to it, where a script in a page can't get around it.
 - **The browser itself: sidebar, Spaces, split views and settings**, the way `rex` controls its terminal. The user asked
   for this once the command is native. These are ArcMod's own, not part of web pages, so DevTools can't do them. They'd
-  be new entries in the same list of commands, answered by ArcMod's native layer after a permission of their own: they
-  show an agent the names of the person's tabs, and let it rearrange them.
+  be new entries in the same list of commands, answered by ArcMod's native layer.

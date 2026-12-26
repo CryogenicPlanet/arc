@@ -74,7 +74,7 @@ export const socketPath = (owner: Owner): string => join(socketFolder(), `${sess
 
 // The names of a session's tabs and the numbers of its events. After an update or a crash another process holds the
 // session's connection. It has to go on from the last number, or a name that the agent remembers would mean another tab.
-export interface Numbers { readonly last: (what: "events" | "tabs") => number; readonly next: (what: "events" | "tabs") => number }
+export interface Numbers { readonly last: (what: "events" | "tabs" | "theirs") => number; readonly next: (what: "events" | "tabs" | "theirs") => number }
 export const createNumbers = (path?: string): Numbers => {
   const read = (): Json => {
     if (path === undefined || !existsSync(path)) return {};

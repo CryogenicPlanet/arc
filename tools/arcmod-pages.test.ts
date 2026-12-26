@@ -1,23 +1,38 @@
-// The arcmod command's work on pages, with a stand-in for the browser behind the tab proxy.
+// The arcmod command's work on pages, with a stand-in for the browser.
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createNumbers, type Numbers } from "./arcmod-session";
 import { createPages, type Pages } from "./arcmod-pages";
 import { decode, type Operation } from "./arcmod-operations";
 import type { Answer } from "./arcmod-text";
 import { eventLine } from "./arcmod-watch";
-import { isRecord, type Client, type Json, type TabProxy } from "./tab-proxy";
+import { createTabProxy, isRecord, type Json, type Kept, type TabProxy } from "./tab-proxy";
 
 // With `hidesFrames`, the frames in it are there but can't be seen.
-interface FakeTab { hidesFrames?: boolean; readonly id: string; url: string; title: string; texts: string[]; loads: number; isLoading: boolean; readonly changes: Map<string, () => void> }
+// `asksToLeave`: the page wants the user asked before it closes.
+// `asksOnFocus`: it shows a dialog as soon as it believes that it has the focus. `isBusy`: a script doesn't let it answer.
+interface FakeTab { seq?: number; hidesFrames?: boolean; asksToLeave?: boolean; asksOnFocus?: boolean; isBusy?: boolean; slowHistory?: boolean; readonly id: string; readonly opener: string | undefined; readonly isYours: boolean; readonly parent?: string; url: string; title: string; texts: string[]; loads: number; isLoading: boolean; dialog: boolean; session: string | undefined; readonly changes: Map<string, () => void>; readonly got: string[] }
 const never = new AbortController().signal;
+// The browser is a stand-in. The proxy and the driver are the real ones.
 // A frame that no session has.
 const hiddenFrame = "X1";
-const setUp = ({ numbers }: { readonly numbers?: Numbers } = {}) => {
+const setUp = ({ knowsActive = true, keepFor = 60_000, numbers = createNumbers() }: { readonly knowsActive?: boolean; readonly keepFor?: number; readonly numbers?: Numbers } = {}) => {
   const tabs = new Map<string, FakeTab>();
-  const state: { client?: Client; next: number } = { next: 0 };
-  const tell = (method: string, params: Json, tab?: FakeTab): void => { state.client?.send({ method, params, ...(tab === undefined ? {} : { sessionId: `session-${tab.id}` }) }); };
-  const context = (tab: FakeTab): void => { tell("Runtime.executionContextCreated", { context: { id: tab.loads, auxData: { isDefault: true, frameId: tab.id } } }, tab); };
+  // The tab on screen, and everything that was asked of the browser itself.
+  const state: { proxy: TabProxy | undefined; next: number; connects: number; active: string; kept: Kept | undefined; held: { readonly what: string; readonly until: Promise<void> } | undefined } = { proxy: undefined, next: 0, connects: 0, active: "", kept: undefined, held: undefined };
+  // Such a message isn't answered until the function that this returns is called.
+  const hold = (what: string): (() => Promise<void>) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    state.held = { what, until: promise };
+    return async () => { state.held = undefined; resolve(); await Bun.sleep(150); };
+  };
+  const asked: Json[] = [];
+  const tell = (method: string, params: Json, tab?: FakeTab): void => { if (tab === undefined || tab.session !== undefined) state.proxy?.fromBrowser({ method, params, ...(tab === undefined ? {} : { sessionId: tab.session }) }); };
+  const context = (tab: FakeTab): void => { tell("Runtime.executionContextCreated", { context: { id: tab.loads, uniqueId: `${tab.id}.${tab.loads}`, origin: "https://a.example", name: "", auxData: { isDefault: true, frameId: tab.id } } }, tab); };
   const changed = (tab: FakeTab): void => { for (const [key, change] of tab.changes) { tab.changes.delete(key); change(); } };
+  const infoOf = (tab: FakeTab): Json => ({ targetId: tab.id, type: "page", title: tab.title, url: tab.url, ...(tab.opener === undefined ? {} : { openerId: tab.opener }) });
   // The tab shows another page, as after a sign-in on another site.
   const show = (tab: FakeTab, url: string, texts: readonly string[] = [], title = ""): void => {
     Object.assign(tab, { url, title, texts: [...texts], loads: tab.loads + 1 });
@@ -26,40 +41,77 @@ const setUp = ({ numbers }: { readonly numbers?: Numbers } = {}) => {
     tell("Page.frameNavigated", { frame: { id: tab.id, url } }, tab);
     context(tab);
     tell("Page.loadEventFired", {}, tab);
+    tell("Target.targetInfoChanged", { targetInfo: infoOf(tab) });
   };
-  const close = (tab: FakeTab): void => { tabs.delete(tab.id); tell("Target.detachedFromTarget", { sessionId: `session-${tab.id}` }); };
-  const open = (openerId?: string): FakeTab => {
-    const tab: FakeTab = { id: `T${state.next += 1}`, url: "about:blank", title: "", texts: [], loads: 1, isLoading: false, changes: new Map() };
+  const detach = (tab: FakeTab): void => {
+    const { session } = tab;
+    tab.session = undefined;
+    if (session !== undefined) tell("Target.detachedFromTarget", { sessionId: session, targetId: tab.id });
+  };
+  const close = (tab: FakeTab): void => { tabs.delete(tab.id); detach(tab); tell("Target.targetDestroyed", { targetId: tab.id }); };
+  const make = (given: Partial<FakeTab>): FakeTab => {
+    const tab: FakeTab = { id: `T${state.next += 1}`, opener: undefined, isYours: false, url: "about:blank", title: "", texts: [], loads: 1, isLoading: false, dialog: false, session: undefined, changes: new Map(), got: [], ...given };
     tabs.set(tab.id, tab);
-    tell("Target.attachedToTarget", { sessionId: `session-${tab.id}`, targetInfo: { targetId: tab.id, type: "page", ...(openerId === undefined ? {} : { openerId }) } });
+    tell("Target.targetCreated", { targetInfo: infoOf(tab) });
     return tab;
   };
+  const open = (opener?: string): FakeTab => make({ opener });
+  // One of the user's.
+  const yours = (url: string, texts: readonly string[] = [], title = ""): FakeTab => make({ isYours: true, url, texts: [...texts], title });
   const kit = (tab: FakeTab, name: string, [first]: readonly unknown[]): unknown => {
     switch (name) {
       case "shows": { const wanted = String(JSON.parse(/^internal:text=(.*)i$/s.exec(String(first))?.[1] ?? '""')).toLowerCase(); return tab.texts.some((text) => text.toLowerCase().includes(wanted)); }
       case "outline": return { json: [], baseURI: tab.url, frames: [] };
-      case "render": return tab.texts.map((text, index) => `- text [ref=e${index + 1}]: ${text}`).join("\n");
+      // A frame shows from the second read on.
+      case "render": return [...tab.texts.map((text, index) => `- text [ref=e${index + 1}]: ${text}`), ...[...tabs.values()].filter(({ parent, seq }) => parent === tab.id && seq !== undefined).flatMap(({ seq, texts }) => ["- iframe [ref=e99]:", ...texts.map((text, index) => `  - text [ref=f${seq ?? 0}e${index + 1}]: ${text}`)])].join("\n");
       case "isReady": return !tab.isLoading;
+      case "size": return { x: 0, y: 0, width: 800, height: 600 };
       case "isVisible": return tab.hidesFrames !== true;
       default: return false;
     }
   };
-  const answer = (tab: FakeTab, method: string, params: Json): Json | Promise<Json> => {
+  const forTab = (tab: FakeTab, method: string, params: Json): Json | Promise<Json> => {
+    tab.got.push(method, ...(params.userGesture === true ? ["a click"] : []));
+    if (method === "Page.captureScreenshot") tab.got.push(`picture ${JSON.stringify(params)}`);
+    // A page that shows a dialog stands still.
+    if (method === "Emulation.setFocusEmulationEnabled" && params.enabled === true && tab.asksOnFocus === true) { tab.asksOnFocus = false; ask(tab, "Session expired?"); }
+    const stands = (): boolean => (tab.dialog || tab.isBusy === true) && tabs.has(tab.id);
+    if (stands() && /^(?:Input|Emulation|Network|Runtime)\.(?!enable)/.test(method)) return (async () => { while (stands()) await Bun.sleep(10); return await forTab(tab, method, params); })();
+    // Another page is the way out of a busy one.
+    if (method === "Page.navigate") tab.isBusy = false;
     switch (method) {
+      case "Input.dispatchKeyEvent": return Bun.sleep(20).then(() => ({}));
+      case "Page.close": if (tab.asksToLeave === true) setTimeout(() => { ask(tab, "", "beforeunload"); }, 20); else close(tab); return {};
+      case "DOM.getFrameOwner": return { backendNodeId: 5 };
+      case "DOM.resolveNode": return { object: { objectId: `1.${1000 + tab.loads}.9` } };
       case "Page.getFrameTree": return { frameTree: { frame: { id: tab.id, url: tab.url } } };
-      case "Runtime.enable": context(tab); return {};
+      // After the answers before it, as in a browser.
+      case "Runtime.enable": return Bun.sleep(1).then(() => { context(tab); return {}; });
       case "Page.navigate": show(tab, String(params.url)); return {};
-      case "Page.createIsolatedWorld": return { executionContextId: 1000 + tab.loads };
+      case "Page.reload": show(tab, tab.url, tab.texts); return {};
+      case "Page.getNavigationHistory": return Bun.sleep(tab.slowHistory === true ? 100 : 0).then(() => ({ currentIndex: 1, entries: [{ id: 1 }, { id: 2 }] }));
+      case "Page.navigateToHistoryEntry": show(tab, "https://a.example/before"); return {};
+      case "Page.getLayoutMetrics": return { contentSize: { width: 1 }, cssContentSize: { width: 1 } };
+      case "Page.captureScreenshot": return { data: Buffer.concat([Buffer.alloc(18), Buffer.from([tab.isYours ? 6 : 3, 64]), Buffer.alloc(4)]).toString("base64") };
+      case "Page.createIsolatedWorld": {
+        const id = 1000 + tab.loads;
+        tell("Runtime.executionContextCreated", { context: { id, uniqueId: `${tab.id}.${id}`, origin: "https://a.example", name: params.worldName, auxData: { isDefault: false, frameId: tab.id } } }, tab);
+        return { executionContextId: id };
+      }
       case "Runtime.evaluate": {
         const said = String(params.expression);
-        if (said.includes("arcmodKit")) return { result: { objectId: "kit" } };
+        tab.got.push(`runs ${said}`);
+        if (said.includes("arcmodKit")) tab.seq = Number(/, (\d+), (?:true|false)\)/.exec(said)?.[1]);
+        if (said.includes("arcmodKit")) return { result: { objectId: `1.${1000 + tab.loads}.1` } };
         if (said.includes("forever")) return Promise.withResolvers<Json>().promise;
         return { result: { value: said.includes("readyState") ? tab.isLoading ? "loading" : "complete" : said.includes("title") ? tab.title : said.includes("innerText") ? tab.texts.join("\n") : tab.loads } };
       }
       case "Runtime.callFunctionOn": {
         const name = /this\["(\w+)"\]/.exec(String(params.functionDeclaration))?.[1];
         const given = Array.isArray(params.arguments) ? params.arguments.map((one: unknown) => isRecord(one) ? one.value : undefined) : [];
-        if (name === undefined) return { result: { value: 1 } };
+        if (name === undefined) return { result: { value: tab.parent === undefined ? 0 : tab.seq } };
+        tab.got.push(`kit ${name}`);
+        if (name === "only" || name === "referred") return { result: { objectId: `1.${1000 + tab.loads}.7` } };
         if (name === "forget") { tab.changes.delete(String(given[0])); return { result: {} }; }
         if (name === "nextChange") return new Promise((resolve) => { tab.changes.set(String(given[0]), () => { resolve({ result: {} }); }); });
         return { result: { value: kit(tab, name, given) } };
@@ -67,22 +119,60 @@ const setUp = ({ numbers }: { readonly numbers?: Numbers } = {}) => {
       default: return {};
     }
   };
-  const proxy = {
-    placeNext: () => undefined,
-    leave: async () => undefined,
-    fromClient: async (client: Client, message: Json) => {
-      state.client = client;
-      const { id, method, sessionId } = message;
-      const params = isRecord(message.params) ? message.params : {};
-      if (method === "Target.createTarget") { client.send({ id, result: { targetId: open().id } }); return; }
-      const closing = tabs.get(String(params.targetId));
-      if (method === "Target.closeTarget" && closing !== undefined) { close(closing); client.send({ id, result: {} }); return; }
-      const tab = tabs.get(String(sessionId).replace("session-", ""));
-      const isElsewhere = method === "Page.createIsolatedWorld" && params.frameId === hiddenFrame;
-      client.send(tab !== undefined && isElsewhere ? { id, error: { message: "No frame for given id found" }, sessionId } : tab === undefined ? { id, error: { message: "Session with given id not found" } } : { id, result: await answer(tab, String(method), params), sessionId });
-    },
-  } as unknown as TabProxy;
-  const pages: Pages = createPages({ connect: async () => proxy, folder: "/nowhere", upload: () => "no", ...(numbers === undefined ? {} : { numbers }) }, { injected: "", prepare: "", kit: "", keys: "{}", commands: "{}" });
+  const noTarget = { error: { code: -32602, message: "No target with given id found" } };
+  const forBrowser = (method: string, params: Json): Json => {
+    asked.push({ method, ...params });
+    const tab = tabs.get(String(params.targetId));
+    switch (method) {
+      case "Target.getBrowserContexts": return { result: { defaultBrowserContextId: "P1" } };
+      case "Target.createTarget": return { result: { targetId: open().id } };
+      case "Target.getTargets": return { result: { targetInfos: [...[...tabs.values()].map(infoOf), { targetId: "W1", type: "service_worker", url: "https://a.example/w.js" }] } };
+      case "Target.getTargetInfo": return tab === undefined ? noTarget : { result: { targetInfo: infoOf(tab) } };
+      case "Browser.getWindowForTarget": return { result: { windowId: tab?.url.includes("secret") === true ? 2 : 1 } };
+      case "Target.getArcModWindows": return { result: { profiles: [{ browserContextId: "P1", name: "Home", profileFolder: "Default" }], windows: [
+        { windowId: 1, arcWindowId: "A", browserContextId: "P1", incognito: false, front: true },
+        { windowId: 2, arcWindowId: "B", browserContextId: "P2", incognito: true, front: false }], ...(knowsActive ? { frontTargetId: state.active } : {}) } };
+      case "Target.attachToTarget": {
+        if (tab === undefined) return noTarget;
+        tab.session = `S${state.next += 1}`;
+        tell("Target.attachedToTarget", { sessionId: tab.session, targetInfo: infoOf(tab) });
+        return { result: { sessionId: tab.session } };
+      }
+      case "Target.detachFromTarget": for (const one of tabs.values()) if (one.session === params.sessionId) detach(one); return { result: {} };
+      case "Target.closeTarget": if (tab === undefined) return noTarget; close(tab); return { result: { success: true } };
+      default: return { result: {} };
+    }
+  };
+  const fromProxy = async (message: Json): Promise<void> => {
+    const params = isRecord(message.params) ? message.params : {};
+    const { id, sessionId } = message;
+    const asks = message.method === "Runtime.callFunctionOn" ? `kit ${/this\["(\w+)"\]/.exec(String(params.functionDeclaration))?.[1] ?? ""}` : message.method;
+    const { held } = state;
+    if (held !== undefined && held.what === asks) await held.until;
+    const tab = [...tabs.values()].find(({ session }) => session !== undefined && session === sessionId);
+    const answer = sessionId === undefined ? forBrowser(String(message.method), params)
+      : tab === undefined ? { error: { code: -32001, message: "Session with given id not found." } }
+      : message.method === "Page.createIsolatedWorld" && params.frameId === hiddenFrame ? { error: { code: -32000, message: "No frame for given id found" } }
+      : { result: await forTab(tab, String(message.method), params) };
+    state.proxy?.fromBrowser({ id, ...answer, ...(sessionId === undefined ? {} : { sessionId }) });
+  };
+  const connect = async (): Promise<TabProxy> => {
+    state.connects += 1;
+    const { held } = state;
+    if (held?.what === "connect") await held.until;
+    if (state.proxy !== undefined) return state.proxy;
+    state.proxy = createTabProxy((message) => { void fromProxy(message); return true; }, { isWholeScript: () => true });
+    await state.proxy.start(state.kept);
+    return state.proxy;
+  };
+  const pages: Pages = createPages({ connect, folder: mkdtempSync(join(tmpdir(), "arcmod-pages-")), upload: () => "no", keepFor, numbers }, { injected: "", prepare: "", kit: "", keys: '{"KeyA":{"key":"a","keyCode":65},"Tab":{"key":"Tab","keyCode":9},"Enter":{"key":"Enter","keyCode":13}}', commands: "{}" });
+  // The connection breaks off, as when ArcMod quits.
+  const lose = (): void => {
+    state.kept = state.proxy?.browserGone();
+    state.proxy = undefined;
+    for (const tab of tabs.values()) tab.session = undefined;
+    pages.lost();
+  };
   const run = async (name: Operation["name"], given: Json = {}, stop = never): Promise<Answer> => {
     const operation = decode(name, given);
     if (typeof operation === "string") throw new Error(operation);
@@ -91,22 +181,24 @@ const setUp = ({ numbers }: { readonly numbers?: Numbers } = {}) => {
   const lines: Json[] = [];
   const happened = async (given: Json = {}): Promise<readonly string[]> => { lines.splice(0); await run("events", { since: 0, ...given }); return lines.map(eventLine); };
   // A frame gets a session of its own.
-  const moveOut = (tab: FakeTab, frame: FakeTab): void => { tell("Target.attachedToTarget", { sessionId: `session-${frame.id}`, targetInfo: { targetId: frame.id, type: "iframe", parentFrameId: tab.id } }, tab); };
+  const moveOut = (tab: FakeTab, frame: FakeTab): void => { tell("Target.attachedToTarget", { sessionId: frame.session, targetInfo: { ...infoOf(frame), type: "iframe", parentFrameId: tab.id } }, tab); };
   // A frame of another site.
   const frameIn = async (tab: FakeTab, ...texts: readonly string[]): Promise<FakeTab> => {
-    const frame: FakeTab = { id: `F${state.next += 1}`, url: "https://pay.example", title: "", texts: [...texts], loads: 1, isLoading: false, changes: new Map() };
-    tabs.set(frame.id, frame);
+    const frame = make({ url: "https://pay.example", texts: [...texts], session: `S${state.next += 1}`, parent: tab.id });
     tell("Page.frameAttached", { frameId: frame.id, parentFrameId: tab.id }, tab);
     tell("Page.frameDetached", { frameId: frame.id, reason: "swap" }, tab);
     moveOut(tab, frame);
     await Bun.sleep(50);
     return frame;
   };
-  const dropFrame = (tab: FakeTab, { id }: FakeTab): void => { tabs.delete(id); tell("Target.detachedFromTarget", { sessionId: `session-${id}`, targetId: id }, tab); };
-  const only = (): FakeTab => { const [tab] = [...tabs.values()]; if (tab === undefined) throw new Error("no tab"); return tab; };
+  const dropFrame = (tab: FakeTab, frame: FakeTab): void => { tabs.delete(frame.id); tell("Target.detachedFromTarget", { sessionId: frame.session, targetId: frame.id }, tab); };
+  // A dialog on the user's screen, until they answer.
+  const ask = (tab: FakeTab, says: string, type = "confirm"): void => { tab.dialog = true; tell("Page.javascriptDialogOpening", { message: says, type }, tab); };
+  const answer = async (tab: FakeTab, leaves = false): Promise<void> => { tab.dialog = false; tell("Page.javascriptDialogClosed", { result: leaves }, tab); if (leaves) close(tab); await Bun.sleep(20); };
+  const only = (): FakeTab => { const [tab] = [...tabs.values()].filter(({ isYours }) => !isYours); if (tab === undefined) throw new Error("no tab"); return tab; };
   // Changes the page without loading another one.
   const put = (tab: FakeTab, ...texts: readonly string[]): void => { tab.texts = [...texts]; changed(tab); };
-  return { frameIn, moveOut, dropFrame, tabs, pages, run, only, show, close, open, put, tell, happened };
+  return { connects: () => state.connects, hold, frameIn, moveOut, dropFrame, ask, answer, tabs, pages, run, only, show, close, open, yours, put, tell, happened, lose, asked, lines, onScreen: (tab?: FakeTab) => { state.active = tab?.id ?? ""; } };
 };
 
 describe("wait", () => {
@@ -155,7 +247,7 @@ describe("wait", () => {
     expect(await run("wait", { text: "Welcome", for: "1s" })).toEqual({ outcome: "not yet", says: "t1: nothing of that in 1s. This is what it shows now. To go on, wait again.", page: "https://a.example\nWrong password\nTry again (a5)" });
   });
   test("a tab that's closed ends it, and that's only good if it was asked for", async () => {
-    const { run, only, close, pages } = setUp();
+    const { run, only, close, lose } = setUp();
     const start = async (...given: readonly Json[]) => { await run("open", { url: "https://a.example" }); const waiting = given.map((one) => run("wait", one)); await Bun.sleep(100); return waiting; };
     const byUser = await start({ text: "Never" }, { closed: true });
     close(only());
@@ -171,7 +263,7 @@ describe("wait", () => {
     const quitting = await start({ text: "Never" }, { closed: true });
     close(only());
     await Bun.sleep(800);
-    pages.lost();
+    lose();
     for (const answer of await Promise.all(quitting)) expect(answer).toMatchObject({ outcome: "not connected", says: expect.stringContaining("ArcMod quit") });
     expect(await run("wait", { tab: "t3", closed: true })).toMatchObject({ outcome: "not connected" });
   }, 15_000);
@@ -280,7 +372,7 @@ test("another process for the same session goes on with the names, and doesn't k
   expect(await run("wait", { tab: "t1", closed: true })).toMatchObject({ outcome: "failed", says: expect.stringContaining("There is no tab t1") });
 });
 test("events: what happened to the tabs, in order, and who did it", async () => {
-  const { run, only, show, close, open, tell, tabs, pages, happened } = setUp();
+  const { run, only, show, close, open, tell, tabs, lose, happened } = setUp();
   await run("open", { url: "https://a.example" });
   const [first] = [...tabs.values()];
   if (first === undefined) throw new Error("no tab");
@@ -300,21 +392,21 @@ test("events: what happened to the tabs, in order, and who did it", async () => 
   expect(await happened({ tab: "t2", since: 7 })).toEqual(['8 t2 loaded "B" "https://b.example"', "9 t2 closed, not by you"]);
   expect((await run("events", { tab: "t3", since: 0 })).outcome).toBe("failed");
   await run("open", { url: "https://a.example" });
-  expect(only().id).toBe("T3");
-  pages.lost();
+  expect(only().url).toBe("https://a.example");
+  lose();
   expect((await happened({ since: 13 }))).toEqual(["14 t3 gone: ArcMod quit or the connection to it broke off"]);
 });
 
 describe("a tab that goes", () => {
   test("ArcMod that quits closes its tabs before the connection breaks off, and isn't taken for the user", async () => {
-    const { pages, run, only, close } = setUp();
+    const { lose, run, only, close } = setUp();
     await run("open", { url: "https://a.example" });
     for (const work of [() => run("do", { steps: ["wait Never"] }), () => run("script", { code: "forever" })]) {
       const waiting = work();
       await Bun.sleep(150);
       close(only());
       await Bun.sleep(1000);
-      pages.lost();
+      lose();
       expect(await waiting).toMatchObject({ outcome: "not connected", says: expect.stringContaining("ArcMod quit") });
       await run("open", { url: "https://a.example" });
     }
@@ -328,5 +420,532 @@ describe("a tab that goes", () => {
     const closed = performance.now();
     expect(await waiting).toMatchObject({ outcome: "failed", says: expect.stringMatching(/step 1 of 1.*maybe by the user/) });
     expect(performance.now() - closed).toBeLessThan(2900);
+  });
+});
+
+// What would take a page away from the user, or change it for them.
+const taking = ["Page.close", "Page.navigate", "Page.navigateToHistoryEntry", "Page.reload"];
+const lasting = /^(?:Emulation\.(?!setFocusEmulationEnabled)|Fetch\.|Page\.(?:addScript|setBypassCSP|bringToFront|handleJavaScriptDialog|setPrerendering)|Runtime\.addBinding|Network\.set|Target\.(?:activate|setAutoAttach.*Debugger))/;
+
+describe("a tab of the user's", () => {
+  const names = async (run: ReturnType<typeof setUp>["run"]): Promise<string> => (await run("tabs", { all: true })).page ?? "";
+  test("nothing but the command for it closes, reloads or leaves one", async () => {
+    const work: readonly (readonly [string, (all: ReturnType<typeof setUp>, tab: FakeTab) => Promise<unknown>])[] = [
+      ["close all", async ({ run }) => await run("close", { tabs: ["all"] })],
+      ["closing the agent's tab", async ({ run }) => await run("close", { tabs: ["t1"] })],
+      ["the session's end", async ({ pages }) => { await pages.leave(); }],
+      ["the session's end in the middle of a command", async ({ pages, run }) => { const waiting = run("wait", { tab: "u1", text: "Never" }); await Bun.sleep(100); await pages.leave(); await waiting; }],
+      ["the session's end while the tab is being attached", async ({ pages, run }) => { const reading = run("read", { tab: "u2" }); await pages.leave(); await reading; }],
+      ["a lost connection, and the clean-up after the next start", async ({ lose, run, asked }) => {
+        const waiting = run("wait", { tab: "u1", text: "Never" });
+        await Bun.sleep(100);
+        lose();
+        await waiting;
+        await run("open", { url: "https://a.example/again" });
+        // The agent's old tab is cleaned up, so the check below would see one of the user's go with it.
+        expect(asked).toContainEqual({ method: "Target.closeTarget", targetId: "T3" });
+      }],
+      ["an extension's page in it", async ({ run, show }, tab) => {
+        const waiting = run("wait", { tab: "u1", closed: true });
+        await Bun.sleep(100);
+        show(tab, "chrome-extension://abc/page.html");
+        // It isn't closed, so that isn't what the agent waited for.
+        expect(await waiting).toMatchObject({ outcome: "failed", says: expect.stringContaining("which can't be used") });
+        expect(await run("read", { tab: "u1" })).toMatchObject({ outcome: "failed", says: expect.stringContaining("page of ArcMod's or of an extension") });
+      }],
+      ["a lost connection, with a command that was using it, and the next one", async ({ run, lose, connects }) => {
+        const waiting = run("wait", { tab: "u1", text: "Never" });
+        await Bun.sleep(100);
+        lose();
+        await waiting;
+        const before = connects();
+        await Bun.sleep(400);
+        // ArcMod would ask the user to allow it, for no reason they know of.
+        expect(connects()).toBe(before);
+      }],
+      ["being left alone", async () => { await Bun.sleep(400); }],
+    ];
+    for (const [name, end] of work) {
+      const all = setUp({ keepFor: 200 });
+      const { run, yours, tabs, asked } = all;
+      const tab = yours("https://mail.example/inbox", ["Hello", "Draft"], "Inbox");
+      const second = yours("https://b.example/");
+      await run("open", { url: "https://a.example" });
+      await names(run);
+      for (const [operation, given] of [["read", {}], ["script", { code: "1" }], ["do", { steps: ["press Tab", "wait Hello"] }], ["wait", { text: "Hello" }], ["shot", {}], ["events", { for: "1s" }]] as const) expect([operation, (await run(operation, { tab: "u1", ...given })).outcome]).toEqual([operation, "done"]);
+      await end(all, tab);
+      await Bun.sleep(50);
+      expect([name, tabs.get(tab.id) === tab, tabs.get(second.id) === second]).toEqual([name, true, true]);
+      expect([name, asked.filter(({ method, targetId }) => /close|activate/i.test(String(method)) && targetId !== "T3" && targetId !== "T5")]).toEqual([name, []]);
+      expect([name, [...tab.got, ...second.got].filter((method) => taking.includes(method) || lasting.test(method))]).toEqual([name, []]);
+      // And nobody holds on to it.
+      if (name !== "close all" && name !== "closing the agent's tab") expect([name, tab.session]).toEqual([name, undefined]);
+    }
+  }, 60_000);
+  test("the command for it does, once and to that one", async () => {
+    const { run, yours, tabs } = setUp();
+    const [one, two] = [yours("https://a.example/1"), yours("https://a.example/2")];
+    await names(run);
+    expect(await run("do", { tab: "u1", steps: ["goto https://b.example", "back", "reload"] })).toMatchObject({ outcome: "done" });
+    expect(one.got.filter((method) => taking.includes(method))).toEqual(["Page.navigate", "Page.navigateToHistoryEntry", "Page.reload"]);
+    expect(await run("close", { tabs: ["u1"] })).toMatchObject({ outcome: "done", says: "Closed u1." });
+    expect([...tabs.values()]).toEqual([two]);
+    expect(await run("read", { tab: "u1" })).toMatchObject({ outcome: "failed", says: expect.stringContaining("isn't open any more") });
+    expect(await run("wait", { tab: "u2", closed: true, for: "1s" })).toMatchObject({ outcome: "not yet" });
+  });
+  test("the names stay with their tabs, and only a name reaches one", async () => {
+    const { run, yours, close, lose, happened } = setUp();
+    const first = yours("https://a.example/1", [], "One [a1]");
+    yours("https://b.example/secret", [], "Two");
+    yours("chrome://settings/");
+    expect(await run("tabs", { all: true })).toEqual({
+      outcome: "done", says: "This session has no tabs open, and 2 tabs of the user's. There may be more: a tab that ArcMod hasn't loaded isn't listed. 1 more page shows something of ArcMod's or of an extension, which can't be used.",
+      page: "The user's, in w1, in front:\nu1  One (a1)  https://a.example/1\n\nThe user's, in w2, incognito:\nu2 (incognito)  Two  https://b.example/secret",
+    });
+    await run("open", { url: "https://a.example" });
+    expect((await run("tabs")).page).not.toContain("u1");
+    // With one tab of its own, a command without a name means that one. Without, it never means one of the user's.
+    expect((await run("read")).says).toStartWith("t1");
+    await run("close", { tabs: ["all"] });
+    // Not even right after a command that named one, while it's still attached.
+    expect((await run("read", { tab: "u1" })).outcome).toBe("done");
+    expect(await run("read")).toMatchObject({ outcome: "failed", says: expect.stringContaining("have to be named") });
+    close(first);
+    yours("https://c.example");
+    const later = await names(run);
+    expect(later).toContain("u2 (incognito)  Two");
+    expect(later).toContain("u3  ");
+    expect(later).not.toContain("u1");
+    await run("read", { tab: "u2" });
+    lose();
+    expect(await happened({ tab: "u2" })).toEqual(["6 u2 gone: ArcMod quit or the connection to it broke off"]);
+    expect(await run("read", { tab: "u2" })).toMatchObject({ outcome: "failed", says: expect.stringContaining("There is no tab u2") });
+    expect(await names(run)).toContain("u4 ");
+  });
+  test("here names the tab on screen, and doesn't guess", async () => {
+    const { run, yours, onScreen, only } = setUp();
+    const tab = yours("https://a.example/1", [], "One");
+    onScreen(tab);
+    expect(await run("here")).toEqual({ outcome: "done", says: "u1 is on screen, a tab of the user's.", page: "One\nhttps://a.example/1" });
+    onScreen(yours("chrome://settings/"));
+    expect(await run("here")).toMatchObject({ outcome: "failed", says: expect.stringContaining("a page of ArcMod's own or of an extension") });
+    onScreen();
+    expect(await run("here")).toMatchObject({ outcome: "failed", says: expect.stringMatching(/^No ArcMod window with a page is on screen\. tabs --all/) });
+    await run("open", { url: "https://b.example" });
+    onScreen(only());
+    expect((await run("here")).says).toBe("t1 is on screen, a tab of this session.");
+    const old = setUp({ knowsActive: false });
+    old.yours("https://a.example/1");
+    expect(await old.run("here")).toMatchObject({ outcome: "failed", says: expect.stringContaining("needs a newer version") });
+  });
+  test("it's attached only when named, and what a command switches on goes off with it", async () => {
+    const { run, yours } = setUp({ keepFor: 300 });
+    const [tab, other] = [yours("https://a.example/1", ["Hello"]), yours("https://a.example/2")];
+    await names(run);
+    expect([tab.got, other.got]).toEqual([[], []]);
+    const [, reference = ""] = /\[([a-z]+1)\]/.exec((await run("read", { tab: "u1" })).page ?? "") ?? [];
+    expect(tab.got.filter((method) => /Emulation|Network|Input|Intercept/.test(method))).toEqual([]);
+    // A reference holds for as long as the tab is attached, and says which tab it means.
+    expect((await run("read", { within: reference })).says).toStartWith("u1");
+    await run("shot", { tab: "u1" });
+    await run("script", { tab: "u1", code: "1" });
+    // None of that passes for a click of the user's.
+    expect(tab.got).not.toContain("a click");
+    tab.got.splice(0);
+    await run("do", { tab: "u1", steps: ["press Tab"] });
+    const switched = tab.got.filter((method) => /Emulation|Network|Input|Intercept/.test(method));
+    expect(switched).toEqual(["Network.enable", "Page.setInterceptFileChooserDialog", "Emulation.setFocusEmulationEnabled", "Input.dispatchKeyEvent", "Input.dispatchKeyEvent", "Network.disable", "Page.setInterceptFileChooserDialog", "Emulation.setFocusEmulationEnabled"]);
+    expect(tab.session).toBeDefined();
+    await Bun.sleep(500);
+    expect([tab.session, tab.got.at(-1)]).toEqual([undefined, "kit leave"]);
+    expect((await run("read", { within: reference })).says).toContain("isn't on the page any more");
+    // A command that takes longer keeps it.
+    const waiting = run("wait", { tab: "u1", text: "Bye" });
+    // Also if another one ends meanwhile.
+    await run("read", { tab: "u1" });
+    await Bun.sleep(600);
+    expect(tab.session).toBeDefined();
+    tab.texts.push("Bye");
+    for (const change of tab.changes.values()) change();
+    expect((await waiting).outcome).toBe("done");
+    expect(other.got).toEqual([]);
+  });
+  test("its dialogs and pop-ups are the user's", async () => {
+    const { run, yours, tell, open, asked, pages, tabs, ask, answer, happened } = setUp();
+    const tab = yours("https://a.example/1", ["Delete"]);
+    await names(run);
+    const deleting = run("do", { tab: "u1", steps: ["wait 1s", "press Enter"] });
+    await Bun.sleep(300);
+    ask(tab, "Really?");
+    expect(await deleting).toMatchObject({ outcome: "failed", says: expect.stringMatching(/step 1 of 2.*asks the user something/), page: "Really?" });
+    // Every command says so until they've answered, and none tells the agent to close it.
+    const others: readonly (readonly [Operation["name"], Json])[] = [["read", {}], ["script", { code: "1" }], ["shot", {}], ["do", { steps: ["press Tab"] }], ["wait", { text: "Delete" }], ["close", { tabs: ["u1"] }]];
+    tab.got.splice(0);
+    for (const [name, given] of others) {
+      const { outcome, says } = await run(name, name === "close" ? given : { tab: "u1", ...given });
+      expect([name, outcome, says]).toEqual([name, "failed", expect.stringMatching(/asks the user/)]);
+      expect(says).not.toMatch(/anew|reload|try again/i);
+    }
+    expect(await happened({ tab: "u1" })).toEqual(['1 u1 dialog "Really?"']);
+    // Meanwhile nothing in the page tells of the agent.
+    expect(tab.got.filter((method) => method !== "Page.close")).toEqual([]);
+    // Also one that was never read, and at the moment the dialog comes.
+    const unread = yours("https://a.example/2");
+    await names(run);
+    await run("script", { tab: "u2", code: "1" });
+    ask(unread, "New?");
+    expect(await run("do", { tab: "u2", steps: ["press Tab"] })).toMatchObject({ outcome: "failed", says: expect.stringContaining("asks the user something"), page: "New?" });
+    await answer(unread);
+    const pressing = run("do", { tab: "u2", steps: ["press Tab"] });
+    await Bun.sleep(100);
+    ask(unread, "Leave?");
+    expect(await pressing).toMatchObject({ outcome: "failed", says: expect.stringMatching(/did it\. Then the page asks the user something/), page: "Leave?" });
+    const waiting = run("wait", { tab: "u1", text: "Never" });
+    await answer(tab);
+    expect((await run("read", { tab: "u1" })).outcome).toBe("done");
+    expect(await waiting).toMatchObject({ outcome: "failed" });
+    // One that opens in the middle ends what's waiting.
+    const later = [run("wait", { tab: "u1", text: "Never" }), run("read", { tab: "u1" })];
+    await later[1];
+    ask(tab, "Sure?");
+    expect(await later[0]).toMatchObject({ outcome: "failed", page: "Sure?" });
+    await answer(tab);
+    const popping = run("do", { tab: "u1", steps: ["wait 1s"] });
+    await Bun.sleep(300);
+    tell("Page.windowOpen", { url: "https://b.example/pop", userGesture: true }, tab);
+    const popup = open(tab.id);
+    expect((await popping).page).toContain("asked for a new tab, which ArcMod only opens if this one is on screen: https://b.example/pop");
+    await pages.leave();
+    expect(tabs.get(popup.id)).toBe(popup);
+    expect(asked.filter(({ method }) => method === "Target.createTarget" || method === "Target.closeTarget")).toEqual([]);
+  });
+  test("one that wants to ask before it closes does, and stays until the user has answered", async () => {
+    const { run, yours, answer, tabs, asked, happened } = setUp();
+    const tab = yours("https://mail.example/draft");
+    tab.asksToLeave = true;
+    await names(run);
+    expect(await run("close", { tabs: ["u1"] })).toMatchObject({ outcome: "failed", says: expect.stringMatching(/^u1 didn't close: the page asks the user/) });
+    expect(tabs.get(tab.id)).toBe(tab);
+    expect(await run("read", { tab: "u1" })).toMatchObject({ outcome: "failed", says: expect.stringContaining("asks the user something") });
+    await answer(tab);
+    expect(await run("read", { tab: "u1" })).toMatchObject({ outcome: "done" });
+    await run("close", { tabs: ["u1"] });
+    await answer(tab, true);
+    expect((await happened({ tab: "u1" })).at(-1)).toContain("u1 closed");
+    // This one would close it without asking.
+    expect(asked.map(({ method }) => method)).not.toContain("Target.closeTarget");
+  });
+  test("wait --closed ends with the user's answer, whichever it is", async () => {
+    const { run, yours, answer } = setUp();
+    const tab = yours("https://mail.example/draft");
+    tab.asksToLeave = true;
+    await names(run);
+    expect((await run("close", { tabs: ["u1"] })).says).toContain("wait with --closed ends once they have");
+    const waiting = run("wait", { tab: "u1", closed: true });
+    expect(await Promise.race([waiting, Bun.sleep(500).then(() => "waits")])).toBe("waits");
+    await answer(tab);
+    const no = { outcome: "failed", says: "u1 stays open: the page asked the user whether to leave it, and they said no." };
+    expect(await waiting).toMatchObject(no);
+    // That was one answer to one question.
+    expect(await run("wait", { tab: "u1", closed: true, for: "1s" })).toMatchObject({ outcome: "not yet" });
+    // They can also be faster than the agent.
+    await run("close", { tabs: ["u1"] });
+    await answer(tab);
+    expect(await run("wait", { tab: "u1", closed: true, for: "1s" })).toMatchObject(no);
+    await run("close", { tabs: ["u1"] });
+    const again = run("wait", { tab: "u1", closed: true });
+    await Bun.sleep(100);
+    await answer(tab, true);
+    expect(await again).toMatchObject({ outcome: "done", says: "u1 is closed." });
+  });
+  test("one that only lost its connection isn't closed", async () => {
+    const { run, yours, tell } = setUp();
+    const tab = yours("https://a.example/1", ["Hello"]);
+    await names(run);
+    const waiting = run("wait", { tab: "u1", closed: true, for: "20s" });
+    await Bun.sleep(200);
+    const { session } = tab;
+    tab.session = undefined;
+    tell("Target.detachedFromTarget", { sessionId: session, targetId: tab.id });
+    expect(await waiting).toMatchObject({ outcome: "failed", says: expect.stringContaining("which is still open. Try again") });
+    expect(await run("read", { tab: "u1" })).toMatchObject({ outcome: "done" });
+  });
+  test("a dialog that the focus causes ends the command, and nothing is pressed or left after it", async () => {
+    const { run, yours, ask, answer } = setUp();
+    const tab = yours("https://a.example/1", ["Hello"]);
+    await names(run);
+    await run("read", { tab: "u1" });
+    tab.asksOnFocus = true;
+    const began = performance.now();
+    expect(await run("do", { tab: "u1", steps: ["press Tab"] })).toMatchObject({ outcome: "failed", says: expect.stringMatching(/step 1 of 1.*asks the user something/), page: "Session expired?" });
+    expect(performance.now() - began).toBeLessThan(1000);
+    await answer(tab);
+    await Bun.sleep(700);
+    expect(tab.got).not.toContain("Input.dispatchKeyEvent");
+    tab.asksOnFocus = true;
+    expect(await run("do", { tab: "u1", steps: ["goto https://b.example"] })).toMatchObject({ outcome: "failed" });
+    await answer(tab);
+    await Bun.sleep(300);
+    expect(tab.got).not.toContain("Page.navigate");
+    // Nor does it go back, if the dialog came while it looked where to go.
+    tab.slowHistory = true;
+    const leaving = run("do", { tab: "u1", steps: ["back"] });
+    for (let turn = 0; turn < 200 && !tab.got.includes("Page.getNavigationHistory"); turn += 1) await Bun.sleep(5);
+    ask(tab, "Really?");
+    expect(await leaving).toMatchObject({ outcome: "failed" });
+    await answer(tab);
+    await Bun.sleep(300);
+    expect(tab.got).toContain("Page.getNavigationHistory");
+    expect(tab.got).not.toContain("Page.navigateToHistoryEntry");
+  });
+  test("a busy page keeps no command for ever", async () => {
+    const { run, yours, only } = setUp();
+    await run("open", { url: "https://a.example", read: true });
+    only().isBusy = true;
+    // Loading another page is the way out.
+    const began = performance.now();
+    expect(await run("do", { steps: ["goto https://b.example"] })).toMatchObject({ outcome: "done" });
+    expect(performance.now() - began).toBeLessThan(5000);
+    const tab = yours("https://a.example/1", ["Hello"]);
+    await names(run);
+    await run("read", { tab: "u1" });
+    tab.isBusy = true;
+    expect(await run("do", { tab: "u1", steps: ["press Tab"] })).toMatchObject({ outcome: "failed", says: expect.stringContaining("doesn't answer") });
+    tab.isBusy = false;
+    // The next one has its turn, and the first one's key never comes.
+    expect(await run("read", { tab: "u1" })).toMatchObject({ outcome: "done" });
+    await Bun.sleep(300);
+    expect(tab.got).not.toContain("Input.dispatchKeyEvent");
+  }, 60_000);
+  test("one that the browser is slow to find isn't attached once the command has given up", async () => {
+    const { run, yours, hold, asked } = setUp();
+    const tab = yours("https://a.example/1", ["Hello"]);
+    await names(run);
+    const release = hold("Target.getTargetInfo");
+    expect(await run("read", { tab: "u1" })).toMatchObject({ outcome: "failed", says: expect.stringContaining("doesn't answer") });
+    await release();
+    expect(asked.some(({ method }) => method === "Target.attachToTarget")).toBe(false);
+    expect(tab.got).toEqual([]);
+    expect(await run("read", { tab: "u1" })).toMatchObject({ outcome: "done", page: expect.stringContaining("Hello") });
+  }, 30_000);
+  test("one that's attached after the command has given up is let go at once", async () => {
+    const { run, yours, hold } = setUp();
+    const tab = yours("https://a.example/1", ["Hello"]);
+    await names(run);
+    const release = hold("Target.attachToTarget");
+    expect(await run("read", { tab: "u1" })).toMatchObject({ outcome: "failed", says: expect.stringContaining("doesn't answer") });
+    await release();
+    expect(tab.session).toBeUndefined();
+    expect(tab.got.filter((method) => /Emulation|Network|Page/.test(method))).toEqual([]);
+    expect(await run("read", { tab: "u1" })).toMatchObject({ outcome: "done", page: expect.stringContaining("Hello") });
+  }, 30_000);
+  test("a close that was stopped while ArcMod took its time doesn't close it later", async () => {
+    const { run, yours, hold, tabs } = setUp();
+    const tab = yours("https://a.example/1");
+    await names(run);
+    const stop = new AbortController();
+    const release = hold("Target.getTargetInfo");
+    const closing = run("close", { tabs: ["u1"] }, stop.signal);
+    await Bun.sleep(50);
+    stop.abort();
+    await release();
+    expect(await closing).toMatchObject({ outcome: "failed", says: "close failed: the command was stopped." });
+    expect(tab.got).not.toContain("Page.close");
+    expect(tabs.get(tab.id)).toBe(tab);
+  });
+  test("a picture of one changes nothing in it", async () => {
+    const { run, yours, frameIn } = setUp();
+    const tab = yours("https://a.example/1", ["Hello"]);
+    await frameIn(tab, "Ad");
+    await names(run);
+    const [, reference = ""] = /\[([a-z]+1)\]/.exec((await run("read", { tab: "u1" })).page ?? "") ?? [];
+    tab.got.splice(0);
+    // The stand-in's window is 800 wide, and its picture 1600.
+    expect((await run("shot", { tab: "u1" })).says).toStartWith("A picture of u1, with 2 dots for each of the page's pixels.");
+    expect(tab.got.filter((one) => /^picture|^kit|DOM|scroll/i.test(one))).toEqual(['picture {"format":"png"}', "kit size"]);
+    for (const given of [{ tab: "u1", full: true }, { tab: "u1", on: reference }, { on: reference }]) expect(await run("shot", given)).toMatchObject({ outcome: "failed", says: expect.stringContaining("only a picture of what it shows now") });
+    expect(tab.got.filter((one) => one.startsWith("picture"))).toHaveLength(1);
+  });
+  test("a step that was reported as failed has stopped", async () => {
+    const { run, yours, ask, answer } = setUp();
+    const tab = yours("https://a.example/1");
+    await names(run);
+    const typing = run("do", { tab: "u1", steps: [`type textbox "Subject" ${"a".repeat(30)}`] });
+    await Bun.sleep(400);
+    ask(tab, "Really?");
+    expect(await typing).toMatchObject({ outcome: "failed", says: expect.stringContaining("asks the user something") });
+    const keys = (): number => tab.got.filter((method) => method === "Input.dispatchKeyEvent").length;
+    const before = keys();
+    expect(before).toBeGreaterThan(2);
+    expect(before).toBeLessThan(50);
+    await answer(tab);
+    await Bun.sleep(500);
+    // The key that was down comes up.
+    expect(keys()).toBeLessThanOrEqual(before + 1);
+  });
+  test("a name never means another tab, also in the next process, and an old use of one doesn't end a new one", async () => {
+    const numbers = createNumbers();
+    const before = setUp({ numbers });
+    before.yours("https://a.example/draft");
+    expect(await names(before.run)).toContain("u1  ");
+    const { run, yours, lose, tabs } = setUp({ numbers, keepFor: 500 });
+    const tab = yours("https://a.example/two");
+    expect(await names(run)).toContain("u2  ");
+    expect(await run("close", { tabs: ["u1"] })).toMatchObject({ outcome: "failed" });
+    expect(tabs.get(tab.id)).toBe(tab);
+    const old = run("wait", { tab: "u2", text: "Never" });
+    await Bun.sleep(100);
+    lose();
+    await old;
+    expect(await names(run)).toContain("u3  ");
+    expect(await run("wait", { tab: "u3", text: "Never", for: "1s" })).toMatchObject({ outcome: "not yet" });
+  });
+  test("another agent that used the agent's own tab can have switched its focus off, so each command switches it on", async () => {
+    const { run, only } = setUp();
+    await run("open", { url: "https://a.example" });
+    const { got } = only();
+    got.splice(0);
+    await run("do", { steps: ["press Tab"] });
+    expect(got.filter((method) => /Emulation|Input/.test(method))).toEqual(["Emulation.setFocusEmulationEnabled", "Input.dispatchKeyEvent", "Input.dispatchKeyEvent"]);
+  });
+  test("a command that nobody waits for any more connects to nothing", async () => {
+    const { run, connects } = setUp();
+    const stop = new AbortController();
+    stop.abort();
+    expect((await run("tabs", { all: true }, stop.signal)).outcome).toBe("failed");
+    expect(connects()).toBe(0);
+  });
+  test("its events are for whoever names it", async () => {
+    const { run, yours, show, close, happened, lines } = setUp();
+    const tab = yours("https://a.example/1");
+    await names(run);
+    const following = run("events", { tab: "u1" });
+    await Bun.sleep(200);
+    show(tab, "https://a.example/2", [], "Two");
+    await Bun.sleep(100);
+    close(tab);
+    await following;
+    expect(lines.map(eventLine)).toEqual(['1 u1 address "https://a.example/2"', '2 u1 loaded "Two" "https://a.example/2"', "3 u1 closed, not by you"]);
+    expect(await happened()).toEqual([]);
+    expect(await happened({ tab: "u1", since: 1 })).toHaveLength(2);
+  });
+});
+
+test("the proxy lets a borrowed tab be used, and no more", async () => {
+  const sent: Json[] = [];
+  const answers: Json[] = [];
+  const proxy = createTabProxy((message) => {
+    sent.push(message);
+    const params = isRecord(message.params) ? message.params : {};
+    queueMicrotask(() => {
+      if (message.method === "Target.attachToTarget") proxy.fromBrowser({ method: "Target.attachedToTarget", params: { sessionId: "S1", targetInfo: { targetId: params.targetId, type: "page", url: "https://a.example" } } });
+      proxy.fromBrowser({ id: message.id, result: message.method === "Target.getTargetInfo" ? { targetInfo: { targetId: params.targetId, type: "page", url: params.targetId === "E1" ? "chrome-extension://abc/" : "https://a.example" } } : { sessionId: "S1" } });
+    });
+    return true;
+  }, { isWholeScript: () => true });
+  const client = { send: (message: Json) => { answers.push(message); } };
+  const ask = async (method: string, params: Json = {}, sessionId: string | undefined = "S1"): Promise<boolean> => {
+    const id = answers.length + 1000;
+    await proxy.fromClient(client, { id, method, params, sessionId });
+    return answers.find((answer) => answer.id === id)?.error === undefined;
+  };
+  await proxy.borrow(client, "U1");
+  expect(await proxy.borrow(client, "E1").then(() => "yes", () => "no")).toBe("no");
+  // Nothing is put into the page, and none of its frames has to wait.
+  expect(sent.filter(({ sessionId }) => sessionId === "S1")).toEqual([]);
+  await ask("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true });
+  expect(sent.at(-1)?.params).toEqual({ autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+  expect(await ask("Page.enable")).toBe(true);
+  for (const method of [...taking, "Target.closeTarget", "Page.addScriptToEvaluateOnNewDocument", "Emulation.setDeviceMetricsOverride", "Emulation.setUserAgentOverride", "Fetch.enable", "Page.handleJavaScriptDialog", "Page.setBypassCSP", "Runtime.addBinding", "Network.setExtraHTTPHeaders", "Page.stopLoading"]) {
+    expect([method, await ask(method, method === "Page.navigate" ? { url: "https://a.example" } : { source: "1" })]).toEqual([method, false]);
+  }
+  for (const [method, params] of [["Page.navigate", { url: "https://a.example" }], ["Page.reload", {}], ["Page.navigateToHistoryEntry", { entryId: 1 }]] as const) {
+    proxy.allowOnce(client, "U1", method);
+    expect([method, await ask(method, params), await ask(method, params)]).toEqual([method, true, false]);
+  }
+  proxy.allowOnce(client, "U1", "Page.navigate");
+  expect(await ask("Page.navigate", { url: "chrome://settings" })).toBe(false);
+  const closing = async (): Promise<boolean> => { await proxy.fromClient(client, { id: 1, method: "Target.closeTarget", params: { targetId: "U1" } }); return sent.some(({ method }) => method === "Target.closeTarget"); };
+  expect(await closing()).toBe(false);
+  // Someone else's permission doesn't count, nor does one for a tab that isn't borrowed.
+  proxy.allowOnce({ send: () => undefined }, "U1", "Page.close");
+  expect(await ask("Page.close")).toBe(false);
+  proxy.allowOnce(client, "U1", "Page.close");
+  expect([await ask("Page.close"), await ask("Page.close")]).toEqual([true, false]);
+  // The browser ends its use. It can be borrowed again.
+  proxy.fromBrowser({ method: "Target.detachedFromTarget", params: { sessionId: "S1", targetId: "U1" } });
+  await proxy.borrow(client, "U1");
+  await proxy.leave(client);
+  expect(sent.map(({ method }) => method)).not.toContain("Target.closeTarget");
+  expect(sent.at(-1)).toMatchObject({ method: "Target.detachFromTarget", params: { sessionId: "S1" } });
+});
+
+describe("a command that's stopped while the page or ArcMod takes its time does nothing later", () => {
+  // Stops the command while `what` waits for its answer, then lets that come.
+  const stopped = async (given: Json, what: string, name: Operation["name"] = "do"): Promise<readonly string[]> => {
+    const { run, only, hold } = setUp();
+    await run("open", { url: "https://a.example" });
+    const stop = new AbortController();
+    const release = hold(what);
+    const work = run(name, given, stop.signal);
+    await Bun.sleep(100);
+    only().got.splice(0);
+    stop.abort();
+    await release();
+    expect(await work).toMatchObject({ outcome: "failed", says: expect.stringContaining("the command was stopped") });
+    await Bun.sleep(100);
+    return only().got;
+  };
+  test("the first step, during the read before it", async () => {
+    for (const step of ["goto https://b.example", "reload", "press Tab"]) expect((await stopped({ steps: [step] }, "kit outline")).filter((one) => /^(?:Page|Input)\./.test(one))).toEqual([]);
+  });
+  test("a step that has just found its element", async () => {
+    for (const [step, does] of [['fill textbox "Name" Ada', "kit fill"], ['type textbox "Name" Ada', "kit focus"], ['select combobox "Color" Blue', "kit choose"], ['click button "Save"', "kit state"]] as const) expect(await stopped({ steps: [step] }, "kit only")).not.toContain(does);
+    expect(await stopped({ steps: ['scroll button "Save"'] }, "kit state")).not.toContain("DOM.scrollIntoViewIfNeeded");
+  });
+  test("a step in a frame of another site, while the page says whether that frame shows", async () => {
+    for (const [verb, does] of [["fill", "kit fill"], ["select", "kit choose"]] as const) {
+      const { run, only, frameIn, hold } = setUp();
+      await run("open", { url: "https://a.example" });
+      const frame = await frameIn(only(), "Card");
+      await run("read");
+      const references = [...((await run("read")).page ?? "").matchAll(/\[([a-z]+\d+)\]/g)].map(([, reference = ""]) => reference);
+      const stop = new AbortController();
+      const release = hold("kit isVisible");
+      const work = run("do", { steps: [`${verb} ${references.at(-1) ?? ""} Ada`] }, stop.signal);
+      await Bun.sleep(300);
+      expect(frame.got).toContain("kit referred");
+      stop.abort();
+      await release();
+      await work;
+      await Bun.sleep(100);
+      expect(frame.got).not.toContain(does);
+    }
+  });
+  test("a script, before the page can run it", async () => {
+    const { run, only, show, tell } = setUp();
+    await run("open", { url: "https://a.example" });
+    tell("Runtime.executionContextsCleared", {}, only());
+    await Bun.sleep(20);
+    const stop = new AbortController();
+    const work = run("script", { code: "send()" }, stop.signal);
+    await Bun.sleep(100);
+    stop.abort();
+    expect(await work).toMatchObject({ outcome: "failed", says: expect.stringContaining("the command was stopped") });
+    show(only(), "https://b.example");
+    await Bun.sleep(100);
+    expect(only().got.filter((one) => one.includes("send()"))).toEqual([]);
+  });
+  test("open, during the user's answer", async () => {
+    const { run, hold, asked, tabs } = setUp();
+    const stop = new AbortController();
+    const release = hold("connect");
+    const opening = run("open", { url: "https://a.example" }, stop.signal);
+    await Bun.sleep(50);
+    stop.abort();
+    await release();
+    expect(await opening).toMatchObject({ outcome: "failed", says: "open failed: the command was stopped." });
+    expect(asked.some(({ method }) => method === "Target.createTarget")).toBe(false);
+    expect(tabs.size).toBe(0);
   });
 });

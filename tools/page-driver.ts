@@ -19,10 +19,16 @@ export class Replaced extends Error { constructor() { super("the page was replac
 export const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 // How long a page may take to answer a question about itself.
 export const answerWithin = 15_000;
+// Whatever is asked of the browser ends after this, longer than any command waits for one answer. So nothing hangs
+// forever, also where a command sets no limit of its own.
+const longestAnswer = 90_000;
+// But the next change of a page can take as long as the longest wait.
+const longestChange = 24 * 3_600_000;
+const unanswered = (): NoAnswer => new NoAnswer("the page doesn't answer. It may be busy, or show the user a dialog. Try again later");
 // Stops waiting after a time, or when the command itself was stopped. The page may still be at it.
 export const inTime = async <Result>(work: Promise<Result>, limit: number = answerWithin, stop?: AbortSignal): Promise<Result> => {
   const late = Promise.withResolvers<never>();
-  const timer = setTimeout(() => { late.reject(new NoAnswer("the page doesn't answer. It may be busy. Try again, or close the tab and open it anew")); }, limit);
+  const timer = setTimeout(() => { late.reject(unanswered()); }, limit);
   const stopped = (): void => { late.reject(new Problem("the command was stopped")); };
   if (stop?.aborted === true) stopped();
   stop?.addEventListener("abort", stopped, { once: true });
@@ -44,6 +50,8 @@ interface Frame {
   main: number | undefined;
   world: number | undefined;
   kit: Promise<Kit> | undefined;
+  // When the kit was last asked. In a tab of the person's it leaves by itself after two minutes.
+  asked: number;
 }
 interface Element { readonly frame: Frame; readonly object: string }
 interface Point { readonly x: number; readonly y: number }
@@ -58,11 +66,17 @@ export interface Outline {
   readonly missing: readonly string[];
 }
 export interface PageEvents {
-  readonly closed: () => void;
+  // `left`: why it can't be used, if it isn't closed.
+  readonly closed: (left: string | undefined) => void;
   readonly crashed: () => void;
   // What a script wrote to the console as a warning.
   readonly warned: (text: string) => void;
   readonly askedForFile: () => void;
+  // In a tab of the person's: a dialog is on their screen now, and the page waits for them. Or the page wants a new tab.
+  // `leaving`: it asks whether to leave the page. The answer is no if they stay.
+  readonly asks: (text: string, leaving: boolean) => void;
+  readonly answered: (yes: boolean) => void;
+  readonly wantsTab: (address: string) => void;
   // It shows another address now, and it has loaded the page there.
   readonly moved: () => void;
   readonly loaded: () => void;
@@ -77,7 +91,7 @@ export interface Page {
   // Whether the page there is now has said that it has loaded.
   readonly hasLoaded: () => boolean;
   // Runs an expression among the page's own scripts. Its value comes back as JSON's types.
-  readonly evaluate: (expression: string) => Promise<unknown>;
+  readonly evaluate: (expression: string, stop?: AbortSignal) => Promise<unknown>;
   readonly loadId: () => Promise<string>;
   // The same for the frame that a reference is in. Undefined if it's gone.
   readonly loadIdOf: (reference: string) => Promise<string | undefined>;
@@ -88,7 +102,7 @@ export interface Page {
   readonly text: (reference: string) => Promise<string>;
   readonly goto: (address: string) => Promise<void>;
   // One page back (-1) or forward (1) in the tab's history.
-  readonly travel: (by: -1 | 1) => Promise<void>;
+  readonly travel: (by: -1 | 1, stop: AbortSignal) => Promise<void>;
   readonly reload: () => Promise<void>;
   // Waits until the page says that it has loaded, up to a time.
   readonly loaded: (limit: number) => Promise<void>;
@@ -99,7 +113,7 @@ export interface Page {
   readonly type: (find: Find, text: string, stop: AbortSignal) => Promise<void>;
   readonly select: (find: Find, option: string, stop: AbortSignal) => Promise<void>;
   readonly upload: (find: Find, file: string, stop: AbortSignal) => Promise<void>;
-  readonly press: (keys: string) => Promise<void>;
+  readonly press: (keys: string, stop: AbortSignal) => Promise<void>;
   readonly scrollTo: (find: Find, stop: AbortSignal) => Promise<void>;
   // Whether something that fits shows, on the page or in a frame of it. Undefined if a part is just being replaced.
   readonly shows: (selector: string) => Promise<boolean | undefined>;
@@ -109,18 +123,27 @@ export interface Page {
   readonly nextChange: (key: string) => Promise<void>;
   readonly forget: (key: string) => void;
   // Does something, then waits for what it set off: a page that loads, or data that the page asked for.
-  readonly settled: (work: () => Promise<void>) => Promise<void>;
-  // A PNG of what the tab shows, of the whole page or of one element.
-  readonly picture: (what: "visible" | "full" | Find, stop: AbortSignal) => Promise<Buffer>;
+  readonly settled: (work: () => Promise<void>, stop: AbortSignal) => Promise<void>;
+  // A PNG of what the tab shows, of the whole page or of one element, and how many dots it has for each of the page's
+  // pixels. Of a tab of the person's there's only the first.
+  readonly picture: (what: "visible" | "full" | Find, stop: AbortSignal) => Promise<{ readonly png: Buffer; readonly dots: number }>;
+  // Clicking, typing and pictures need a page that draws and has the focus, also in the background. The agent's own tabs
+  // always do. One of the person's only does during this. If the agent acts there, the page may take that for a click.
+  readonly acting: (work: () => Promise<void>, clicks: boolean, stop: AbortSignal) => Promise<void>;
   readonly close: () => Promise<void>;
 }
 export interface Driver {
   readonly newPage: (place: Place) => Promise<Page>;
+  // A tab of the person's, by the browser's id for it. giveBack takes out what this put into the page.
+  readonly borrow: (target: string) => Promise<Page>;
+  readonly giveBack: (page: Page) => Promise<void>;
+  readonly others: () => ReturnType<TabProxy["others"]>;
   // The connection is gone.
   readonly lost: () => void;
   readonly leave: () => Promise<void>;
 }
 
+const stopIf = (stop: AbortSignal): void => { if (stop.aborted) throw new Problem("the command was stopped"); };
 // An element that can't be used yet, because it's disabled or covered, rarely changes after this.
 const actWithin = 5000;
 const loadWithin = 30_000;
@@ -169,7 +192,9 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
   const state = { gone: false };
   // By DevTools session: what happens there.
   const listeners = new Map<string, (method: string, params: Json, session: string) => void>();
-  const pages = new Map<string, { readonly page: Page; readonly ready: Promise<void> }>();
+  interface Made { readonly page: Page; readonly ready: Promise<void>; readonly cleanUp: () => Promise<void> }
+  const pages = new Map<string, Made>();
+  const borrowing = new Set<string>();
 
   // One message per turn of the event loop, like a WebSocket's, or events overtake answers (tools/patient-websocket.ts).
   const inbox: Json[] = [];
@@ -194,27 +219,30 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
     if (method === "Target.attachedToTarget") {
       const info = record(params.targetInfo);
       const id = text(info.targetId);
-      const { page, ready } = createPage(id, text(params.sessionId), text(info.openerId) || undefined);
-      pages.set(id, { page, ready });
-      ready.then(() => { if (!page.isClosed()) opened(page); }, () => undefined);
+      const isBorrowed = borrowing.has(id);
+      const made = createPage(id, text(params.sessionId), text(info.openerId) || undefined, isBorrowed);
+      pages.set(id, made);
+      made.ready.then(() => { if (!made.page.isClosed() && !isBorrowed) opened(made.page); }, () => undefined);
     } else if (method === "Target.detachedFromTarget") listeners.get(text(params.sessionId))?.(method, params, "");
   };
-  const send = (method: string, params: Json, session?: string): Promise<Json> => new Promise((resolve, reject) => {
+  const send = (method: string, params: Json, session?: string, limit = longestAnswer): Promise<Json> => new Promise((resolve, reject) => {
     if (state.gone) { reject(new Error("the browser is gone")); return; }
     const id = counts.messages += 1;
-    waiting.set(id, { session, resolve, reject });
+    const timer = setTimeout(() => { waiting.delete(id); reject(unanswered()); }, limit);
+    waiting.set(id, { session, resolve: (result) => { clearTimeout(timer); resolve(result); }, reject: (error) => { clearTimeout(timer); reject(error); } });
     void proxy.fromClient(client, { id, method, params, ...(session === undefined ? {} : { sessionId: session }) });
   });
 
-  const createPage = (id: string, top: string, opener: string | undefined): { readonly page: Page; readonly ready: Promise<void> } => {
+  const createPage = (id: string, top: string, opener: string | undefined, isBorrowed: boolean): Made => {
     const frames = new Map<string, Frame>();
     const sessions = new Set<string>();
-    const status: { closed: boolean; requests: Request[] | undefined; chooser: ((params: Json, session: string) => void) | undefined; moves: number; loaded: boolean } = { closed: false, requests: undefined, chooser: undefined, moves: 0, loaded: false };
+    const status: { closed: boolean; requests: Request[] | undefined; chooser: ((params: Json, session: string) => void) | undefined; moves: number; loaded: boolean; acting: number; clicks: number; left: string | undefined } = { closed: false, left: undefined, clicks: 0, requests: undefined, chooser: undefined, moves: 0, loaded: false, acting: 0 };
     // Who waits for a change of the page.
     const watches = new Map<string, () => void>();
     const stir = (): void => { for (const end of watches.values()) end(); };
     const held = new Set<string>();
-    const ask = (method: string, params: Json, session: string): Promise<Json> => status.closed ? Promise.reject(new Closed()) : send(method, params, session);
+    const isGone = (): Problem => new Closed(status.left ?? closedTab);
+    const ask = (method: string, params: Json, session: string, limit?: number): Promise<Json> => status.closed ? Promise.reject(isGone()) : send(method, params, session, limit);
 
     const forgetScripts = (frame: Frame): void => { frame.main = undefined; frame.world = undefined; frame.kit = undefined; };
     const dropChildren = (parent: string): void => { for (const [child, frame] of frames) if (frame.parent === parent) { frames.delete(child); dropChildren(child); } };
@@ -224,7 +252,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         if (known.session !== session) { known.session = session; known.since = performance.now(); forgetScripts(known); }
         return known;
       }
-      const frame: Frame = { id: name, parent, session, url: "", loads: 0, since: performance.now(), main: undefined, world: undefined, kit: undefined };
+      const frame: Frame = { id: name, parent, session, url: "", loads: 0, since: performance.now(), main: undefined, world: undefined, kit: undefined, asked: 0 };
       frames.set(name, frame);
       return frame;
     };
@@ -241,9 +269,22 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       listeners.set(session, onEvent);
       // The order matters: first the frames, then the script contexts in them.
       const isTop = session === top;
+      const readFrames = async (): Promise<void> => {
+        const { frameTree } = await ask("Page.getFrameTree", {}, session);
+        readTree(record(frameTree), session, frames.get(text(record(record(frameTree).frame).id))?.parent);
+      };
+      if (isBorrowed) {
+        const steps: readonly Promise<unknown>[] = [
+          ask("Page.enable", {}, session), readFrames(),
+          ask("Runtime.enable", {}, session),
+          ask("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, session),
+        ];
+        await Promise.all([...steps, ...(status.acting > 0 ? switchActing(session, true) : [])]);
+        return;
+      }
       const steps = [
         ask("Page.enable", {}, session),
-        ask("Page.getFrameTree", {}, session).then(({ frameTree }) => { readTree(record(frameTree), session, frames.get(text(record(record(frameTree).frame).id))?.parent); }),
+        readFrames(),
         ask("Runtime.enable", {}, session),
         ask("Network.enable", {}, session),
         // Frames of other sites wait until this has asked for their events.
@@ -256,6 +297,31 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       ];
       await Promise.all(steps);
     };
+    const switchActing = (session: string, on: boolean): readonly Promise<unknown>[] => [
+      ask(on ? "Network.enable" : "Network.disable", {}, session),
+      ask("Page.setInterceptFileChooserDialog", { enabled: on }, session),
+      ...(session === top ? [ask("Emulation.setFocusEmulationEnabled", { enabled: on }, session)] : []),
+    ];
+    const acting = async (work: () => Promise<void>, clicks: boolean, stop: AbortSignal): Promise<void> => {
+      if (!isBorrowed) {
+        // Another agent that was allowed can have used this tab, and switched it off for everyone. A page that's busy
+        // doesn't answer, and loading another one is the way out of it.
+        void ask("Emulation.setFocusEmulationEnabled", { enabled: true }, top).catch(() => undefined);
+        await work();
+        return;
+      }
+      status.acting += 1;
+      if (clicks) status.clicks += 1;
+      try {
+        if (status.acting === 1) await inTime(Promise.all([...sessions].flatMap((session) => switchActing(session, true).map((one) => one.catch((error: unknown) => { if (session === top) throw error; })))), answerWithin, stop);
+        stopIf(stop);
+        await work();
+      } finally {
+        status.acting -= 1;
+        if (clicks) status.clicks -= 1;
+        if (status.acting === 0 && !status.closed) await Promise.all([...sessions].flatMap((session) => switchActing(session, false).map((one) => inTime(one, 2000).catch(() => undefined))));
+      }
+    };
     const drop = (which: (session: string) => boolean, why: () => Error): void => {
       for (const [number, { session, reject }] of waiting) if (session !== undefined && which(session)) { waiting.delete(number); reject(why()); }
     };
@@ -264,9 +330,9 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       status.closed = true;
       for (const session of sessions) listeners.delete(session);
       // What was asked in it gets no answer any more.
-      drop((asked) => sessions.has(asked), () => new Closed());
+      drop((asked) => sessions.has(asked), () => isGone());
       pages.delete(id);
-      page.events?.closed();
+      page.events?.closed(status.left);
     };
 
     const onEvent = (method: string, params: Json, session: string): void => {
@@ -284,7 +350,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         }
         case "Target.detachedFromTarget": {
           const gone = text(params.sessionId);
-          if (gone === top) { end(); return; }
+          if (gone === top) { status.left = params.stays === "page" ? leftTab : params.stays === "connection" ? detachedTab : undefined; end(); return; }
           sessions.delete(gone);
           listeners.delete(gone);
           drop((asked) => asked === gone, () => new Replaced());
@@ -350,6 +416,9 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         case "Page.fileChooserOpened":
           if (status.chooser === undefined) page.events?.askedForFile(); else status.chooser(params, session);
           return;
+        case "Page.javascriptDialogOpening": if (isBorrowed) page.events?.asks(text(params.message), params.type === "beforeunload"); return;
+        case "Page.javascriptDialogClosed": if (isBorrowed) page.events?.answered(params.result === true); return;
+        case "Page.windowOpen": if (isBorrowed) page.events?.wantsTab(text(params.url)); return;
         case "Inspector.targetCrashed": page.events?.crashed(); return;
         case "Network.requestWillBeSent": {
           const request = text(params.requestId);
@@ -378,14 +447,16 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       return record(answer.result);
     };
     const kitOf = (frame: Frame): Promise<Kit> => {
-      if (frame.kit !== undefined) return frame.kit;
+      const hasLeft = isBorrowed && performance.now() - frame.asked > 100_000;
+      frame.asked = performance.now();
+      if (frame.kit !== undefined && !hasLeft) return frame.kit;
       const making = (async (): Promise<Kit> => {
         const { session } = frame;
         const { executionContextId } = await ask("Page.createIsolatedWorld", { frameId: frame.id, worldName: "arcmod" }, session);
         if (typeof executionContextId !== "number") throw new Replaced();
         if (frame.session === session) frame.world = executionContextId;
         // A page that comes back as it was still has its kit.
-        const source = `(() => { if (globalThis.arcmodKit) return globalThis.arcmodKit; const module = {}; ${parts.injected}\n;${parts.kit}\n;${parts.prepare}\n;return globalThis.arcmodKit = Object.assign(createKit(module.exports.InjectedScript(), renderAriaSnapshotAsYaml, ${counts.kits += 1}), { prepare: () => inPagePrepareForScreenshots(undefined, true, true, false) }); })()`;
+        const source = `(() => { if (globalThis.arcmodKit) return globalThis.arcmodKit; const module = {}; ${parts.injected}\n;${parts.kit}\n;${parts.prepare}\n;return globalThis.arcmodKit = Object.assign(createKit(module.exports.InjectedScript(), renderAriaSnapshotAsYaml, ${counts.kits += 1}, ${String(isBorrowed)}), { prepare: () => inPagePrepareForScreenshots(undefined, true, true, false) }); })()`;
         const { objectId } = resultOf(await ask("Runtime.evaluate", { expression: source, contextId: executionContextId }, session));
         const { value } = resultOf(await ask("Runtime.callFunctionOn", { functionDeclaration: "function() { return this.seq; }", objectId, returnByValue: true }, session));
         return { object: text(objectId), seq: number(value) };
@@ -400,8 +471,9 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       return resultOf(await ask("Runtime.callFunctionOn", {
         functionDeclaration: `function(...given) { return this[${JSON.stringify(question)}](...given); }`, objectId: object,
         arguments: given.map((one) => "element" in one ? { objectId: one.element.object } : { value: one.value }),
-        returnByValue: byValue, awaitPromise: true, userGesture: true,
-      }, frame.session));
+        // It counts as a click of the person's. A page that's only read shouldn't get one.
+        returnByValue: byValue, awaitPromise: true, userGesture: !isBorrowed || status.clicks > 0,
+      }, frame.session, question === "nextChange" ? longestChange : undefined));
     };
     const kit = async (frame: Frame, question: string, ...values: readonly unknown[]): Promise<unknown> => (await callKit(frame, question, values.map((value) => ({ value })), true)).value;
     const about = async (element: Element, question: string, ...values: readonly unknown[]): Promise<unknown> => (await callKit(element.frame, question, [{ element }, ...values.map((value) => ({ value }))], true)).value;
@@ -469,10 +541,13 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       try {
         for (let turn = 0; turn === 0 || performance.now() < until; turn += 1) {
           if (turn > 0) await sleep(Math.min(pauses[Math.min(turn, pauses.length - 1)] ?? 500, left()));
-          if (stop.aborted) throw new Problem("the command was stopped");
-          if (status.closed) throw new Closed();
+          stopIf(stop);
+          if (status.closed) throw isGone();
           try {
-            const problem = await attempt(await locate(find), turn, left);
+            const element = await locate(find);
+            // A command that was stopped while the page took its time must not do anything later.
+            stopIf(stop);
+            const problem = await attempt(element, turn, left);
             if (problem === undefined) return;
             reason.last = problem;
           } catch (error) {
@@ -634,23 +709,24 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         windowsVirtualKeyCode: found.number, code: found.code, key: found.key, location: found.place, isKeypad: found.place === 3, ...(down ? { commands, text: writes, unmodifiedText: writes, autoRepeat: false } : {}),
       }, top);
     };
-    const press = async (combination: string): Promise<void> => {
+    const press = async (combination: string, stop: AbortSignal): Promise<void> => {
       // "Control++" is Control and the plus key.
       const names = combination === "+" ? ["+"] : combination.split(/(?<=[^+])\+/);
       for (const name of names) if (!keys.plain.has(name)) throw new Problem(`there is no key "${name}"`);
       const down: string[] = [];
-      try { for (const name of names) { down.push(name); await sendKey(name, true); } } finally {
+      try { for (const name of names) { stopIf(stop); down.push(name); await sendKey(name, true); } } finally {
         for (const name of down.toReversed()) await sendKey(name, false).catch((error: unknown) => { pressed.clear(); if (!status.closed && !(error instanceof Replaced)) throw error; });
       }
     };
     const write = async (words: string): Promise<void> => { await ask("Input.insertText", { text: words }, top); };
 
-    const evaluateIn = async (frame: Frame, expression: string): Promise<unknown> => {
+    const evaluateIn = async (frame: Frame, expression: string, stop?: AbortSignal): Promise<unknown> => {
       // Right after a load, the browser may not have said yet where the page's scripts run.
       for (let turn = 0; turn < 100 && frame.main === undefined && !status.closed; turn += 1) await sleep(20);
-      if (status.closed) throw new Closed();
+      if (status.closed) throw isGone();
       if (frame.main === undefined) throw new Replaced();
-      return resultOf(await ask("Runtime.evaluate", { expression, contextId: frame.main, returnByValue: true, awaitPromise: true, userGesture: true }, frame.session)).value;
+      if (stop !== undefined) stopIf(stop);
+      return resultOf(await ask("Runtime.evaluate", { expression, contextId: frame.main, returnByValue: true, awaitPromise: true, userGesture: !isBorrowed || status.clicks > 0 }, frame.session)).value;
     };
     const loadIn = async (frame: Frame): Promise<string> => String(await evaluateIn(frame, "performance.timeOrigin"));
 
@@ -669,7 +745,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
     // Waits for the page to be another one, or another place in the same one, then until it can be read.
     const movedOn = async (before: number, until: number): Promise<void> => {
       while (status.moves === before) {
-        if (status.closed) throw new Closed();
+        if (status.closed) throw isGone();
         if (performance.now() > until) throw new Problem("it took too long");
         await sleep(20);
       }
@@ -677,12 +753,13 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
     const goto = async (address: string): Promise<void> => {
       const until = performance.now() + loadWithin;
       const before = status.moves;
+      if (isBorrowed) proxy.allowOnce(client, id, "Page.navigate");
       const { errorText, isDownload } = await Promise.race([ask("Page.navigate", { url: address, frameId: id }, top), sleep(loadWithin).then(() => { throw new Problem("it took too long"); })]);
       const [, network] = /^net::(ERR_[A-Z_]{1,40})$/.exec(text(errorText)) ?? [];
       if (isDownload === true) throw new Problem("the address is a download, not a page");
       if (errorText !== undefined) throw new Problem(`the page didn't load${network === undefined ? "" : ` (${network})`}`);
       await movedOn(before, until);
-      if (!await reaches(parsed, until - performance.now())) throw status.closed ? new Closed() : new Problem("it took too long");
+      if (!await reaches(parsed, until - performance.now())) throw status.closed ? isGone() : new Problem("it took too long");
     };
 
     const attachFile = async (session: string, object: string, file: string): Promise<void> => { await ask("DOM.setFileInputFiles", { objectId: object, files: [file] }, session); };
@@ -690,6 +767,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       const direct = { done: false };
       await trying(find, stop, async (element) => {
         if (await about(element, "isFileField") !== true) return undefined;
+        stopIf(stop);
         await attachFile(element.frame.session, element.object, file);
         direct.done = true;
         return undefined;
@@ -704,26 +782,36 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         if (answer === undefined || frame === undefined) throw new Problem("clicking it didn't make the page ask for a file");
         await kitOf(frame);
         const { object } = await ask("DOM.resolveNode", { backendNodeId: answer.params.backendNodeId, executionContextId: frame.world }, answer.session);
+        stopIf(stop);
         await attachFile(answer.session, text(record(object).objectId), file);
       } finally { status.chooser = undefined; }
     };
 
-    const settled = async (work: () => Promise<void>): Promise<void> => {
+    const settled = async (work: () => Promise<void>, stop: AbortSignal): Promise<void> => {
       const requests: Request[] = [];
       status.requests = requests;
       try {
         await work();
+        if (stop.aborted) return;
         await sleep(300);
-        if (status.closed) return;
+        if (status.closed || stop.aborted) return;
         if (requests.some(({ loadsPage }) => loadsPage)) await reaches(["complete"], 10_000);
         const data = requests.filter(({ type }) => type === "XHR" || type === "Fetch" || type === "Script");
         if (data.length === 0) return;
-        for (const until = performance.now() + 4000; performance.now() < until && !data.every(({ ended }) => ended) && !status.closed;) await sleep(50);
+        for (const until = performance.now() + 4000; performance.now() < until && !data.every(({ ended }) => ended) && !status.closed && !stop.aborted;) await sleep(50);
         await sleep(200);
-      } finally { status.requests = undefined; }
+      } finally { if (status.requests === requests) status.requests = undefined; }
     };
 
-    const picture = async (what: "visible" | "full" | Find, stop: AbortSignal): Promise<Buffer> => {
+    const picture = async (what: "visible" | "full" | Find, stop: AbortSignal): Promise<{ readonly png: Buffer; readonly dots: number }> => {
+      if (isBorrowed) {
+        // With a part to cut out, the browser gives the tab another size for a moment, in front of the person.
+        const { data } = await ask("Page.captureScreenshot", { format: "png" }, top);
+        if (text(data) === "") throw new Problem("the browser gave no picture");
+        const png = Buffer.from(text(data), "base64");
+        return { png, dots: Math.round(100 * png.readUInt32BE(16) / number(record(await kit(mainFrame(), "size")).width)) / 100 };
+      }
+      // This stops the page's animations, and tells the page that they've ended.
       const all = [...frames.values()];
       await Promise.all(all.map(async (frame) => { await inTime(kit(frame, "prepare"), 3000).catch(() => undefined); }));
       try {
@@ -747,7 +835,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         const dots = number(record(contentSize).width) / number(record(cssContentSize).width) || 1;
         const { data } = await ask("Page.captureScreenshot", { format: "png", clip: { ...wanted, scale: 1 / dots }, captureBeyondViewport: wanted.width > window.width || wanted.height > window.height }, top);
         if (text(data) === "") throw new Problem("the browser gave no picture");
-        return Buffer.from(text(data), "base64");
+        return { png: Buffer.from(text(data), "base64"), dots: 1 };
       } finally {
         await Promise.all(all.map(async (frame) => { await inTime(kit(frame, "restore"), 3000).catch(() => undefined); }));
       }
@@ -783,7 +871,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       url: () => mainFrame().url,
       isClosed: () => status.closed,
       hasLoaded: () => status.loaded,
-      evaluate: (expression) => evaluateIn(mainFrame(), expression),
+      evaluate: (expression, stop) => evaluateIn(mainFrame(), expression, stop),
       loadId: () => loadIn(mainFrame()),
       loadIdOf: async (reference) => { const frame = await frameOf(reference); return frame === undefined ? undefined : await loadIn(frame); },
       outline,
@@ -792,17 +880,20 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       exists: async (reference) => await withReferred(reference, () => Promise.resolve(true)) === true,
       text: async (reference) => text(await withReferred(reference, (element) => about(element, "text"))),
       goto,
-      travel: async (by) => {
+      travel: async (by, stop) => {
         const { currentIndex, entries } = await ask("Page.getNavigationHistory", {}, top);
         const entry = record(list(entries)[number(currentIndex) + by]);
         if (typeof entry.id !== "number") throw new Problem(`there is no page to go ${by < 0 ? "back" : "forward"} to`);
         const before = status.moves;
+        stopIf(stop);
+        if (isBorrowed) proxy.allowOnce(client, id, "Page.navigateToHistoryEntry");
         await ask("Page.navigateToHistoryEntry", { entryId: entry.id }, top);
         // ArcMod can bring back a page as it was. That's no load, so waiting for one would never end.
         await movedOn(before, performance.now() + loadWithin);
       },
       reload: async () => {
         const [before, until] = [status.moves, performance.now() + loadWithin];
+        if (isBorrowed) proxy.allowOnce(client, id, "Page.reload");
         await ask("Page.reload", {}, top);
         await movedOn(before, until);
         if (!await reaches(parsed, until - performance.now())) throw new Problem("it took too long");
@@ -826,23 +917,33 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         if (now.checked !== wanted) throw new Problem("clicking it didn't change it");
       },
       fill: (find, value, stop) => trying(find, stop, async (element) => {
-        const answer = await about(element, "fill", value, await isShown(element.frame));
+        const shown = await isShown(element.frame);
+        stopIf(stop);
+        const answer = await about(element, "fill", value, shown);
         if (answer !== "needsinput") return notReady(answer);
-        if (stop.aborted) throw new Problem("the command was stopped");
-        if (value === "") await press("Delete"); else await write(value);
+        stopIf(stop);
+        if (value === "") await press("Delete", stop); else await write(value);
         return undefined;
       }),
       type: async (find, value, stop) => {
         await trying(find, stop, async (element) => notReady(await about(element, "focus")));
         for (const letter of value) {
-          if (stop.aborted) throw new Problem("the command was stopped");
-          if (keys.plain.has(letter)) await press(letter); else await write(letter);
+          stopIf(stop);
+          if (keys.plain.has(letter)) await press(letter, stop); else await write(letter);
         }
       },
-      select: (find, option, stop) => trying(find, stop, async (element) => notReady(await about(element, "choose", option, await isShown(element.frame)))),
+      select: (find, option, stop) => trying(find, stop, async (element) => {
+        const shown = await isShown(element.frame);
+        stopIf(stop);
+        return notReady(await about(element, "choose", option, shown));
+      }),
       upload,
       press,
-      scrollTo: (find, stop) => trying(find, stop, async (element, _, left) => notReady(await inTime(about(element, "state", ["stable"], true), left())) ?? await scrollNear(element, 0)),
+      scrollTo: (find, stop) => trying(find, stop, async (element, _, left) => {
+        const waited = notReady(await inTime(about(element, "state", ["stable"], true), left()));
+        stopIf(stop);
+        return waited ?? await scrollNear(element, 0);
+      }),
       shows: async (selector) => {
         // A wait goes on next to other commands, whose elements aren't its to release.
         const own = new Set<string>();
@@ -875,12 +976,18 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       },
       settled,
       picture,
+      acting,
       close: async () => {
-        await send("Target.closeTarget", { targetId: id });
+        // This one asks the person first if the page wants to, as when they close it themselves.
+        if (isBorrowed) { proxy.allowOnce(client, id, "Page.close"); await ask("Page.close", {}, top).catch((error: unknown) => { if (!status.closed) throw error; }); } else await send("Target.closeTarget", { targetId: id });
         for (let turn = 0; turn < 100 && !status.closed; turn += 1) await sleep(20);
       },
     };
-    return { page, ready: begin(top) };
+    const cleanUp = async (): Promise<void> => {
+      if (!isBorrowed) return;
+      await Promise.all([...frames.values()].filter((frame) => frame.kit !== undefined).map(async (frame) => { await inTime(kit(frame, "leave"), 2000).catch(() => undefined); }));
+    };
+    return { page, ready: begin(top), cleanUp };
   };
 
   return {
@@ -893,15 +1000,42 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       await made.ready;
       return made.page;
     },
+    borrow: async (target) => {
+      borrowing.add(target);
+      try {
+        await inTime(proxy.borrow(client, target));
+        // The browser says so before it answers, but the messages come one at a time.
+        for (let turn = 0; turn < 250 && !pages.has(target); turn += 1) await sleep(20);
+        const made = pages.get(target);
+        if (made === undefined) throw new Problem("the tab can't be used");
+        await inTime(made.ready);
+        return made.page;
+      } catch (error) {
+        proxy.giveBack(client, target);
+        throw error;
+      } finally { borrowing.delete(target); }
+    },
+    giveBack: async (page) => {
+      await pages.get(page.id)?.cleanUp();
+      proxy.giveBack(client, page.id);
+      // The next use has to find it gone.
+      for (let turn = 0; turn < 100 && !page.isClosed(); turn += 1) await sleep(20);
+    },
+    others: async () => await inTime(proxy.others(client)),
     lost: () => {
       state.gone = true;
       for (const { reject } of waiting.values()) reject(new Error("the browser is gone"));
       waiting.clear();
     },
-    leave: async () => { await proxy.leave(client); },
+    leave: async () => {
+      await Promise.all([...pages.values()].map(async ({ cleanUp }) => { await cleanUp(); }));
+      await proxy.leave(client);
+    },
   };
 };
 // It may work a moment later.
 class Later extends Error { constructor(message: string, readonly detail?: string) { super(message); this.name = "Later"; } }
 export const closedTab = "the tab was closed, maybe by the user";
-class Closed extends Problem { constructor() { super(closedTab); this.name = "Closed"; } }
+export const leftTab = "the tab shows a page of ArcMod's or of an extension now, which can't be used";
+export const detachedTab = "ArcMod ended the connection to the tab, which is still open. Try again";
+class Closed extends Problem { constructor(message = closedTab) { super(message); this.name = "Closed"; } }

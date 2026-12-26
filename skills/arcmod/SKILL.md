@@ -1,6 +1,6 @@
 ---
 name: arcmod
-description: Direct browser use. Use whenever the user says "direct browser use", "use my browser" or "arcmod". Uses web pages in the ArcMod browser the user already has open, with their logins, from the shell with the `arcmod` command. Use to open and read pages, fill in forms, click, pull data out of a page or take a picture of one, whenever a site needs the user's login or its scripts to run. The tabs are your own and stay in the background. The user's own tabs can't be reached.
+description: Direct browser use. Use whenever the user says "direct browser use", "use my browser" or "arcmod". Uses web pages in the ArcMod browser the user already has open, with their logins, from the shell with the `arcmod` command. Use to open and read pages, fill in forms, click, pull data out of a page or take a picture of one, whenever a site needs the user's login or its scripts to run. Your tabs stay in the background. Also use when the user means a tab they have open, such as "this page" or "the tab I'm looking at".
 allowed-tools: Bash(arcmod:*), Bash(arc:*)
 ---
 
@@ -31,6 +31,29 @@ arcmod close all
 8. **Close your tabs when you're done.** They also close when your session ends.
 
 Quote each step for the shell. A long list can come through a pipe, one step per line: `arcmod do t1 <<'EOF'`.
+
+## The user's own tabs
+
+Open a tab of your own unless the user means one of theirs: "this page", "the tab I have open", "my inbox over there".
+
+```sh
+arcmod here                               # the tab they're looking at, such as u1
+arcmod tabs --all                         # all of theirs, by window, and yours
+arcmod read u1
+arcmod do u1 'fill textbox "Subject" Hello'
+```
+
+- **Leave it as it was,** apart from what they asked for. Don't use `goto`, `back`, `reload` or `close` on it, or click a link
+  that leaves the page, unless that's what they want. What they've typed there could be lost. To follow a link, open its
+  address in a tab of your own.
+- **Don't look through their tabs** for something you weren't asked about.
+- References like `[a7]` hold until a minute after your last command there. Then read it again.
+- While you click or type, the page believes that the user is looking at it. `read` doesn't do that.
+- If a command says that the page asks the user something in a dialog, tell them. You can't answer it, and nothing else works
+  on that tab until they have. `close` can cause one too, if they've typed something there. Then `wait u1 --closed` ends with
+  their answer.
+- `shot` takes only what the tab shows now, without `--on` and `--full`.
+- `close all` closes only your own.
 
 ## When the user has to sign in
 

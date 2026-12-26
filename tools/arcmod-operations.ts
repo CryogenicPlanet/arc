@@ -9,7 +9,8 @@ export type Operation =
   | { readonly name: "script"; readonly tab: string | undefined; readonly code: string }
   | { readonly name: "wait"; readonly tab: string | undefined; readonly text: string | undefined; readonly gone: string | undefined; readonly url: string | undefined; readonly closed: boolean; readonly for: string | undefined }
   | { readonly name: "events"; readonly tab: string | undefined; readonly since: number | undefined; readonly for: string | undefined; readonly json: boolean }
-  | { readonly name: "tabs" }
+  | { readonly name: "tabs"; readonly all: boolean }
+  | { readonly name: "here" }
   | { readonly name: "windows" }
   | { readonly name: "close"; readonly tabs: readonly string[] }
   | { readonly name: "shot"; readonly tab: string | undefined; readonly full: boolean; readonly on: string | undefined };
@@ -23,7 +24,7 @@ interface Description {
   readonly mcp?: string | false;
   readonly fields: Readonly<Record<string, Field>>;
 }
-const tab: Field = { type: "string", about: "The tab, such as t1. Not needed when only one is open, or when a reference says which" };
+const tab: Field = { type: "string", about: "The tab, such as t1. Not needed when only one is open, or when a reference says which. One of the user's, such as u1, always has to be named" };
 export const longest = 12_000;
 // Codex gives up on a tool after a minute.
 export const mostOverMcp = "50s";
@@ -79,7 +80,12 @@ export const operations: Readonly<Record<Operation["name"], Description>> = {
       tab, since: { type: "integer", about: "Those after this number. 0 for all" }, for: { type: "string", about: "How long, such as 10m" }, json: { type: "boolean", about: "One JSON object for each line" },
     },
   },
-  tabs: { usage: "tabs", about: "List this session's tabs. The user's own tabs are never in it", readOnly: true, fields: {} },
+  tabs: {
+    usage: "tabs [--all]", readOnly: true,
+    about: "List this session's tabs. With all, also those the user has open, by window. Their names start with u, and the other commands take them. They stay the user's: use one if the user means it, and leave it as it was apart from what they asked for",
+    fields: { all: { type: "boolean", about: "Also the user's tabs" } },
+  },
+  here: { usage: "here", about: "Name the tab the user is looking at, such as u1, for when they say this page or this tab", readOnly: true, fields: {} },
   windows: { usage: "windows", about: "List the ArcMod windows and profiles a new tab can go to, for open. What's in the windows isn't shown", readOnly: true, fields: {} },
   close: {
     usage: "close <tab> [<tab> …] | close all", readOnly: false, about: "Close tabs of this session",
@@ -87,7 +93,7 @@ export const operations: Readonly<Record<Operation["name"], Description>> = {
   },
   shot: {
     usage: "shot [tab] [--on <reference>] [--full]", readOnly: true, about: "Take a picture of what a tab shows. Use read first: it's shorter, and it has the references",
-    fields: { tab, on: { type: "string", about: "Only this element, by its reference" }, full: { type: "boolean", about: "The whole page, not only the visible part" } },
+    fields: { tab, on: { type: "string", about: "Only this element, by its reference. Not in a tab of the user's" }, full: { type: "boolean", about: "The whole page, not only the visible part. Not in a tab of the user's" } },
   },
 };
 export const isOperation = (name: unknown): name is Operation["name"] => typeof name === "string" && Object.hasOwn(operations, name);
@@ -132,7 +138,8 @@ export const decode = (name: unknown, given: unknown): Operation | string => {
       if (wait.text === undefined && wait.gone === undefined && wait.url === undefined && !wait.closed) return `Say what to wait for: a text, gone, url or closed. Usage: arcmod ${operations.wait.usage}`;
       return wait;
     }
-    case "tabs":
+    case "tabs": return { name, all: input.all === true };
+    case "here":
     case "windows": return { name };
     case "close": return { name, tabs: strings("tabs") };
     case "shot": return { name, tab: string("tab"), full: input.full === true, on: string("on") };
@@ -226,7 +233,7 @@ const readWords = async ([name = "", ...words]: readonly string[], input: () => 
   if (name === "tabs" || name === "windows") return plain.length === 0 ? decode(name, options) : `${name} takes nothing else.`;
   if (name === "close") return decode(name, { tabs: plain });
   if (name === "open") return plain.length > 1 ? `open takes one address. Usage: arcmod ${usage}` : decode(name, { ...options, ...(plain[0] === undefined ? {} : { url: plain[0] }) });
-  if (/^t\d+$/.test(plain[0] ?? "")) options.tab ??= plain.shift();
+  if (/^[tu]\d+$/.test(plain[0] ?? "")) options.tab ??= plain.shift();
   if (name === "wait") {
     const [text, another] = plain;
     if (another !== undefined) return `wait takes one text. Put it in quotes: arcmod wait '${plain.join(" ")}'`;

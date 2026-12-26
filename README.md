@@ -206,7 +206,8 @@ in your own ArcMod, so it can work on pages that need your logins:
    [Always allow an agent](#always-allow-an-agent) first.
 
 Claude sees only the tabs it opened. They open in the background, so the tab you're looking at stays put, and they
-close when the session ends. Claude can't list, read, or close your tabs, and other Claude sessions can't touch its tabs.
+close when the session ends. With these tools, Claude can't list, read, or close your tabs, and other Claude sessions
+can't touch its tabs with theirs. [The `arcmod` command](#the-arcmod-command-in-the-arcmod-you-already-have-open) can.
 
 > [!WARNING]
 > Claude's tabs have *your* logins. In them it can open any site you're signed in to, read what's there, and act as you:
@@ -259,8 +260,8 @@ A few things work differently from a browser of Claude's own:
 
 ### The `arcmod` command, in the ArcMod you already have open
 
-`arcmod` does the same as Playwright's tools above with a few short commands. It works for any agent with a shell, and
-over MCP. A page comes back as an outline, and an action tells what changed on the page:
+`arcmod` does the same as Playwright's tools above with a few short commands, and can also use the tabs you have open. It
+works for any agent with a shell, and over MCP. A page comes back as an outline, and an action tells what changed on the page:
 
 ```console
 $ arcmod open example.com/orders --read
@@ -276,12 +277,39 @@ $ arcmod wait t1 --url 'https://shop.example/orders*' --for 10m
 $ arcmod events --since 12
 ```
 
+By default an agent opens tabs of its own, in the background. If you say "this page" or "the tab with my inbox", it can
+use yours:
+
+```console
+$ arcmod here
+u1 is on screen, a tab of the user's.
+$ arcmod tabs --all
+$ arcmod read u1
+```
+
+> [!WARNING]
+> **Allow** gives an agent your whole browser through `arcmod`: the titles and addresses of all your open tabs, also the
+> incognito ones, and everything in them. It can read them, click and type in them, load another page there and close them,
+> signed in as you. Its instructions are to leave your tabs alone unless you mean one, but nothing enforces that.
+
+What ArcMod does enforce for your tabs:
+
+- Your tabs stay yours. When the session ends, the connection breaks off or the agent runs `close all`, only the agent's
+  own tabs close. One of yours closes, reloads or shows another page only through a command that names it and says so, or
+  through something the agent clicks or runs in it.
+- Nobody is connected to a tab until a command names it, and the connection ends a minute after the last one. Your tab
+  doesn't come to the front, and its size, zoom and pop-ups stay as they are.
+- Questions from a page of yours are yours to answer. If you've typed something in a page and it asks before closing, it also
+  asks you when an agent closes it. The agent only hears that you're being asked, and what became of the tab.
+- While an agent clicks, types or takes a picture in a tab of yours, the page believes that you're looking at it. A chat
+  could mark messages as read. Reading alone doesn't do that.
+- Pages of ArcMod itself, such as `chrome://settings`, pages of extensions, and tabs that ArcMod hasn't loaded can't be used.
+
 A tab opens in the window you used last. `arcmod windows` lists the others, for `open --window w2` and
 `open --profile Work`. `open --incognito` opens an incognito window for the agent, behind what
 you're doing. You can watch it and sign in there. All incognito windows share their logins, so it also has those of the
 ones you have open. With `--headless` there's no window, and the session is the agent's own and always signed out. To let
-the agent work in an incognito window of yours, tell it to use that one: `open --incognito --window w3`. It can't see the
-tabs you already have in it.
+the agent work in an incognito window of yours, tell it to use that one: `open --incognito --window w3`.
 
 ArcMod brings the command along. At each launch it makes sure that `arcmod` is in a folder of commands that your login
 shell uses: `/usr/local/bin`, `/opt/homebrew/bin` or `~/.local/bin`, the first that it can change. If there's none,
@@ -314,8 +342,8 @@ codex mcp add arcmod -- arcmod mcp
 
 ArcMod asks **Allow remote debugging?** the first time an agent opens a page, once per agent session. A small process
 holds that connection until the agent ends, then closes its tabs. Only programs that the agent itself started can use it, which includes scripts of a project that it runs.
-Everything [above](#playwright-in-the-arcmod-you-already-have-open) about what an agent can and can't reach, and the
-warning, holds here too. The process and the design are described in [arcmod-command.md](notes/arcmod-command.md).
+What's said [above](#playwright-in-the-arcmod-you-already-have-open) about the agent's own tabs holds here too: cookies,
+the clipboard, uploads, dialogs and pop-ups. The process and the design are described in [arcmod-command.md](notes/arcmod-command.md).
 
 ### A browser of their own, with ArcMod's MCP server
 
@@ -352,15 +380,18 @@ If ArcMod won't quit, look for a question left open on a window. When a tool ans
 
 ### Always allow an agent
 
-When Claude Code or Codex is the one connecting, the question says which, and has a third button: **Always Allow Claude
-Code** or **Always Allow Codex**. After that, that one connects without a question, also after you restart ArcMod or your
-Mac. Each is a choice of its own: allowing one never allows the other.
+When Claude Code, Codex or `arcmod` is the one connecting, the question says which, and has a third button: **Always Allow
+Claude Code**, **Always Allow Codex** or **Always Allow arcmod**. After that, that one connects without a question, also
+after you restart ArcMod or your Mac. Each is a choice of its own: allowing one never allows another. So if you always allow
+Claude Code, you're still asked once for `arcmod`, also when Claude Code runs it.
 
 > [!WARNING]
-> "Always" means every session of that app from then on, in any project, and every program or script it runs. All of them
-> can use everything you're signed in to, without asking you: read your mail, send messages, buy things. ArcMod can't see
-> which tool is connecting. Playwright's tools and `arcmod` keep to their own tabs by themselves, but
-> chrome-devtools-mcp, or any script Claude writes, gets the whole browser: all your tabs, cookies and saved data.
+> **Always Allow arcmod** is for every program on this Mac that uses `arcmod`, until you remove it in **Settings → ArcMod**.
+> They can then use everything you're signed in to, without asking: read your mail, send messages, buy things.
+>
+> For Claude Code and Codex, "always" means every session of that app from then on, in any project, and every program or
+> script it runs except `arcmod`. ArcMod can't see which tool is connecting. Playwright's tools keep to their own tabs by
+> themselves. chrome-devtools-mcp, or any script Claude writes, gets the whole browser: all your tabs, cookies and saved data.
 
 ArcMod doesn't show when something is connected: Chrome's bar about it doesn't appear in Arc's windows. So after **Always
 Allow**, nothing on screen tells you that an agent is using your browser.
@@ -369,12 +400,12 @@ To take it back, choose **Remove** in **Settings → ArcMod**. That also disconn
 as that app's. One that you allowed without the app's name in the question stays until its program or ArcMod quits.
 
 ArcMod recognizes the app by its maker's signature on the program that's running, not by its name. Codex is the
-command-line program, also when the ChatGPT app runs it. If Claude Code starts Codex, or the other way round, the nearest
-one counts: a browser tool that Codex started is asked about as Codex.
+command-line program, also when the ChatGPT app runs it. `arcmod` is the program inside your ArcMod. If Claude Code
+starts Codex, or the other way round, the nearest one counts: a browser tool that Codex started is asked about as Codex.
 
 ArcMod asks as before, without the third button, if:
 
-- the program wasn't started by Claude Code or Codex, or has outlived the session that started it
+- the program isn't `arcmod`, and wasn't started by Claude Code or Codex or has outlived the session that started it
 - it can't tell for certain, for example because the program has already quit
 - an update replaced or deleted the agent's program, or one in between such as Node, while the session was running. The
   question then says "An external app". Start a new session to be recognized again
@@ -382,8 +413,8 @@ ArcMod asks as before, without the third button, if:
 If your Keychain is locked, or you refused ArcMod's request to use it, ArcMod can't check who is always allowed, so it
 treats nobody as allowed. The question still names the app, but has no **Always Allow** button.
 
-It isn't a lock against harmful software on your Mac. A program that runs under your account can start Claude Code or
-Codex itself and connect that way. Without **Always Allow**, you'd at least see a question.
+It isn't a lock against harmful software on your Mac. A program that runs under your account can start Claude Code,
+Codex or `arcmod` itself and connect that way. Without **Always Allow**, you'd at least see a question.
 
 ### Turning it off
 

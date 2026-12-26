@@ -108,6 +108,8 @@ export interface TabEvent {
   readonly by?: "you" | "other";
   readonly page?: { readonly title?: string; readonly url?: string; readonly says?: string };
 }
+// The person's own tabs have names of another kind, so that no command takes one for the agent's.
+export const isYours = (name: string): boolean => /^u\d+$/.test(name);
 export interface EventLog {
   readonly add: (event: Omit<TabEvent, "number" | "at">) => void;
   readonly latest: () => number;
@@ -152,12 +154,14 @@ export const follow = async (log: EventLog, { tab, since, limit }: { readonly ta
   // Only a lost file of numbers (createNumbers) can lead to this.
   const isOld = since !== undefined && since > log.latest();
   const place = { at: isOld ? 0 : since ?? log.latest() };
+  // One of the user's tabs has to be named.
+  const isWanted = ({ tabs }: TabEvent): boolean => tab === undefined ? !tabs.some(isYours) : tabs.includes(tab);
   try {
     for (const lines: Json[] = isOld ? [{ restarted: true }] : []; !state.isOver;) {
       const { events, oldest } = log.after(place.at);
       const next = log.next();
       if (oldest > place.at + 1) lines.push({ missing: { from: place.at + 1, to: oldest - 1 } });
-      for (const event of events) if (tab === undefined || event.tabs.includes(tab)) lines.push({ ...event });
+      for (const event of events) if (isWanted(event)) lines.push({ ...event });
       place.at = Math.max(place.at, oldest - 1, events.at(-1)?.number ?? 0);
       if (lines.length > 0 && !await send(lines.splice(0))) return;
       // Nothing more comes from a tab that's gone.
