@@ -3416,51 +3416,21 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
   }));
   // Chromium drops input for a page that isn't drawn, and answers "done". These are the steps, and what the page has then.
   const inputs = [['click button "Go"', "out.textContent.includes('clicked')"], ['type textbox "Typed" a', "document.querySelector('[aria-label=Typed]').value.includes('a')"], ["press b", "document.querySelector('[aria-label=Typed]').value.includes('b')"], ['fill textbox "Filled" Ada', "document.querySelector('[aria-label=Filled]').value === 'Ada'"]] as const;
-  const tryInputs = async (name: string, onReady: () => Promise<unknown> = async () => {}): Promise<readonly { readonly step: string; readonly isDone: boolean; readonly arrived: boolean; readonly text: string }[]> => {
-    await say(one, "script", name, `document.body.innerHTML = ${JSON.stringify(`<button onclick="out.textContent+=' clicked'">Go</button><input aria-label=Typed><input aria-label=Filled><p id=out></p>`)}`);
+  const tryInputs = async (agent: TestAgent, name: string, onReady: () => Promise<unknown> = async () => {}): Promise<readonly { readonly step: string; readonly isDone: boolean; readonly arrived: boolean; readonly text: string }[]> => {
+    await say(agent, "script", name, `document.body.innerHTML = ${JSON.stringify(`<button onclick="out.textContent+=' clicked'">Go</button><input aria-label=Typed><input aria-label=Filled><p id=out></p>`)}`);
     await onReady();
     const all = [];
     for (const [step, sign] of inputs) {
-      const { code, said } = await one.run(["do", name, step]);
-      const arrived = /\btrue\b/.test(await say(one, "script", name, sign));
+      const { code, said } = await agent.run(["do", name, step]);
+      const arrived = /\btrue\b/.test(await say(agent, "script", name, sign));
       all.push({ step, isDone: code === 0, arrived, text: `${step} ${code === 0 ? "was done" : `failed (${said.split("\n")[0]?.slice(0, 200)})`} and ${arrived ? "arrived" : "didn't arrive"}` });
     }
     return all;
   };
-  report(await watch("arcmod: a click or a key in a window that shows no page arrives, or is reported by an engine that drops it", async () => {
-    // Later engines give such a tab a size.
-    const drops = engineId() === "4C4C44EF-5555-3144-A1CC-F92E9DC8BFD3";
-    const before = await browserWindows();
-    await probe({ do: "press", item: "File > New Window" });
-    if (await waitFor(async () => await browserWindows() === before + 1 ? true : undefined, 8) === undefined) return "the check has no second window";
-    await Bun.sleep(1000);
-    const look = async (): Promise<string | undefined> => {
-      const opened = await say(one, "open", `${site.url}/form?undrawn`);
-      const name = /Opened (t\d+)/.exec(opened)?.[1];
-      if (name === undefined) return `open answered ${opened.slice(0, 300)}`;
-      const places = await Promise.all((await pages()).map(async ({ id, url }) => ({ url, window: (await observer.send("Browser.getWindowForTarget", { targetId: id })).windowId })));
-      const place = places.find(({ url }) => url.includes("?undrawn"))?.window;
-      const beside = places.filter(({ url, window }) => window === place && !url.includes("?undrawn"));
-      if (place === undefined || beside.length > 0) return `the tab isn't alone in its window, so this proves nothing: ${JSON.stringify(places)}`;
-      const size = (await say(one, "script", name, "innerWidth + 'x' + innerHeight")).replace(/\s+/g, " ");
-      const all = await tryInputs(name);
-      await say(one, "close", name);
-      const told = `at ${size.slice(0, 80)}: ${all.map(({ text }) => text).join("; ")}`;
-      console.log(`    in a window without a page, ${told}`);
-      if (all.some(({ isDone, arrived }) => isDone !== arrived)) return `the answer isn't what happened, ${told}`;
-      if (drops) return all[0]?.arrived === false ? undefined : `this engine drops the click, so this proves nothing, ${told}`;
-      return all.every(({ arrived }) => arrived) ? undefined : `with this engine every step has to arrive, ${told}`;
-    };
-    const wrong = await look().catch(String);
-    const front = await tell("get URL of active tab of front window").catch(() => "");
-    if (front.endsWith("?yours")) return wrong ?? "the second window isn't in front, so it can't be closed";
-    await tell("close front window");
-    return await waitFor(async () => await browserWindows() === before && await disturbed() === undefined ? true : undefined, 8) === undefined ? `${wrong ?? ""} afterwards, ${await disturbed() ?? "the second window is still there"}` : wrong;
-  }));
   report(await watch("arcmod: a click or a key that the browser drops isn't reported as done", async () => {
     const name = /Opened (t\d+)/.exec(await say(one, "open", `${site.url}/form?dropped`))?.[1] ?? "none";
     const { sessionId } = await observer.send("Target.attachToTarget", { targetId: (await pages()).find(({ url }) => url.includes("?dropped"))?.id ?? "", flatten: true });
-    const all = await tryInputs(name, async () => await observer.send("Input.setIgnoreInputEvents", { ignore: true }, String(sessionId)));
+    const all = await tryInputs(one, name, async () => await observer.send("Input.setIgnoreInputEvents", { ignore: true }, String(sessionId)));
     await observer.send("Target.detachFromTarget", { sessionId: String(sessionId) });
     await say(one, "close", name);
     // Text that fill sends isn't a key, and gets through this.
@@ -3498,7 +3468,7 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
   }));
   report(await watch("arcmod: pop-ups, scripts, pictures and uploads", async () => {
     const popped = await say(one, "do", "t1", 'click link "Pop up"', "wait 1s");
-    if (!popped.includes("It opened t2") || !popped.includes("?popup")) return `the pop-up answered ${popped.slice(0, 400)}`;
+    if (!/It opened t\d/.test(popped) || !popped.includes("?popup")) return `the pop-up answered ${popped.slice(0, 400)}`;
     const answer = await say(one, "script", "t1", "return [...document.querySelectorAll('button')].length");
     if (!/\n5\n/.test(answer)) return `the script answered ${answer.slice(0, 200)}`;
     const picture = (await say(one, "shot", "t1")).trim().split("\n").at(-1) ?? "";
@@ -3765,7 +3735,7 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
       const wrong = await isNamed(`in a split with ?${query} in front`, query);
       if (wrong !== undefined) return wrong;
       seen.push(query);
-      await probe({ do: "focus", window: "Arc.BrowserWindow", type: "page" });
+      await probe({ do: "focus", window: "Arc.BrowserWindow", type: "other page" });
       await Bun.sleep(500);
     }
     await close("right");
@@ -3775,7 +3745,7 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     return seen.toSorted().join(" ") === "left right" ? undefined : `only ${seen.join(" and ")} had the focus in the split, so this proves less than it says`;
   }));
   report(await watch("arcmod: a picture of the tab you're looking at changes nothing in it", async () => {
-    await asYou("?yours", `window.log = []; document.body.insertAdjacentHTML("beforeend", "<div id=inner style='position:fixed;left:0;top:0;width:60px;height:40px;overflow:auto'><p style='height:900px'>Row</p><button>Below</button></div>");
+    await asYou("?yours", `window.log = []; document.body.insertAdjacentHTML("beforeend", "<div id=inner style='position:fixed;left:0;top:0;width:60px;height:40px;overflow:auto'><p style='height:900px;background:linear-gradient(red,blue)'>Row</p><button>Below</button></div>");
       inner.scrollTop = 300; setTimeout(() => { for (const type of ["resize", "scroll"]) addEventListener(type, () => { log.push(type); }, true); visualViewport.addEventListener("resize", () => { log.push("zoom"); }); }, 200); 1`);
     await Bun.sleep(500);
     const now = "[innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY, inner.scrollTop, document.hidden].join(' ')";
@@ -3823,7 +3793,7 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     if (again.code !== 1 || !again.said.includes("the page asks the user in a dialog")) return `the second close answered ${again.said.slice(0, 400)}`;
     const agreeing = one.run(["wait", name, "--closed"]);
     await Bun.sleep(1500);
-    const wrong = await answerPage("", "Leave");
+    const wrong = await answerPage("", "OK");
     if (wrong !== undefined) return wrong;
     const agreed = await agreeing;
     if (agreed.code !== 0 || !agreed.said.includes(`${name} is closed`)) return `after you said yes, wait answered ${agreed.said.slice(0, 400)}`;
@@ -4075,6 +4045,28 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
   }));
   two.child.kill("SIGKILL");
   observer.close();
+  await startWithRemoteDebugging();
+  const four = startAgent(folder, command);
+  report(await watch("arcmod: a click or a key in a window that shows no page arrives, or is reported by an engine that drops it", async () => {
+    // Later engines give such a tab a size.
+    const drops = engineId() === "4C4C44EF-5555-3144-A1CC-F92E9DC8BFD3";
+    const opening = say(four, "open", `${site.url}/form?undrawn`);
+    const wrong = await answerRemoteDebugging("Allow");
+    if (wrong !== undefined) return wrong;
+    const opened = await opening;
+    const name = /Opened (t\d+)/.exec(opened)?.[1];
+    if (name === undefined) return `open answered ${opened.slice(0, 300)}`;
+    const listed = await say(four, "tabs", "--all");
+    if (await browserWindows() !== 1 || !listed.includes("?undrawn") || /\bu\d+\b/.test(listed)) return `it isn't the only tab in a window, so this proves nothing: ${listed.slice(0, 400)}`;
+    const size = (await say(four, "script", name, "innerWidth + 'x' + innerHeight")).replace(/\s+/g, " ");
+    const all = await tryInputs(four, name);
+    const told = `at ${size.slice(0, 120)}: ${all.map(({ text }) => text).join("; ")}`;
+    console.log(`    in a window without a page, ${told}`);
+    if (all.some(({ isDone, arrived }) => isDone !== arrived)) return `the answer isn't what happened, ${told}`;
+    if (drops) return all[0]?.arrived === false ? undefined : `this engine drops the click, so this proves nothing, ${told}`;
+    return all.every(({ arrived }) => arrived) ? undefined : `with this engine every step has to arrive, ${told}`;
+  }));
+  four.child.kill("SIGKILL");
   await startWithRemoteDebugging(async () => { await withPlaces(site); });
   const three = startAgent(folder, command);
   report(await watch("arcmod: closing a favorite or a pinned tab leaves it in the sidebar, also after a restart", async () => {

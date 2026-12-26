@@ -798,10 +798,11 @@ static NSDictionary *answer(NSDictionary *request) {
   if ([action isEqual:@"browserState"]) return @{@"page": browserState(pageWithAddress(request[@"address"])), @"copy": browserState(copies.lastObject)};
   if ([action isEqual:@"focus"]) {
     if (!focusWindow(request[@"window"] ?: @"Arc.BrowserWindow")) return @{@"focused": @NO};
-    // With `type`, also puts the keyboard in the window's page, or in its text field with all of its text selected.
+    // With `type`, also puts the keyboard in the window's page ("other page": in the one of a split that doesn't have it), or
+    // in its text field with all of its text selected.
     NSString *type = request[@"type"];
     if (!type) return @{@"focused": @YES};
-    NSView *view = [type isEqual:@"text"] ? textField(focusedWindow) : shownView(focusedWindow.contentView, ^BOOL(NSView *page) { return [NSStringFromClass(page.class) isEqual:@"RenderWidgetHostViewCocoa"]; });
+    NSView *view = [type isEqual:@"text"] ? textField(focusedWindow) : shownView(focusedWindow.contentView, ^BOOL(NSView *page) { return [NSStringFromClass(page.class) isEqual:@"RenderWidgetHostViewCocoa"] && !([type isEqual:@"other page"] && page == focusedWindow.firstResponder); });
     BOOL took = view && [focusedWindow makeFirstResponder:view];
     if (took && [type isEqual:@"text"]) [NSApp sendAction:@selector(selectAll:) to:focusedWindow.firstResponder from:nil];
     id answers = [NSApp targetForAction:NSSelectorFromString(@"copyAction:") to:nil from:nil];
