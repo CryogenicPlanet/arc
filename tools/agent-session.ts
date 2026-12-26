@@ -1,5 +1,3 @@
-import { dlopen } from "bun:ffi";
-
 // Session identity is deliberately independent of the selected Arc window or Space.
 export const agentSlugPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
@@ -16,29 +14,6 @@ export interface SessionIdentity {
   readonly displayName: string;
   readonly agent: string | undefined;
 }
-
-// Settings → ArcMod → Agent browser tools (on unless turned off): whether tools/agent-mcp.ts may open sessions. Asks
-// macOS directly, because a connected session looks twice a second.
-export const agentToolsEnabled = (bundleId = "company.thebrowser.Browser.mod"): boolean => {
-  const { symbols: preferences, close } = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", {
-    CFStringCreateWithCString: { args: ["ptr", "ptr", "u32"], returns: "ptr" },
-    CFPreferencesAppSynchronize: { args: ["ptr"], returns: "bool" },
-    CFPreferencesGetAppBooleanValue: { args: ["ptr", "ptr", "ptr"], returns: "bool" },
-    CFRelease: { args: ["ptr"], returns: "void" },
-  });
-  const utf8 = 0x0800_0100;
-  const [app, key] = [bundleId, "ArcModAgentToolsEnabled"].map((name) => preferences.CFStringCreateWithCString(null, Buffer.from(`${name}\0`), utf8));
-  const found = new Uint8Array(1);
-  try {
-    if (app === undefined || key === undefined || app === null || key === null) throw new Error("macOS didn't give its settings");
-    preferences.CFPreferencesAppSynchronize(app);
-    const value = preferences.CFPreferencesGetAppBooleanValue(key, app, found);
-    return found[0] === 0 || value;
-  } finally {
-    for (const name of [app, key]) if (name !== undefined && name !== null) preferences.CFRelease(name);
-    close();
-  }
-};
 
 // A build someone tries next to their everyday ArcMod. It can hold real sessions: its own data folder, and the Keychain.
 export const previewIdentity: SessionIdentity = {
@@ -66,6 +41,13 @@ export const sessionIdentity = (validation = false, agent?: string): SessionIden
     displayName: validation ? "Arc Mod Test" : "ArcMod",
     agent: undefined,
   };
+};
+
+// The build with this bundle id.
+export const identityOf = (bundleId: string): SessionIdentity | undefined => {
+  const slug = bundleId.startsWith("company.thebrowser.Browser.mod.agent.") ? bundleId.slice("company.thebrowser.Browser.mod.agent.".length) : undefined;
+  if (slug !== undefined) return agentSlugPattern.test(slug) && slug.length <= 32 ? sessionIdentity(false, slug) : undefined;
+  return [sessionIdentity(), sessionIdentity(true), previewIdentity].find((identity) => identity.bundleId === bundleId);
 };
 
 export interface BuildOptions {

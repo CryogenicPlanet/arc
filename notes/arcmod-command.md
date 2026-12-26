@@ -1,7 +1,7 @@
 # The arcmod command
 
 One way for agents to use the ArcMod a person has open, as a command and as an MCP server. Step 1, pages, is built
-(2026-12-23). Step 2 is a visible sign that an agent is working, and finer permissions. Step 3 is the sidebar, Spaces
+(2026-12-23), and since 2026-12-25 ArcMod has the command inside, as a small native program. Step 2 is a visible sign that an agent is working, and finer permissions. Step 3 is the sidebar, Spaces
 and split views.
 
 ## What Ardia does well, and what we took
@@ -27,12 +27,12 @@ From reading Ardia's command and skill file (Apache 2.0). Ideas only: no code wa
 
 ```
 arcmod open …   ─┐                       ┌ one per agent session ┐
-arcmod do …     ─┼─ private Unix socket ─┤ holder: Playwright →  ├─ one allowed connection ─ ArcMod
+arcmod do …     ─┼─ private Unix socket ─┤ holder: page driver → ├─ one allowed connection ─ ArcMod
 arcmod mcp      ─┘                       └ tools/tab-proxy.ts    ┘
 ```
 
 - **The holder.** Each command is a new process, but the person allows a connection only once. So the first command
-  starts a holder (`arcmod.ts --hold`), which connects, does the work and answers the later commands. It looks three
+  starts a holder (`arcmod --hold`), which connects, does the work and answers the later commands. It looks three
   times a second whether the agent is still there. When it's gone, also by `kill -9`, the holder closes its tabs and ends.
 - **Which session.** The nearest `claude` or `codex` above the command, or else the nearest program that isn't a shell.
   Codex runs several conversations in one process, so its `CODEX_THREAD_ID` counts too. An MCP server is a session of
@@ -42,8 +42,8 @@ arcmod mcp      ─┘                       └ tools/tab-proxy.ts    ┘
   (`LOCAL_PEERPID`) and only answers if the nearest agent above it is the one the connection belongs to. An agent that
   another agent started, or that runs in the same terminal, has to ask the person itself.
 - **The proxy is the same one** as for Playwright's MCP server, with the same refusals and the same setting. There's no
-  port and no secret this time: Playwright runs in the holder and talks to the proxy directly. No code of the agent's
-  runs in the holder.
+  port and no secret this time: the page driver runs in the holder and talks to the proxy directly. No code of the
+  agent's runs in the holder.
 - **Uploads** come from the folder the agent's process is in, which macOS tells, not from the folder of the command, which
   the agent could change.
 - **When ArcMod quits or a tab is closed** in the middle of a command, the command ends within a few seconds, says which
@@ -53,7 +53,45 @@ arcmod mcp      ─┘                       └ tools/tab-proxy.ts    ┘
   characters go, and so does everything after 200,000 characters.
 
 `tools/arcmod-operations.ts` lists the commands once, for the command line, MCP and the help. `arcmod-pages.ts` does the
-work, `arcmod-text.ts` shapes what the agent reads and `arcmod-session.ts` finds the holder.
+work, `page-driver.ts` clicks and reads, `arcmod-text.ts` shapes what the agent reads and `arcmod-session.ts` finds the
+holder.
+
+## A program of its own
+
+Until 2026-12-25 the command needed Bun, this repository and Playwright. A program with Bun inside is over 60 MB. The one
+in `ArcMod.app/Contents/Helpers/arcmod` has 5 MB, or 2 MB in the download, and needs nothing else.
+
+- **[scriptc](https://scriptc.dev) compiles it** from the same TypeScript. There's no JavaScript engine in it, so
+  nothing it reads can become code of its own. What scriptc has no functions for is in `tools/arcmod-native/system.c`:
+  who's at the other end of a socket, a lock, ArcMod's setting, and the user's folders as the account has them.
+  `tools/arcmod-bun.ts` does the same on Bun, for this repository's `tools/arcmod.sh`.
+- **`tools/page-driver.ts` replaces Playwright.** scriptc can't compile Playwright. But the hard part of Playwright, how it
+  reads a page, finds an element and checks that a click would arrive, is a script that runs in the page. The build takes
+  that script out of `playwright-core` unchanged and fails if it isn't where it was. Our driver finds the frames, waits,
+  and sends mouse and key events over the tab proxy.
+- **scriptc is young.** In the whole program, `const [only, another] = map.values()` threw when the map had one entry,
+  and the same code in a smaller program didn't. So the live checks run the program that's in the app. A build with
+  `--optimization dev` in place of `--strip`, started with `SCRIPTC_CONVERSION_TRACE=1`, names the line.
+- **Nothing from outside changes what runs.** It has no flags for tests, reads no settings files, empties its environment
+  except for Codex's conversation number, and closes every file that whoever started it left open. It works only from
+  inside an ArcMod, and only with that one: a test build's command can't reach the everyday ArcMod.
+- **It's signed with the hardened runtime,** without exceptions, so that macOS doesn't load another program's library into
+  it. Arc Engine can then recognize it.
+- **After an update of ArcMod** an older holder keeps working while it's connected. Once it isn't, the next command
+  replaces it.
+- **The links** are made by ArcMod itself (`mods/local/CommandLinks.m`). It replaces only links to an ArcMod's command, and
+  the script that README.md had people make by hand before.
+
+What it does differently from Playwright, from 128 commands on the same pages (shadow DOM, frames of other sites, covered,
+moving and disabled elements, slow pages, dialogs, uploads):
+
+- Clicks in a frame of another site land where they should, also if the frame has a wide border or is scaled. With
+  Playwright, some of those hit something else, or nothing, without a word. If a click doesn't arrive in its frame, the
+  command now says so.
+- Errors name the reason (`that option is disabled`, `there is no key "Nokey"`) where some said that nothing on the page
+  fits. Playwright's log of its tries is gone.
+- `back` with no page to go back to is an error. It used to do nothing.
+- A script that returns something that isn't JSON, such as `window`, is an error. An element comes back as `{}`.
 
 ## Known limits
 
@@ -64,13 +102,12 @@ work, `arcmod-text.ts` shapes what the agent reads and `arcmod-session.ts` finds
 - Two conversations of one Codex process are told apart by a number they pass along. One that lies about it on purpose
   can reach the other's holder. Subagents of one Claude Code session share its tabs.
 - If the holder itself is killed, its tabs stay open.
-- After `back`, ArcMod can bring a page back just as it was. Playwright forgets the page's frames then and isn't told about
-  them again, so the outline says that their content is missing. `goto` with the page's address loads it anew.
+- After `back`, ArcMod can bring a page back just as it was. The driver isn't told about the page's frames then, so the outline says that their content is missing. `goto` with the page's address loads it anew.
 - Outlines, changes and errors only say that a password field is filled in. That covers fields of the type `password`, and
   those that say they're for one while the page shows it. A script can still read them, and a page can write a password
   somewhere else.
 - Codex's sandbox may stop commands from reaching the socket. Not tried. The MCP server runs outside the sandbox.
-- After `git pull`, a running holder keeps the old code until its session ends.
+- After `git pull`, a holder that `tools/arcmod.sh` started keeps the old code until its session ends.
 - A program that runs detached (`nohup … &`, then the shell ends) has no agent above it, and is refused.
 
 ## Tested

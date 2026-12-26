@@ -13,13 +13,15 @@ afterEach(() => { folders.splice(0).forEach((folder) => { rmSync(folder, { recur
 const passed: readonly Result[] = [{ name: "a", outcome: "pass", detail: "" }];
 const broken: readonly Result[] = [{ name: "a", outcome: "wrong", detail: "blank" }];
 
+// Also lines that bun.lock could have.
+const lock = (version: string): string => `    "playwright-core": ["${version}"]\n    "@scriptc/cli-darwin-arm64": ["one"]`;
 // A checkout of a release, on a Mac that has never run the live tests and has no ArcMod.
 const checkout = () => {
   const root = mkdtempSync(join(tmpdir(), "arcmod-gate-test-"));
   folders.push(root);
-  ["mods/hello", "mods/local", "mods/import", "resources", "tools", "site"].forEach((folder) => { mkdirSync(join(root, folder), { recursive: true }); });
+  ["mods/hello", "mods/local", "mods/import", "resources", "tools/arcmod-native", "site", "skills/arcmod"].forEach((folder) => { mkdirSync(join(root, folder), { recursive: true }); });
   const write = (file: string, text: string): void => { writeFileSync(join(root, file), text); };
-  namedAppFiles.forEach((file) => { write(file, "one"); });
+  namedAppFiles.forEach((file) => { write(file, lock("one")); });
   write("mods/hello/ArcMod.m", "one");
   write("mods/import/ImportWindow.swift", "one");
   write("mods/local/Launch.test.m", "test");
@@ -78,11 +80,15 @@ test("a check that macOS kept from starting doesn't fail a run, but stays in its
 test("every kind of file that ends up in the app counts", () => {
   const { write, refusal } = checkout();
   for (const file of [...namedAppFiles, "mods/hello/ArcMod.m", "mods/import/ImportWindow.swift"]) {
-    write(file, "two");
+    write(file, lock("two"));
     expect(refusal()).toBeDefined();
-    write(file, "one");
+    write(file, file.includes("mods/hello") || file.includes("mods/import") ? "one" : lock("one"));
     expect(refusal()).toBeUndefined();
   }
+  write("bun.lock", `${lock("one")}\n    "oxlint": ["another"]`);
+  expect(refusal()).toBeUndefined();
+  write("bun.lock", '    "playwright-core": ["one"]');
+  expect(refusal).toThrow("both playwright-core and scriptc");
 });
 
 // So a new file isn't left out: whatever the build loads is in the hash, or is named here with a reason.

@@ -22,3 +22,25 @@ refused license is recognized follow Cra (https://github.com/crabrowser/cra; `Pr
 > WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 > COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 > OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## Playwright
+
+`tools/playwright-parts.ts` takes the script that Playwright runs in pages, its way of preparing a page for a picture and
+its tables of keys out of the `playwright-core` package, and puts them in the arcmod command inside ArcMod.
+`tools/page-kit.js` calls that script, and `tools/page-driver.ts` follows how Playwright drives Chromium. Playwright
+(https://github.com/microsoft/playwright) is licensed under the Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0). Its notice:
+
+> Playwright
+> Copyright (c) Microsoft Corporation
+>
+> This software contains code derived from the Puppeteer project (https://github.com/puppeteer/puppeteer),
+> available under the Apache 2.0 license (https://github.com/puppeteer/puppeteer/blob/master/LICENSE).
+
+## scriptc
+
+The arcmod command inside ArcMod is compiled with scriptc (https://github.com/vercel-labs/scriptc), and its runtime is
+part of the program. Both are licensed under the Apache License 2.0. The runtime contains other projects' code, among
+them QuickJS-ng, ICU, Ryu and parts of V8.
+
+ArcMod.app has the full license texts of both, and of what they contain, in `Contents/Resources/arcmod-licenses`.

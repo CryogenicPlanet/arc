@@ -15,7 +15,7 @@ export type Window = { readonly class: string; readonly title: string; readonly 
 export type MenuItem = { readonly path: string; readonly enabled: boolean };
 export type Target = { readonly id: string; readonly type: string; readonly url: string; readonly webSocketDebuggerUrl: string };
 
-const app = finalApp("ArcModValidation");
+export const app = finalApp("ArcModValidation");
 const executable = join(app, "Contents/MacOS/Arc");
 export const bundleId = "company.thebrowser.Browser.mod.validation";
 const data = join(homedir(), "Library/Application Support/ArcModValidation");

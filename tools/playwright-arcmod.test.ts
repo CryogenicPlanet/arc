@@ -6,12 +6,13 @@ import { dirname, join } from "node:path";
 import { openPatiently } from "./patient-websocket";
 import { ConnectProblem, checkedCall, createLink, createSessionFolder, fileInside, onlyKnownTools, projectFolder } from "./playwright-session";
 import { createFakeBrowser } from "./playwright-fixture";
-import { createTabProxy, isRecord, ordinaryPage, serveTabProxy, type Client, type Json, type TabProxy } from "./tab-proxy";
+import { createTabProxy, isRecord, ordinaryPage, type Client, type Json, type TabProxy } from "./tab-proxy";
+import { isWholeScript, serveTabProxy } from "./tab-proxy-server";
 
 interface Asker extends Client { readonly events: Json[]; readonly ask: (method: string, params?: Json, sessionId?: string) => Promise<Json> }
 const setUp = (uploadable?: (path: string) => string | undefined) => {
   const browser = createFakeBrowser((message) => { proxy.fromBrowser(message); });
-  const proxy = createTabProxy((message) => { browser.receive(message); return true; }, uploadable);
+  const proxy = createTabProxy((message) => { browser.receive(message); return true; }, { isWholeScript, ...(uploadable === undefined ? {} : { uploadable }) });
   const client = (): Asker => {
     const events: Json[] = [];
     const answers = new Map<unknown, Json>();

@@ -12,9 +12,10 @@
 // Arc's data is only read. Everything is prepared next to ArcMod's data and then swapped in; what it replaces is
 // kept in "pre-import-<time>" and put back if any step fails.
 import { Database } from "bun:sqlite";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { sessionIdentity } from "./agent-session";
+import { isOpen } from "./running-browser";
 import { importArchive, importSidebar, replaceMachine, type SidebarImport, withoutLittleArc } from "./arc-sidebar";
 
 const ARC_DOMAIN = "company.thebrowser.Browser";
@@ -267,17 +268,6 @@ export const swapIn = (staging: string, target: string, backup: string, entries:
     throw error;
   }
   return putBack;
-};
-
-// Chromium links SingletonLock to "<host>-<pid>" while a browser has a data folder open, wherever the app is and
-// whatever it's called.
-export const isOpen = (data: string): boolean => {
-  try {
-    const pid = Number(/-(\d+)$/.exec(readlinkSync(join(data, "User Data/SingletonLock")))?.[1]);
-    return pid > 0 && Bun.spawnSync(["ps", "-o", "comm=", "-p", String(pid)]).stdout.toString().trim().endsWith("/Contents/MacOS/Arc");
-  } catch {
-    return false; // no lock
-  }
 };
 
 const engineVersion = (data: string): number => {

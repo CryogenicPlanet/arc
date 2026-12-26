@@ -19,6 +19,7 @@ import { defaultArcSource } from "./arc-source";
 import { engineRelease, fetchEngine } from "./fetch-engine";
 import { finalApp, installedApp, putBack, runningAt, stagedApp, swapInStagedApp } from "./build-paths";
 import { describeArgs } from "./update";
+import { buildArcmod } from "./build-arcmod";
 import { buildImportApp } from "./build-import-app";
 import { writeAppIcon } from "./app-icon";
 import { verifyShippedShortcutCoverage } from "./shortcut-coverage";
@@ -242,6 +243,21 @@ if (MOD_BUNDLE_ID === "company.thebrowser.Browser.mod") {
   buildImportApp(join(OUT, "Contents/Helpers"), join(OUT, "Contents/Resources/ArcModIcon.icns"));
 }
 
+// Every build has it, for the tests. Only the everyday ArcMod links it into a folder of commands (mods/hello/ArcMod.m).
+const COMMAND = join(OUT, "Contents/Helpers/arcmod");
+step("arcmod command → Contents/Helpers, its skill → Contents/Resources");
+buildArcmod(COMMAND);
+mkdirSync(join(OUT, "Contents/Resources/skills"), { recursive: true });
+sh(["cp", "-R", join(root, "skills/arcmod"), join(OUT, "Contents/Resources/skills/arcmod")]);
+// Of what's compiled into it (THIRD_PARTY_NOTICES.md).
+const LICENSES = join(OUT, "Contents/Resources/arcmod-licenses");
+mkdirSync(LICENSES, { recursive: true });
+const packages = join(root, "node_modules");
+sh(["cp", "-R", join(packages, "@scriptc/runtime-darwin-arm64/artifacts/licenses"), join(LICENSES, "scriptc-runtime")]);
+sh(["cp", join(packages, "@scriptc/cli-darwin-arm64/dist/LICENSE"), join(LICENSES, "scriptc.txt")]);
+sh(["cp", join(packages, "playwright-core/LICENSE"), join(LICENSES, "playwright.txt")]);
+sh(["cp", join(packages, "playwright-core/NOTICE"), join(LICENSES, "playwright-notice.txt")]);
+
 // Inside-out: loose Mach-O files that aren't a bundle's main executable, then bundles deepest first.
 // macOS recognizes an ad hoc app only by the hash of that one build, so "Always Allow" for the Keychain, and camera and
 // microphone permission, would end with every build. With a certificate they carry over. A certificate holds a person's
@@ -254,7 +270,7 @@ const signingIdentity = (): string => {
   return /\b([0-9A-F]{40}) "Apple Development: /.exec(sh(["security", "find-identity", "-v", "-p", "codesigning"], { quiet: true }))?.[1] ?? "-";
 };
 const IDENTITY = signingIdentity();
-step(`re-sign ${IDENTITY === "-" ? "ad hoc" : "with this Mac's Apple Development certificate"}, inside-out (no hardened runtime, no entitlements)`);
+step(`re-sign ${IDENTITY === "-" ? "ad hoc" : "with this Mac's Apple Development certificate"}, inside-out (no entitlements, and no hardened runtime but for arcmod)`);
 const all = walk(OUT);
 const bundles = all.filter((p) => CODE_BUNDLE.test(p) && statSync(p).isDirectory() && p !== OUT);
 const bundleMains = new Set(
@@ -265,7 +281,9 @@ const bundleMains = new Set(
 );
 const loose = all.filter((p) => !bundleMains.has(p) && !p.startsWith(exe) && isMachO(p));
 const ordered = [...loose.toSorted((a, b) => depth(b) - depth(a)), ...bundles.toSorted((a, b) => depth(b) - depth(a)), OUT];
-const sign = (p: string): void => void sh(["codesign", "--force", "--sign", IDENTITY, "--timestamp=none", p], { quiet: true });
+// Arc Engine can let this one program in without asking, whoever starts it. The hardened runtime keeps macOS from loading
+// anyone else's library into it.
+const sign = (p: string): void => void sh(["codesign", "--force", "--sign", IDENTITY, "--timestamp=none", ...(p === COMMAND ? ["--options", "runtime"] : []), p], { quiet: true });
 ordered.forEach((p) => {
   sign(p);
   console.log(`  signed ${relative(OUT, p) || "ArcMod.app"}`);

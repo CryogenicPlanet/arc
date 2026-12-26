@@ -5,9 +5,10 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { startAgent, type TestAgent } from "../arcmod-fixture";
-import { connect } from "../playwright-arcmod";
+import { connect } from "../browser-connection";
+import { isWholeScript } from "../tab-proxy-server";
 import type { Json as Message } from "../tab-proxy";
-import { addSpace, appSaid, arcsOwnEngine, attach, browserPage, bundleId, chromeWindows, closeTab, downloads, endColorPickers, engineId, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, scratch, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
+import { app, addSpace, appSaid, arcsOwnEngine, attach, browserPage, bundleId, chromeWindows, closeTab, downloads, endColorPickers, engineId, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, scratch, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
 import { callbackGroups } from "./callback-checks";
 import { devToolsGroups } from "./devtools-checks";
 import { engineGroups } from "./engine-checks";
@@ -2931,7 +2932,7 @@ const playwrightTools: Group = { name: "Playwright in your browser", run: async 
   }));
   // An agent that talks to the proxy itself and sends whatever it likes.
   const direct = async () => {
-    const opening = connect({ data: join(userData, ".."), name: "ArcMod" });
+    const opening = connect({ data: join(userData, ".."), name: "ArcMod", allow: { isWholeScript } });
     const wrong = await answerRemoteDebugging("Allow");
     if (wrong !== undefined) throw new Error(wrong);
     const { proxy, close } = await opening;
@@ -3342,7 +3343,7 @@ const playwrightTools: Group = { name: "Playwright in your browser", run: async 
   await start();
 } };
 
-// The arcmod command (tools/arcmod.ts) in the browser someone is using.
+// The arcmod command that ArcMod has inside, in the browser someone is using.
 const shop = `<style>html{background:#c02040}</style><h1>Orders</h1><a href="/form?second">Second page</a> <a href="/form?popup" target=_blank>Pop up</a>
 <form onsubmit="event.preventDefault();setTimeout(()=>{out.textContent='Saved '+who.value+' '+color.value+(event.isTrusted?' trusted':'')},200)"><label>Name <input id=who></label>
 <label>Color <select id=color><option>Red<option>Blue</select></label><label>File <input type=file onchange="this.files[0].text().then(text=>{out.textContent=text})"></label><button>Save</button></form><p id=out></p>
@@ -3354,7 +3355,7 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
   mkdirSync(folder);
   writeFileSync(join(folder, "note.txt"), "from the project");
   const { observer, pages, shown, asking, disturbed } = await behindYourTab(`${site.url}/color/20c040?yours`);
-  const command = [join(import.meta.dir, "../arcmod.sh"), process.execPath, "--validation"];
+  const command = [join(app, "Contents/Helpers/arcmod")];
   const [one, two] = [startAgent(folder, command), startAgent(folder, command)];
   const say = async (agent: TestAgent, ...words: readonly string[]): Promise<string> => (await agent.run(words)).said;
   // The reference of an element in an outline.
@@ -3526,7 +3527,7 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     if (wrong !== undefined) return wrong;
     const opened = await opening;
     if (!opened.startsWith("Opened t") || !opened.includes("?again")) return `the next open answered ${opened.slice(0, 300)}`;
-    const holders = (): string => output(["pgrep", "-f", `arcmod.ts --hold --owner=.*"id":${two.child.pid},`]);
+    const holders = (): string => output(["pgrep", "-f", `--hold .*"id":${two.child.pid},`]);
     if (holders().split("\n").length !== 1) return `there are several holders: ${holders()}`;
     two.child.kill("SIGKILL");
     return await waitFor(() => holders() === "" ? true : undefined, 8) === undefined ? "its holder is still running" : undefined;

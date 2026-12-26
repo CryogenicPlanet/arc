@@ -1,56 +1,56 @@
-#!/usr/bin/env bun
 // The arcmod command: web pages in the ArcMod a person already has open, for coding agents.
 //   arcmod open example.com --read
 //   arcmod do 'fill a5 Ada' 'click a7'
 //   arcmod mcp                             the same over MCP, on stdin and stdout
-// Start it with tools/arcmod.sh. notes/arcmod-command.md explains the design.
+// ArcMod has it as a program of its own (tools/arcmod-native/main.ts), and tools/arcmod.sh starts the one in this
+// repository. notes/arcmod-command.md explains the design.
+import { spawn, spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readFileSync, realpathSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { acquireLease } from "./agent-lease";
-import { agentToolsEnabled, sessionIdentity } from "./agent-session";
+import { sessionIdentity } from "./agent-session";
 import { decode, fromCommandLine, isOperation, operations, toolDefinitions } from "./arcmod-operations";
 import { agentOf, createCaller, isRunning, listen, readProcesses, sessionKey, socketFolder, startedDirectly, type Owner } from "./arcmod-session";
+import type { System } from "./arcmod-system";
 import { failed, render, type Answer } from "./arcmod-text";
-import { holdConnection, isolated, turnedOff } from "./playwright-arcmod";
+import { holdConnection, turnedOff } from "./browser-connection";
 import { checkedCall, createSessionFolder, fileInside, projectFolder, removeOldSessionFolders } from "./playwright-session";
 import { isRecord, type Json } from "./tab-proxy";
 
-const repo = join(import.meta.dir, "..");
 // Shorter than the two minutes that Claude Code gives a command.
 const allowWithin = 100_000;
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 // The process that holds one agent's connection and does its work. It ends when the agent does.
-const hold = async (owner: Owner, standIn: boolean): Promise<void> => {
+const hold = async (owner: Owner, { identity, version, lock, newPeers, toolsEnabled, createPages }: System): Promise<void> => {
   const processes = await readProcesses();
   if (owner.id <= 1 || !isRunning(processes, owner)) process.exit(1);
-  // The test build's folder must not lead to the person's own browser, whose settings wouldn't be looked at then.
+  // Another build's folder must not lead to the person's own browser, whose settings wouldn't be looked at then.
   const real = (name: string): string => { const path = join(homedir(), "Library/Application Support", name); try { return realpathSync(path); } catch { return path; } };
-  if (owner.testing && real(sessionIdentity(true).appName) === real(sessionIdentity().appName)) process.exit(1);
+  const everyday = sessionIdentity();
+  if (owner.app !== identity.bundleId || (identity.bundleId !== everyday.bundleId && real(identity.appName) === real(everyday.appName))) process.exit(1);
   // Two commands can start one at the same moment. The second finds the lock taken and leaves.
-  const lease = ((): { readonly release: () => void } | undefined => { try { return acquireLease(sessionKey(owner), socketFolder()); } catch { return undefined; } })();
-  if (lease === undefined) process.exit(0);
-  const identity = sessionIdentity(owner.testing);
+  if (!lock(join(socketFolder(), `${sessionKey(owner)}.lock`))) process.exit(0);
+  const enabled = (): boolean => toolsEnabled(identity.bundleId);
   removeOldSessionFolders();
   const folder = createSessionFolder();
   // Where the agent was started. A command's own folder is the agent's to choose, so that would let it upload anything.
-  // An MCP server has moved to this repo by now, so there it's the folder of the agent above it.
+  // An MCP server can have moved by now, so there it's the folder of the agent above it.
   const agent = owner.isServer ? agentOf(processes, owner.id)?.id ?? 0 : owner.id;
-  const start = Bun.spawnSync(["/usr/sbin/lsof", "-a", "-p", String(agent), "-d", "cwd", "-Fn"]).stdout.toString().split("\n").find((line) => line.startsWith("n"))?.slice(1);
+  const start = spawnSync("/usr/sbin/lsof", ["-a", "-p", String(agent), "-d", "cwd", "-Fn"]).stdout.toString().split("\n").find((line) => line.startsWith("n"))?.slice(1);
   const project = start === undefined ? undefined : projectFolder(start);
   const state: { ending?: Promise<void>; leaving?: Promise<void> | undefined } = {};
   const link = holdConnection({
-    identity, answerWithin: allowWithin, uploadable: (path) => fileInside([folder.uploads], path),
+    identity, answerWithin: allowWithin, enabled, allow: { uploadable: (path) => fileInside([folder.uploads], path) },
     askAgain: "they can start a new agent session, or reconnect the arcmod server with /mcp if you use it by MCP",
     onLost: () => { pages.lost(); },
     onTurnedOff: () => { state.leaving ??= disconnect().finally(() => { state.leaving = undefined; }); },
   });
-  const { createPages } = standIn ? await import("./arcmod-fixture") : await import("./arcmod-pages");
   const pages = createPages({
     folder: folder.files,
     connect: async () => {
-      if (!agentToolsEnabled(identity.bundleId)) return turnedOff;
+      if (!enabled()) return turnedOff;
       return await link.problem() ?? link.current()?.proxy ?? "The connection to ArcMod broke off. Try again.";
     },
     upload: (file) => {
@@ -63,21 +63,28 @@ const hold = async (owner: Owner, standIn: boolean): Promise<void> => {
   });
   // Closes the tabs, then the connection. A browser that doesn't answer doesn't hold anything up.
   const disconnect = async (): Promise<void> => {
-    await Promise.race([pages.leave(), Bun.sleep(4000)]);
+    await Promise.race([pages.leave(), sleep(4000)]);
     pages.lost();
     link.close();
   };
-  const server = listen(owner, async (name, given, stop) => {
+  // One from before an update makes room for the new one, but not in the middle of its work. A no from the person stays.
+  const isOutdated = (wanted: unknown): boolean => {
+    if (wanted === version || !link.idle()) return false;
+    // Once this answer is sent.
+    setTimeout(() => { server.stop(); void end(); }, 50);
+    return true;
+  };
+  const server = listen(owner, { newPeers, isOutdated }, async (name, given, stop) => {
     const operation = decode(name, given);
     if (typeof operation === "string") return failed(operation);
-    if (!agentToolsEnabled(identity.bundleId)) return { outcome: "not connected", says: turnedOff };
+    if (!enabled()) return { outcome: "not connected", says: turnedOff };
     // The setting counts in the middle of a command too.
     const off = Promise.withResolvers<Answer>();
-    const watching = setInterval(() => { if (!agentToolsEnabled(identity.bundleId)) off.resolve({ outcome: "not connected", says: turnedOff }); }, 500);
+    const watching = setInterval(() => { if (!enabled()) off.resolve({ outcome: "not connected", says: turnedOff }); }, 500);
     try {
       const answer = await Promise.race([pages.run(operation, stop), off.promise]);
       // A command can notice that its tabs are closing before this does.
-      return answer.outcome !== "done" && !agentToolsEnabled(identity.bundleId) ? { outcome: "not connected", says: turnedOff } : answer;
+      return answer.outcome !== "done" && !enabled() ? { outcome: "not connected", says: turnedOff } : answer;
     } finally { clearInterval(watching); }
   });
   const end = async (): Promise<never> => {
@@ -85,7 +92,6 @@ const hold = async (owner: Owner, standIn: boolean): Promise<void> => {
     await state.ending;
     server.stop();
     rmSync(folder.root, { recursive: true, force: true });
-    lease.release();
     process.exit(0);
   };
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => { void end(); });
@@ -142,46 +148,41 @@ const serveMcp = async (call: (name: string, given: unknown, stop?: AbortSignal)
   }
 };
 
-if (import.meta.main) {
-  const args = process.argv.slice(2);
-  // tools/isolated.sh puts these before the command: --project, then --validation and --stand-in in tests.
-  const own = args.findIndex((argument) => !/^--(?:project=|validation$|stand-in$|hold$|owner=)/.test(argument));
-  const [settings, words] = own < 0 ? [args, []] : [args.slice(0, own), args.slice(own)];
-  const option = (name: string): string | undefined => settings.find((argument) => argument.startsWith(`--${name}=`))?.slice(name.length + 3);
-  const testing = settings.includes("--validation");
-  const standIn = testing && settings.includes("--stand-in");
-  if (process.cwd() !== repo || homedir() === "" || isolated.some((flag) => !process.execArgv.includes(flag))) {
-    process.stderr.write(`Start this with ${join(import.meta.dir, "arcmod.sh")}, so that files in the current folder can't change what runs.\n`);
-    process.exit(1);
+const print = (text: string): Promise<void> => new Promise((resolve) => { process.stdout.write(`${text}\n`, () => { resolve(); }); });
+const refuse = (reason: string): never => { process.stderr.write(`${reason}\n`); process.exit(1); };
+const readInput = async (): Promise<string> => { const parts: Buffer[] = []; for await (const part of process.stdin) parts.push(Buffer.from(part)); return Buffer.concat(parts).toString("utf8"); };
+
+export const main = async (system: System): Promise<void> => {
+  const { words, again, identity } = system;
+  const [name] = words;
+  // How this program starts itself. Someone else gains nothing by it: the holder only answers the agent it names.
+  if (name === "--hold") {
+    const owner: unknown = JSON.parse(words[1] ?? "null");
+    if (!isRecord(owner) || typeof owner.id !== "number" || typeof owner.started !== "string" || typeof owner.conversation !== "string" || typeof owner.app !== "string" || typeof owner.isServer !== "boolean") process.exit(1);
+    await hold({ id: owner.id, started: owner.started, conversation: owner.conversation, app: owner.app, isServer: owner.isServer }, system);
+    return;
   }
-  if (settings.includes("--hold")) {
-    const owner: unknown = JSON.parse(option("owner") ?? "null");
-    if (!isRecord(owner) || typeof owner.id !== "number" || typeof owner.started !== "string" || typeof owner.conversation !== "string" || typeof owner.testing !== "boolean" || typeof owner.isServer !== "boolean") process.exit(1);
-    await hold({ id: owner.id, started: owner.started, conversation: owner.conversation, testing: owner.testing, isServer: owner.isServer }, standIn && owner.testing);
-  } else {
-    const [name] = words;
-    if (name === undefined || name === "help" || name === "--help" || words.includes("--help")) {
-      await Bun.write(Bun.stdout, `${help(name === "help" ? words[1] : name)}\n`);
-      process.exit(0);
-    }
-    const processes = await readProcesses();
-    const isServer = name === "mcp" && startedDirectly(processes, process.pid);
-    const agent = isServer ? processes.get(process.pid) : agentOf(processes, process.pid);
-    if (agent === undefined) {
-      process.stderr.write("Can't tell which agent session this belongs to. Run it from the agent's own shell, not detached from it.\n");
-      process.exit(1);
-    }
-    const owner = { id: agent.id, started: agent.started, conversation: agent.name === "codex" ? process.env.CODEX_THREAD_ID ?? "" : "", testing, isServer };
-    const call = createCaller(owner, () => {
-      Bun.spawn([process.execPath, ...isolated, import.meta.path, "--hold", `--owner=${JSON.stringify(owner)}`, ...settings], { cwd: repo, detached: true, stdio: ["ignore", "ignore", "ignore"], env: process.env }).unref();
-    });
-    if (name === "mcp") {
-      await serveMcp(call);
-      process.exit(0);
-    }
-    const operation = await fromCommandLine(words, async () => await Bun.stdin.text());
-    const answer = typeof operation === "string" ? failed(operation) : await (async () => { const { name: command, ...given } = operation; return await call(command, given); })();
-    await Bun.write(Bun.stdout, `${render(answer)}\n`);
-    process.exit({ done: 0, failed: 1, "not connected": 2 }[answer.outcome]);
+  if (name === undefined || name === "help" || name === "--help" || words.includes("--help")) {
+    await print(help(name === "help" ? words[1] : name));
+    process.exit(0);
   }
-}
+  const processes = await readProcesses();
+  const isServer = name === "mcp" && startedDirectly(processes, process.pid);
+  const agent = isServer ? processes.get(process.pid) : agentOf(processes, process.pid);
+  if (agent === undefined) return refuse("Can't tell which agent session this belongs to. Run it from the agent's own shell, not detached from it.");
+  // Codex runs several conversations in one process. This number tells them apart.
+  const owner: Owner = { id: agent.id, started: agent.started, conversation: agent.name === "codex" ? process.env.CODEX_THREAD_ID ?? "" : "", app: identity.bundleId, isServer };
+  const call = createCaller(owner, system.version, () => {
+    const [program = "", ...before] = again.command;
+    spawn(program, [...before, "--hold", JSON.stringify(owner)], { cwd: again.folder, detached: true, stdio: "ignore" }).unref();
+  });
+  if (name === "mcp") {
+    await serveMcp(call);
+    process.exit(0);
+  }
+  const operation = await fromCommandLine(words, readInput);
+  const given: unknown = JSON.parse(JSON.stringify(operation));
+  const answer = typeof operation === "string" ? failed(operation) : await call(operation.name, isRecord(given) ? Object.fromEntries(Object.entries(given).filter(([key]) => key !== "name")) : {});
+  await print(render(answer));
+  process.exit({ done: 0, failed: 1, "not connected": 2 }[answer.outcome]);
+};

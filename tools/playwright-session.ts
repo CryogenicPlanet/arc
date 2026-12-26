@@ -14,6 +14,8 @@ export interface Link<Connection extends Closable> {
   readonly current: () => Connection | undefined;
   // Connected, or waiting for the person's answer.
   readonly active: () => boolean;
+  // Neither of these, and the person hasn't said no.
+  readonly idle: () => boolean;
   readonly close: () => void;
 }
 
@@ -58,6 +60,7 @@ export const createLink = <Connection extends Closable>(options: {
     },
     current: () => link.state.tag === "open" && !link.state.connection.closed() ? link.state.connection : undefined,
     active: () => link.state.tag === "open" || link.state.tag === "asking",
+    idle: () => link.state.tag === "none" || (link.state.tag === "open" && link.state.connection.closed()),
     close: () => {
       const { state } = link;
       if (state.tag === "declined") return;
@@ -107,7 +110,7 @@ export const removeOldSessionFolders = (): void => {
 };
 
 // The tools an agent gets. A page can add tools of its own to Playwright's (WebMCP), and those aren't for the agent.
-const tools: ReadonlySet<unknown> = new Set(["click", "close", "console_messages", "drag", "drop", "emulate_media", "evaluate", "file_upload", "fill_form", "find", "handle_dialog", "hover", "navigate", "navigate_back",
+const tools: ReadonlySet<unknown> = new Set<unknown>(["click", "close", "console_messages", "drag", "drop", "emulate_media", "evaluate", "file_upload", "fill_form", "find", "handle_dialog", "hover", "navigate", "navigate_back",
   "network_request", "network_requests", "press_key", "resize", "select_option", "snapshot", "tabs", "take_screenshot", "type", "wait_for"].map((name) => `browser_${name}`));
 // Runs Node code outside the page. An agent has a shell for that, with rules of its own.
 const codeTool = "browser_run_code_unsafe";

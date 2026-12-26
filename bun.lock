@@ -9,6 +9,7 @@
         "playwright-core": "1.67.0-alpha-2026-12-17",
       },
       "devDependencies": {
+        "@scriptc/cli-darwin-arm64": "0.6.0",
         "@types/bun": "^1.4.3",
         "@types/chrome": "^0.3.10",
         "@typescript/native-preview": "^7.0.0-dev.20260707.2",
@@ -56,6 +57,12 @@
     "@oxlint/binding-win32-x64-msvc": ["@oxlint/binding-win32-x64-msvc@1.87.0", "", { "os": "win32", "cpu": "x64" }, "sha512-k+m/EShyXE29J/r1fjk0HlAzhN5JhIvj044oSJkXTEkCLrWZQgXb/3r4q5LTw/eaKW/4GuMXG2xmiJs3s5rPNw=="],
 
     "@playwright/mcp": ["@playwright/mcp@0.0.88", "", { "dependencies": { "playwright": "1.67.0-alpha-2026-12-17", "playwright-core": "1.67.0-alpha-2026-12-17" }, "bin": { "playwright-mcp": "cli.js" } }, "sha512-NvUihuqaANa3zfMz3wS5NmbqfgH+ZPEYOkdydz6fIeQaKXgzIZrxEE9tSjUl3JPeuLVwbo0s5LLPWPEDGjz3qQ=="],
+
+    "@scriptc/cli-darwin-arm64": ["@scriptc/cli-darwin-arm64@0.6.0", "", { "dependencies": { "@scriptc/llvm-darwin-arm64": "0.6.0", "@scriptc/runtime-darwin-arm64": "0.6.0" }, "os": "darwin", "cpu": "arm64", "bin": { "scriptc-darwin-arm64": "dist/bin/scriptc", "scriptc-tsc-darwin-arm64": "dist/lib/typescript/lib/tsc", "scriptc-tsc-ts-darwin-arm64": "dist/lib/tsc-ts/lib/tsc-ts" } }, "sha512-ulngQqk2Xk9YadYSyiQw+Q7b/qCCUy6NX7wubMKX0kAoPqg6EPdjekh6oo0F1CfQW8NyBR+OyWAuLBaqV2nvtQ=="],
+
+    "@scriptc/llvm-darwin-arm64": ["@scriptc/llvm-darwin-arm64@0.6.0", "", { "os": "darwin", "cpu": "arm64", "bin": { "scriptc-comptime": "bin/scriptc-comptime", "scriptc-llvm-codegen": "bin/scriptc-llvm-codegen" } }, "sha512-XWjXm4NNt4qUaN9IsTgwxgt1YLPOPDE1ZKK8Hq1nJvu0B4bAZ22DN/ukSlF/yrSLVEAcz7TRwWXL6iBw8p5V9A=="],
+
+    "@scriptc/runtime-darwin-arm64": ["@scriptc/runtime-darwin-arm64@0.6.0", "", {}, "sha512-g9f29WhsolBb5RbImWCt98yk3Iw7ZPFRl5TeahKeLLuFt68WaAxVcJ3V/Jj+A48lFx+02iriLymj+IAc5Ojtnw=="],
 
     "@types/bun": ["@types/bun@1.4.3", "", { "dependencies": { "bun-types": "1.4.3" } }, "sha512-N67Pqy8JXbAY/j0tNraS3V5mubGvc6rrrNDmDCtZLlFzccbUJPDb0tvgUBC5q4m8ybkP93Jcn1QB+RYQ6PvBhw=="],
 

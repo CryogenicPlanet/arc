@@ -4,20 +4,23 @@
 // holder (tools/arcmod.ts --hold), which keeps the connection and ends with the agent. Commands reach it by a Unix
 // socket in a private folder. Any program of this user could open that socket, so the holder asks macOS who is calling
 // and only answers processes that the agent itself started.
-import { dlopen, FFIType, ptr } from "bun:ffi";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, rmSync } from "node:fs";
-import { createConnection } from "node:net";
+import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { failed, type Answer } from "./arcmod-text";
 import { isRecord, type Json } from "./tab-proxy";
 
 export interface Process { readonly id: number; readonly parent: number; readonly started: string; readonly name: string }
-export const readProcesses = async (): Promise<ReadonlyMap<number, Process>> => {
-  const listing = await new Response(Bun.spawn(["/bin/ps", "-axo", "pid=,ppid=,stat=,lstart=,comm="], { stdout: "pipe", stderr: "ignore", env: { LC_ALL: "C" } }).stdout).text();
-  return parseProcesses(listing);
-};
+export const readProcesses = (): Promise<ReadonlyMap<number, Process>> => new Promise((resolve, reject) => {
+  const parts: Buffer[] = [];
+  const child = spawn("/bin/ps", ["-axo", "pid=,ppid=,stat=,lstart=,comm="], { stdio: ["ignore", "pipe", "ignore"], env: { LC_ALL: "C" } });
+  child.stdout?.on("data", (part: Buffer) => { parts.push(part); });
+  child.on("error", reject);
+  child.on("close", () => { resolve(parseProcesses(Buffer.concat(parts).toString("utf8"))); });
+});
 // Without those that have ended but that their parent hasn't cleared away yet (Z).
 export const parseProcesses = (listing: string): ReadonlyMap<number, Process> => new Map(listing.split("\n").flatMap((line) => {
   const [, id, parent, started, name] = /^\s*(\d+)\s+(\d+)\s+[^Z\s]\S*\s+(\w+\s+\w+\s+\d+\s+[\d:]+\s+\d+)\s+(.+)$/.exec(line) ?? [];
@@ -46,9 +49,9 @@ export const startedDirectly = (processes: ReadonlyMap<number, Process>, id: num
 };
 
 // One agent session: a process, and with Codex a conversation in it. Another process that gets the same number later
-// started at another time. The test build has sessions of its own. An MCP server is a session by itself.
-export interface Owner { readonly id: number; readonly started: string; readonly conversation: string; readonly testing: boolean; readonly isServer: boolean }
-export const sessionKey = ({ id, started, conversation, testing, isServer }: Owner): string => `s-${createHash("sha256").update(JSON.stringify([id, started, conversation, testing, isServer])).digest("hex").slice(0, 24)}`;
+// started at another time. `app` is the bundle id of the ArcMod it uses: the test build has sessions of its own. An MCP server is a session by itself.
+export interface Owner { readonly id: number; readonly started: string; readonly conversation: string; readonly app: string; readonly isServer: boolean }
+export const sessionKey = ({ id, started, conversation, app, isServer }: Owner): string => `s-${createHash("sha256").update(JSON.stringify([id, started, conversation, app, isServer])).digest("hex").slice(0, 24)}`;
 // Whether a caller is the owner itself, as an MCP server is, or a command of that agent. An agent that another one
 // started, or that runs in the same terminal, is somebody else.
 export const belongsTo = (processes: ReadonlyMap<number, Process>, caller: number, owner: Owner): boolean => {
@@ -61,70 +64,68 @@ export const isRunning = (processes: ReadonlyMap<number, Process>, owner: Owner)
 export const socketFolder = (): string => {
   const folder = join(tmpdir(), "arcmod-sessions");
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const { uid, mode } = lstatSync(folder);
-  if (!lstatSync(folder).isDirectory() || uid !== process.getuid?.()) throw new Error(`${folder} isn't a folder of this user`);
-  if ((mode & 0o077) !== 0) chmodSync(folder, 0o700);
+  const found = lstatSync(folder);
+  if (!found.isDirectory() || found.uid !== process.getuid?.()) throw new Error(`${folder} isn't a folder of this user`);
+  if ((found.mode & 0o077) !== 0) chmodSync(folder, 0o700);
   return folder;
 };
 export const socketPath = (owner: Owner): string => join(socketFolder(), `${sessionKey(owner)}.sock`);
 
-const { symbols: system } = dlopen("/usr/lib/libSystem.B.dylib", { getsockopt: { args: [FFIType.i32, FFIType.i32, FFIType.i32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 } });
-// The process at the other end of a Unix socket, by macOS (LOCAL_PEERPID in sys/un.h).
-const peer = (socket: number): number | undefined => {
-  const [id, size] = [new Int32Array(1), new Uint32Array([4])];
-  return system.getsockopt(socket, 0, 2, ptr(id), ptr(size)) === 0 ? id[0] : undefined;
-};
-
 export type Handle = (name: unknown, given: unknown, stop: AbortSignal) => Promise<Answer>;
-interface Caller { readonly allowed: Promise<boolean>; readonly parts: string[]; readonly decoder: TextDecoder; readonly stop: AbortController; readonly waiting: Buffer[] }
 const longestRequest = 4 * 1024 * 1024;
 
 // Listens for the agent's commands: one line with a request, and one with the answer.
-export const listen = (owner: Owner, handle: Handle): { readonly stop: () => void } => {
+export const listen = (owner: Owner, { newPeers, isOutdated }: { readonly newPeers: (socket: string) => readonly number[]; readonly isOutdated: (version: unknown) => boolean }, handle: Handle): { readonly stop: () => void } => {
   const path = socketPath(owner);
   rmSync(path, { force: true });
-  const before = process.umask(0o077);
-  type Socket = Bun.Socket<Caller>;
-  // Sends what fits, and the rest when there's room.
-  const flush = (socket: Socket): void => {
-    const { waiting } = socket.data;
-    while (waiting[0] !== undefined) {
-      const sent = Math.max(0, socket.write(waiting[0]));
-      if (sent < waiting[0].length) { waiting[0] = waiting[0].subarray(sent); return; }
-      waiting.shift();
-    }
-    socket.end();
+  // macOS names the callers, but not which connection is whose. When several come at once, all have to be the agent's.
+  const batch: { callers: number[]; taken: number } = { callers: [], taken: 0 };
+  const isAllowed = (): Promise<boolean> => {
+    batch.callers.push(...newPeers(path));
+    batch.taken += 1;
+    const callers = [...batch.callers];
+    if (batch.taken >= batch.callers.length) { batch.callers = []; batch.taken = 0; }
+    if (callers.length === 0) return Promise.resolve(false);
+    return readProcesses().then((processes) => callers.every((caller) => belongsTo(processes, caller, owner)), () => false);
   };
-  const reply = (socket: Socket, answer: Answer): void => { socket.data.waiting.push(Buffer.from(`${JSON.stringify(answer)}\n`)); flush(socket); };
-  const respond = async (socket: Socket, line: string): Promise<void> => {
-    if (!await socket.data.allowed) { reply(socket, failed("This connection belongs to another agent session.")); return; }
+  const open = new Set<Socket>();
+  const reply = (socket: Socket, answer: Answer): void => { socket.end(`${JSON.stringify(answer)}\n`); };
+  const respond = async (socket: Socket, allowed: Promise<boolean>, line: string, stop: AbortSignal): Promise<void> => {
+    if (!await allowed) { reply(socket, failed("This connection belongs to another agent session.")); return; }
     const request = ((): unknown => { try { return JSON.parse(line); } catch { return undefined; } })();
     if (!isRecord(request)) { reply(socket, failed("The request can't be read.")); return; }
-    reply(socket, await handle(request.name, request.given, socket.data.stop.signal).catch((error: unknown) => failed(`The command failed: ${error instanceof Error ? error.message : String(error)}`)));
+    if (isOutdated(request.version)) { socket.end(`${JSON.stringify({ outdated: true })}\n`); return; }
+    reply(socket, await handle(request.name, request.given, stop).catch((error: unknown) => failed(`The command failed: ${error instanceof Error ? error.message : String(error)}`)));
   };
-  const server = Bun.listen<Caller>({
-    unix: path,
-    socket: {
-      open: (socket) => {
-        // Asked at once: the caller could be gone later.
-        const caller = "fd" in socket && typeof socket.fd === "number" ? peer(socket.fd) : undefined;
-        socket.data = { allowed: caller === undefined ? Promise.resolve(false) : readProcesses().then((processes) => belongsTo(processes, caller, owner), () => false), parts: [], decoder: new TextDecoder(), stop: new AbortController(), waiting: [] };
-      },
-      data: (socket, chunk) => {
-        const { parts, decoder } = socket.data;
-        parts.push(decoder.decode(chunk, { stream: true }));
-        if (parts.reduce((sum, part) => sum + part.length, 0) > longestRequest) { socket.terminate(); return; }
-        if (!parts.at(-1)?.includes("\n")) return;
-        void respond(socket, parts.splice(0).join("").split("\n")[0] ?? "");
-      },
-      drain: (socket) => { if (socket.data.waiting.length > 0) flush(socket); },
-      // The command was stopped, so its next steps aren't wanted either.
-      close: (socket) => { socket.data.stop.abort(); },
-      error: (socket) => { socket.data.stop.abort(); },
-    },
+  // The caller waits for the answer with its own end still open, so an end from there means that it's gone.
+  const server = createServer((socket) => {
+    // Asked at once: the caller could be gone later.
+    const allowed = isAllowed();
+    const parts: Buffer[] = [];
+    const state = { size: 0, answering: false };
+    const stop = new AbortController();
+    open.add(socket);
+    socket.on("data", (part: Buffer) => {
+      if (state.answering) return;
+      parts.push(part);
+      state.size += part.length;
+      if (state.size > longestRequest) { socket.destroy(); return; }
+      if (!part.includes(10)) return;
+      state.answering = true;
+      void respond(socket, allowed, Buffer.concat(parts).toString("utf8").split("\n")[0] ?? "", stop.signal);
+    });
+    // The command was stopped, so its next steps aren't wanted either.
+    socket.on("end", () => { stop.abort(); });
+    socket.on("close", () => { open.delete(socket); stop.abort(); });
+    socket.on("error", () => { stop.abort(); });
   });
-  process.umask(before);
-  return { stop: () => { server.stop(true); rmSync(path, { force: true }); } };
+  const before = process.umask(0o077);
+  server.listen(path, () => {
+    process.umask(before);
+    // The first time it finds the socket that listens (tools/arcmod-native/system.c).
+    newPeers(path);
+  });
+  return { stop: () => { server.close(); for (const socket of open) socket.destroy(); rmSync(path, { force: true }); } };
 };
 
 const readAnswer = (line: string): Answer | undefined => {
@@ -134,8 +135,9 @@ const readAnswer = (line: string): Answer | undefined => {
   if (outcome !== "done" && outcome !== "failed" && outcome !== "not connected") return undefined;
   return { outcome, says, page: typeof page === "string" ? page : undefined, file: typeof file === "string" ? file : undefined };
 };
-// Sends one request. Undefined if nobody is listening.
-const send = (path: string, request: Json, stop?: AbortSignal): Promise<Answer | undefined> => new Promise((resolve) => {
+// Sends one request. "nobody" if none is listening, "outdated" if that holder makes room for a new one, and "lost" if it
+// ended without an answer.
+const send = (path: string, request: Json, stop?: AbortSignal): Promise<Answer | "nobody" | "outdated" | "lost"> => new Promise((resolve) => {
   const parts: Buffer[] = [];
   const state = { connected: false };
   const socket = createConnection(path);
@@ -144,21 +146,24 @@ const send = (path: string, request: Json, stop?: AbortSignal): Promise<Answer |
   socket.on("data", (part: Buffer) => { parts.push(part); });
   socket.on("error", () => undefined);
   socket.on("close", () => {
-    const answer = readAnswer(Buffer.concat(parts).toString("utf8"));
-    resolve(state.connected ? answer ?? failed("The session ended before it answered. Read the page before you repeat a step: it may have happened.") : undefined);
+    const line = Buffer.concat(parts).toString("utf8");
+    resolve(!state.connected ? "nobody" : line === '{"outdated":true}\n' ? "outdated" : readAnswer(line) ?? "lost");
   });
 });
 
 // Asks the agent's holder, and starts it if there's none yet.
-export const createCaller = (owner: Owner, startHolder: () => void) => async (name: string, given: unknown, stop?: AbortSignal): Promise<Answer> => {
+export const createCaller = (owner: Owner, version: string, startHolder: () => void) => async (name: string, given: unknown, stop?: AbortSignal): Promise<Answer> => {
   const path = socketPath(owner);
-  const first = await send(path, { name, given }, stop);
-  if (first !== undefined) return first;
-  startHolder();
-  for (let turn = 0; turn < 300 && stop?.aborted !== true; turn += 1) {
-    await Bun.sleep(50);
-    const answer = await send(path, { name, given }, stop);
-    if (answer !== undefined) return answer;
+  const holder = { leaves: false };
+  for (let turn = 0; turn <= 300 && stop?.aborted !== true; turn += 1) {
+    const answer = await send(path, { name, given, version }, stop);
+    if (typeof answer !== "string") return answer;
+    // One that makes room does nothing more.
+    if (answer === "lost" && !holder.leaves) return failed("The session ended before it answered. Read the page before you repeat a step: it may have happened.");
+    if (answer === "outdated") holder.leaves = true;
+    // Once a second: one that starts while another is still ending leaves again.
+    if (turn % 20 === 0) startHolder();
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
   }
   return failed("The process that holds this session's connection didn't start.");
 };

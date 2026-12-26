@@ -1,6 +1,7 @@
 // Which builds may go into the everyday ArcMod or a release without more testing.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { arcmodSources } from "./build-arcmod";
 import { engineRelease } from "./fetch-engine";
 import { liveTestVerdict } from "./live/results";
 
@@ -9,19 +10,28 @@ export const namedAppFiles = [
   "tools/build-mod.ts", "tools/patch-local-mode.ts", "tools/insert-dylib.ts", "tools/service-policy.ts", "tools/shortcut-policy.ts", "tools/app-icon.ts",
   // "Import from Arc…", which is an app of its own inside ArcMod.
   "tools/build-import-app.ts", "tools/import-arc-data.ts", "tools/arc-sidebar.ts", "tools/agent-session.ts",
+  // The arcmod command, a program of its own inside ArcMod, and what it runs in pages. What main.ts imports comes with it.
+  "tools/build-arcmod.ts", "tools/playwright-parts.ts", "tools/page-kit.js", "tools/arcmod-native/main.ts", "tools/arcmod-native/system.c", "tools/arcmod-native/ffi.json", "tools/arcmod-native/parts.d.ts",
+  "skills/arcmod/SKILL.md", "bun.lock",
   "resources/local-service-policy.json", "resources/local-shortcut-policy.json", "resources/ArcModIcon.png", "site/install.sh",
 ] as const;
 
 // Everything of ArcMod's own that ends up in the app. Not the engine, which has its own ID and SHA-256.
 export const appFiles = (root: string): readonly string[] => {
   const named = (folder: string, pattern: RegExp): readonly string[] => readdirSync(join(root, folder)).filter((file) => pattern.test(file)).map((file) => join(folder, file));
-  return [...namedAppFiles, ...named("tools", /^[a-z-]+-bridge\.ts$/), ...named("mods/import", /\.swift$/),
-    ...["mods/hello", "mods/local"].flatMap((folder) => named(folder, /(?<!\.test)\.[mh]$/))].toSorted();
+  return [...new Set([...namedAppFiles, ...arcmodSources(root), ...named("tools", /^[a-z-]+-bridge\.ts$/), ...named("mods/import", /\.swift$/),
+    ...["mods/hello", "mods/local"].flatMap((folder) => named(folder, /(?<!\.test)\.[mh]$/))])].toSorted();
 };
 
+// Of the packages, only those that something in the app is made from or with.
+const packages = (root: string): string => {
+  const lines = readFileSync(join(root, "bun.lock"), "utf8").match(/^ +"(?:playwright-core|@scriptc\/[\w-]+)": \[.*$/gm) ?? [];
+  if (!["playwright-core", "@scriptc/"].every((name) => lines.some((line) => line.includes(`"${name}`)))) throw new Error("bun.lock doesn't have both playwright-core and scriptc where they were");
+  return lines.join("\n");
+};
 export const appChanges = (root: string): string => {
   const hash = new Bun.CryptoHasher("sha256");
-  appFiles(root).forEach((file) => { hash.update(`${file}\n`).update(readFileSync(join(root, file))); });
+  appFiles(root).forEach((file) => { hash.update(`${file}\n`).update(file === "bun.lock" ? packages(root) : readFileSync(join(root, file))); });
   return hash.digest("hex").slice(0, 16);
 };
 

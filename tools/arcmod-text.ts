@@ -71,21 +71,6 @@ export const readReference = (reference: string): { readonly page: string; reado
 };
 
 const depth = (line: string): number => line.length - line.trimStart().length;
-// The names in the references of elements that aren't inside a frame. Usually that's one, but a page that comes back when
-// the agent goes back keeps the old name on the elements that had one, and gives new elements another.
-export const pageNames = (snapshot: string): ReadonlySet<string> => {
-  const names = new Set<string>();
-  const frame = { depth: Infinity };
-  for (const line of snapshot.split("\n")) {
-    const here = depth(line);
-    if (here > frame.depth) continue;
-    const [, role = "", , about = ""] = elementLine.exec(line) ?? [];
-    frame.depth = /- '?iframe$/.test(role) ? here : Infinity;
-    const [, name = ""] = / \[ref=(f\d+)?e\d+\]/.exec(about) ?? [undefined, undefined];
-    if (/ \[ref=/.test(about)) names.add(name);
-  }
-  return names;
-};
 // Which lines of Playwright's outline hold an element's own text, each with that element's reference. The text is on the
 // element's line, or on a line of its own under it if the element has more to show, such as a placeholder.
 const ownText = (lines: readonly string[]): ReadonlyMap<number, string> => {

@@ -3,9 +3,7 @@
 // Without this, Playwright attaches to every open tab as soon as it connects. The browser's own connection stays on our
 // side of the proxy: commands go through only if they're on the lists below and about the client's own tabs, and events
 // about anything else are dropped. tools/playwright-arcmod.ts runs it.
-import { timingSafeEqual } from "node:crypto";
-import { Script } from "node:vm";
-import type { ServerWebSocket } from "bun";
+import { randomUUID } from "node:crypto";
 
 export type Json = Readonly<Record<string, unknown>>;
 export const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -50,8 +48,6 @@ const privilegedOrigin = /^(?:chrome(?!-error)[\w-]*|devtools|isolated-app|file)
 // powers. So it looks for itself first. Declarations stay in the block; outside it they'd replace the page's functions.
 const onOrdinaryPages = (source: string): string =>
   `if (${ordinaryAddress}.test(location.href) && !${webStore}.test(location.href) && !${privilegedOrigin}.test(self.origin)) {\n${source}\n}`;
-// Only parses. A source that isn't a whole script could close the block early.
-const isWholeScript = (source: string): boolean => { try { return new Script(source) instanceof Script; } catch { return false; } };
 
 // The address of a link that opens another app.
 const otherApp = /^(?!(?:https?|data|blob|about|javascript|file|filesystem|arc|devtools|chrome[\w-]*):)([a-z][a-z0-9+.-]*):/i;
@@ -184,8 +180,15 @@ export interface TabProxy {
   readonly browserGone: () => Kept;
 }
 
-// `uploadable` gives the real path of a file the client may put into a page, if it may.
-export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable: (path: string) => string | undefined = () => undefined): TabProxy => {
+// What a client may do beyond that, if anything.
+export interface TabProxyOptions {
+  // The real path of a file the client may put into a page, if it may.
+  readonly uploadable?: (path: string) => string | undefined;
+  // Whether a text parses as one whole script. Without this, a client can't add scripts to new pages: one that isn't
+  // whole could close the block around it early.
+  readonly isWholeScript?: (source: string) => boolean;
+}
+export const createTabProxy = (toBrowser: (message: Json) => boolean, { uploadable = () => undefined, isWholeScript = () => false }: TabProxyOptions = {}): TabProxy => {
   const ids = { next: 0 };
   const waiting = new Map<number, Work>();
   const tabs = new Map<string, Client>();
@@ -200,8 +203,8 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
   // The page that asked for a pop-up the proxy opened.
   const openers = new Map<string, string>();
   // Goes before the names of the agent's own script worlds. Without it, a world could have the same name as someone else's.
-  const worldTag = `agent-${crypto.randomUUID()}-`;
-  const guardWorld = `guard-${crypto.randomUUID()}`;
+  const worldTag = `agent-${randomUUID()}-`;
+  const guardWorld = `guard-${randomUUID()}`;
   // Clients whose pages tried to open a pop-up, and what keeps closing floating windows for them.
   const sweeps = new Map<Client, ReturnType<typeof setInterval>>();
   // Clients that did something since the last pop-up. As in a browser, one click opens one pop-up.
@@ -277,7 +280,7 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
     const opener = pageOf(sessionId);
     const popup = { client, opener, opened: false };
     popups.add(popup);
-    await Bun.sleep(popupWait);
+    await new Promise((resolve) => { setTimeout(resolve, popupWait); });
     popups.delete(popup);
     if (popup.opened || left.has(client)) return;
     await newTab(client, { url: "about:blank" }, { opener, url });
@@ -622,76 +625,6 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       for (const timer of sweeps.values()) clearInterval(timer);
       sweeps.clear();
       return kept;
-    },
-  };
-};
-
-// Where Playwright connects: this Mac only, a random port, and a secret in the path. Web pages are turned away by
-// their Origin header, and by the Host header if they reach 127.0.0.1 through a name of their own.
-export interface ProxyServer {
-  readonly endpoint: string;
-  // Playwright's errors name the endpoint.
-  readonly hideSecret: (line: string) => string;
-  // Closes the tabs of a proxy's clients, or of all of them, then their connections.
-  readonly dropClients: (proxy?: TabProxy) => Promise<void>;
-  readonly stop: () => Promise<void>;
-}
-export const serveTabProxy = (current: () => TabProxy | undefined): ProxyServer => {
-  const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
-  const expected = Buffer.from(`/${secret}`);
-  interface Connection { proxy?: TabProxy; client?: Client }
-  const open = new Set<ServerWebSocket<Connection>>();
-  const taken = { count: 0 };
-  const server = Bun.serve<Connection>({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: async (request, self) => {
-      const path = Buffer.from(new URL(request.url).pathname);
-      if (request.headers.has("origin") || request.headers.get("host") !== `127.0.0.1:${self.port}`) return new Response("Forbidden", { status: 403 });
-      if (path.length !== expected.length || !timingSafeEqual(path, expected)) return new Response("Not found", { status: 404 });
-      // Playwright is the only client. It may reconnect before its last connection is quite closed.
-      for (let turn = 0; turn < 40 && taken.count > 0; turn += 1) await Bun.sleep(50);
-      if (taken.count > 0) return new Response("In use", { status: 409 });
-      if (!self.upgrade(request, { data: {} })) return new Response("This is a WebSocket", { status: 426 });
-      taken.count += 1;
-      return undefined;
-    },
-    websocket: {
-      maxPayloadLength: 256 * 1024 * 1024,
-      backpressureLimit: 256 * 1024 * 1024,
-      idleTimeout: 0,
-      open: (socket) => {
-        const proxy = current();
-        if (proxy === undefined) { socket.close(1011, "not connected to the browser"); return; }
-        socket.data.proxy = proxy;
-        socket.data.client = { send: (message) => { socket.send(JSON.stringify(message)); } };
-        open.add(socket);
-      },
-      message: (socket, data) => {
-        const { proxy, client } = socket.data;
-        const message: unknown = JSON.parse(String(data));
-        if (proxy !== undefined && client !== undefined && isRecord(message)) void proxy.fromClient(client, message);
-      },
-      close: (socket) => {
-        const { proxy, client } = socket.data;
-        open.delete(socket);
-        taken.count -= 1;
-        if (proxy !== undefined && client !== undefined) void proxy.leave(client);
-      },
-    },
-  });
-  const dropClients = async (only?: TabProxy): Promise<void> => {
-    const going = [...open].filter((socket) => only === undefined || socket.data.proxy === only);
-    await Promise.all(going.map(async ({ data: { proxy, client } }) => { if (proxy !== undefined && client !== undefined) await proxy.leave(client); }));
-    for (const socket of going) socket.close(1001, "the browser is gone");
-  };
-  return {
-    endpoint: `ws://127.0.0.1:${server.port}/${secret}`,
-    hideSecret: (line) => line.replaceAll(secret, "…"),
-    dropClients,
-    stop: async () => {
-      await dropClients();
-      await server.stop(true);
     },
   };
 };
