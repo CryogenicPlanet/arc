@@ -30,8 +30,9 @@ const mostChanges = 6000;
 // Longer than any wait inside a step, for the ones that don't end by themselves.
 const stepWithin = 40_000;
 const scriptWithin = 60_000;
-// How long a command has to say how far it got when its tab goes.
-const partingWithin = 2000;
+// How long the connection may take to follow a tab that goes, and how long a command then has to say how far it got.
+const lossWithin = 2000;
+const partingWithin = 3000;
 const mostSteps = 50;
 const mostNotes = 5;
 // For a title, an address or a note from the page.
@@ -110,6 +111,8 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
   // Tabs went with a lost connection, and the agent hasn't heard yet.
   const gone = { tabs: "", times: 0 };
   const counts = { tabs: 0, pages: 0, pictures: 0 };
+  // When a tab last closed.
+  const last = { closed: 0 };
 
   // The windows by the names the agent knows them by. A name stays with its window.
   const windowNames = new Map<string, string>();
@@ -145,7 +148,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
     tabs.set(tab.name, tab);
     const note = (text: string): void => { if (tab.notes.length < mostNotes) tab.notes.push(short(text)); };
     page.events = {
-      closed: () => { tabs.delete(tab.name); tab.ended.resolve(); },
+      closed: () => { last.closed = performance.now(); tabs.delete(tab.name); tab.ended.resolve(); },
       crashed: () => { note("The page crashed. Reload it."); },
       warned: (text) => { if (isNote(text)) note(text); },
       askedForFile: () => { note("The page asked for a file. Use the upload step on the same element."); },
@@ -164,6 +167,11 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
   // What a command says that ArcMod's end cut short.
   const brokeOff = (): string => `ArcMod quit or the connection to it broke off${gone.tabs === "" ? "" : `, and ${gone.tabs} went with it`}`;
   const startAgain = " Once ArcMod is open, start again with open.";
+  // An ArcMod that quits closes its tabs first. Until the connection has had time to break off too, a closed tab doesn't
+  // tell who closed it.
+  const waitForLoss = async (times: number): Promise<void> => {
+    while (gone.times === times && performance.now() < last.closed + lossWithin) await sleep(50);
+  };
   const names = (): string => [...tabs.keys()].join(", ");
   const tabCalled = (name: string): Tab => {
     const tab = tabs.get(name);
@@ -393,6 +401,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
       }
     });
     const { problem } = progress;
+    if (problem?.message === closedTab) await waitForLoss(times);
     const lost = gone.times !== times;
     const reason = lost ? brokeOff() : problem?.message.replace(/\.$/, "") ?? "";
     const says = problem === undefined ? `${tab.name}: did ${steps.length === 1 ? "it" : `all ${steps.length} steps`}.`
@@ -436,6 +445,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
         return await run(operation, stop);
       } catch (error) {
         if (error instanceof NotConnected) return { outcome: "not connected", says: error.message };
+        if (error instanceof Problem && error.message === closedTab) await waitForLoss(times);
         if (gone.times !== times) return { outcome: "not connected", says: `${operation.name} failed: ${brokeOff()}.${startAgain}` };
         const { message, detail } = explain(error);
         return failed(/[.!?]$/.test(message) ? message : `${operation.name} failed: ${message}.`, detail);
