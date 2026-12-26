@@ -17,14 +17,137 @@ static BOOL Run(NSString *script) {
 	return task.terminationStatus == 0;
 }
 
-// As after a click, with a shell that looks in these folders. Nil: it doesn't answer.
+// As after a click, with a shell that looks in these folders. None: it doesn't answer.
 static ArcModCommandLinks Put(NSString *program, NSArray<NSString *> *folders, NSArray<NSString *> *shellFolders) {
-	return ArcModLinkCommand(program, folders, YES, NO, ^{ return shellFolders; });
+	return ArcModUpdateLinks(YES, YES, program, folders, nil, ^{ return shellFolders; });
 }
+static ArcModCommandLinks TurnOff(NSString *program, NSArray<NSString *> *folders) { return ArcModUpdateLinks(NO, YES, program, folders, nil, ^{ return @[]; }); }
 // As at a launch. `asked` counts how often it wants to know the shell's folders.
-static ArcModCommandLinks Launch(NSString *program, NSArray<NSString *> *folders, BOOL wasHidden, NSArray<NSString *> *shellFolders, int *asked) {
+static ArcModCommandLinks Launch(NSString *program, NSArray<NSString *> *folders, NSArray<NSString *> *said, NSArray<NSString *> *shellFolders, int *asked) {
 	*asked = 0;
-	return ArcModLinkCommand(program, folders, NO, wasHidden, ^{ *asked += 1; return shellFolders; });
+	return ArcModUpdateLinks(YES, NO, program, folders, said, ^{ *asked += 1; return shellFolders; });
+}
+
+static NSString *Arcmod(NSString *folder) { return [folder stringByAppendingPathComponent:@"arcmod"]; }
+static NSString *Arc(NSString *folder) { return [folder stringByAppendingPathComponent:@"arc"]; }
+static NSString *At(NSString *path) { return Link(path) ?: [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL] ?: @"-"; }
+static NSString *All(NSArray<NSString *> *folders) {
+	NSMutableArray *all = [NSMutableArray new];
+	for (NSString *folder in folders) [all addObjectsFromArray:@[At(Arcmod(folder)), At(Arc(folder))]];
+	return [all componentsJoinedByString:@" | "];
+}
+// What a shell runs that looks in these folders: it passes over a link that leads nowhere.
+static NSString *Runs(NSString *name, NSArray<NSString *> *shellFolders, NSString *program) {
+	for (NSString *folder in shellFolders) {
+		NSString *path = [folder stringByAppendingPathComponent:name], *link = Link(path);
+		if ([link isEqualToString:@"arcmod"]) link = Link(path = Arcmod(folder));
+		if ([link isEqualToString:program]) return program;
+		if (access(path.fileSystemRepresentation, F_OK) == 0) return path;
+	}
+	return nil;
+}
+
+typedef NS_ENUM(NSInteger, Before) { BeforeNothing, BeforeRight, BeforeRightAlone, BeforeDead, BeforeByHand, BeforeOtherArcMod, BeforeOtherArcmod, BeforeOtherArc, BeforeCount };
+// Every combination of what's in three folders, which of the first two can be changed, where the shell looks, and which
+// ArcMod it is. In each: a launch, another one, the password, off, a launch with it off, and the password again.
+static void TryAll(NSString *root, NSString *living) {
+	NSString *byHand = @"#!/bin/sh\nexec /Users/someone/arc/tools/arcmod.sh /Users/someone/.bun/bin/bun \"$@\"\n";
+	NSArray<NSString *> *programs = @[[root stringByAppendingPathComponent:@"Arc's Mod.app/Contents/Helpers/arcmod"], @"/Applications/Arc Mod Test.app/Contents/Helpers/arcmod"];
+	NSArray<NSArray<NSNumber *> *> *shells = @[@[], @[@9], @[@0], @[@1], @[@2], @[@2, @1, @0]];
+	dispatch_apply(BeforeCount * BeforeCount * BeforeCount, DISPATCH_APPLY_AUTO, ^(size_t kinds) { @autoreleasepool {
+		NSString *base = [root stringByAppendingPathComponent:[NSString stringWithFormat:@"all %zu", kinds]];
+		NSArray<NSString *> *folders = [base stringsByAppendingPaths:@[@"0", @"1", @"2"]];
+		const Before three[] = { kinds % BeforeCount, kinds / BeforeCount % BeforeCount, kinds / BeforeCount / BeforeCount }, *before = three;
+		for (NSUInteger rest = 0; rest < 4 * programs.count * shells.count; rest++) {
+			NSString *program = programs[rest / 4 % programs.count], *own = @"-";
+			NSArray<NSString *> *shell = @[];
+			for (NSNumber *index in shells[rest / 4 / programs.count]) shell = [shell arrayByAddingObject:[base stringByAppendingPathComponent:index.stringValue]];
+			BOOL mayTake = program == programs[1], open[] = { !(rest & 1), !(rest & 2), YES }, *canChange = open;
+			[Files() removeItemAtPath:base error:NULL];
+			for (int i = 0; i < 3; i++) {
+				[Files() createDirectoryAtPath:folders[i] withIntermediateDirectories:YES attributes:nil error:NULL];
+				NSString *link = @[@"", program, program, @"/Gone/ArcMod.app/Contents/Helpers/arcmod", @"", living, @"", @""][before[i]];
+				if (link.length) symlink(link.fileSystemRepresentation, Arcmod(folders[i]).fileSystemRepresentation);
+				if (before[i] == BeforeByHand) Write(Arcmod(folders[i]), byHand);
+				if (before[i] == BeforeOtherArcmod) Write(Arcmod(folders[i]), @"theirs");
+				if (before[i] == BeforeOtherArc) Write(Arc(folders[i]), @"theirs");
+				else if (before[i] != BeforeNothing && before[i] != BeforeRightAlone) symlink("arcmod", Arc(folders[i]).fileSystemRepresentation);
+			}
+			void (^lock)(BOOL) = ^(BOOL locked) { for (int i = 0; i < 2; i++) chmod(folders[i].fileSystemRepresentation, locked && !canChange[i] ? 0555 : 0755); };
+			NSString *start = All(folders);
+			__block int asked = 0;
+			__block NSArray<NSString *> *said = nil;
+			ArcModCommandLinks (^update)(BOOL, BOOL) = ^(BOOL on, BOOL isClick) { asked = 0; return ArcModUpdateLinks(on, isClick, program, folders, said, ^{ asked++; return said = shell; }); };
+			void (^must)(BOOL, NSString *, ArcModCommandLinks) = ^(BOOL good, NSString *what, ArcModCommandLinks links) {
+				if (!good) Require(NO, [NSString stringWithFormat:@"%@\n  before: %@\n  now: %@\n  can change: %d %d, the shell looks in %@, %@\n  state %ld %@", what, start, All(folders), canChange[0], canChange[1], shell, program, (long)links.state, links.place].UTF8String);
+			};
+			// What's never ArcMod's to touch.
+			void (^stays)(ArcModCommandLinks) = ^(ArcModCommandLinks links) {
+				for (int i = 0; i < 3; i++) {
+					if (before[i] == BeforeOtherArcmod) must([At(Arcmod(folders[i])) isEqualToString:@"theirs"] && [Link(Arc(folders[i])) isEqualToString:@"arcmod"], @"another program was touched", links);
+					if (before[i] == BeforeOtherArc) must([At(Arc(folders[i])) isEqualToString:@"theirs"], @"another arc was touched", links);
+					if (!shell.count && (before[i] == BeforeNothing || before[i] == BeforeRightAlone)) must(!Link(Arc(folders[i])), @"it makes arc without knowing whether another program has the name", links);
+				}
+			};
+			void (^isTrue)(ArcModCommandLinks) = ^(ArcModCommandLinks links) {
+				BOOL runs = [Runs(@"arcmod", shell, program) isEqualToString:program], other = NO, elsewhere = NO;
+				for (int i = 0; i < 3; i++) {
+					if (before[i] == BeforeOtherArcMod && !mayTake) must([At(Arcmod(folders[i])) isEqualToString:living], @"another ArcMod's link was taken over", links);
+					other |= before[i] == BeforeOtherArcmod || (before[i] == BeforeOtherArcMod && !mayTake);
+					elsewhere |= ![Link(Arcmod(folders[i])) isEqualToString:program] && access(Arcmod(folders[i]).fileSystemRepresentation, F_OK) == 0;
+				}
+				ArcModCommandState state = links.state;
+				if (other) return must(state == ArcModCommandTaken || state == ArcModCommandOther, @"it doesn't say that another has the name", links);
+				if (state == ArcModCommandLinked) return must(runs && [Runs(@"arc", shell, program) isEqualToString:program], @"it says that both names work", links);
+				if (state == ArcModCommandLinkedOnce) return must(runs && !(shell.count && [Runs(@"arc", shell, program) isEqualToString:program] && !links.place), @"it says that arcmod works and arc doesn't", links);
+				if (state == ArcModCommandHidden) return must(!runs && [Link(Arcmod(links.place)) isEqualToString:program] && ![shell containsObject:links.place] && ![shell containsObject:folders[0]], @"it says that it's where the shell doesn't look", links);
+				if (state == ArcModCommandTaken) return must(elsewhere && !canChange[1] && [links.place isEqualToString:Arcmod(folders[1])], @"it says that another program has the name", links);
+				must(state == ArcModCommandNeedsPassword && [links.place isEqualToString:folders[0]] && !canChange[0] && (!runs || elsewhere), @"it wants a password for nothing, or doesn't know", links);
+			};
+			ArcModCommandLinks (^password)(BOOL, ArcModCommandLinks) = ^(BOOL on, ArcModCommandLinks links) {
+				NSString *script = ArcModCommandScript(on, program, folders, said), *others = All(@[folders[1], folders[2]]);
+				must(script && ![script containsString:folders[1]] && ![script containsString:folders[2]], @"no script, or one for a folder of the person's", links);
+				lock(NO);
+				must(Run(script), @"the script fails", links);
+				lock(YES);
+				must([All(@[folders[1], folders[2]]) isEqualToString:others], @"the script touched another folder", links);
+				links = update(on, YES);
+				must(links.state != ArcModCommandNeedsPassword, @"it still wants the password", links);
+				return links;
+			};
+			void (^again)(BOOL, ArcModCommandLinks) = ^(BOOL on, ArcModCommandLinks links) {
+				NSString *now = All(folders);
+				ArcModCommandLinks next = update(on, NO);
+				must(next.state == links.state && (next.place == links.place || [next.place isEqualToString:links.place]), [NSString stringWithFormat:@"a restart makes it %ld %@", (long)next.state, next.place], links);
+				must([All(folders) isEqualToString:now], @"a restart changes something", links);
+				must(!asked || (on && links.state == ArcModCommandNeedsPassword), @"a restart runs the shell's start files for nothing", links);
+			};
+			lock(YES);
+			// With the switch off, a launch touches nothing, and only asks for the password if a command of ours works there.
+			ArcModCommandLinks links = update(NO, NO);
+			BOOL isLeft = before[0] == BeforeRight || before[0] == BeforeRightAlone || before[0] == BeforeByHand || (before[0] == BeforeOtherArcMod && mayTake);
+			must([All(folders) isEqualToString:start] && !asked, @"a launch with the switch off changes something", links);
+			must(links.state == (isLeft && !canChange[0] ? ArcModCommandNeedsPassword : ArcModCommandRemoved), @"with the switch off, it doesn't say what's left", links);
+			links = update(YES, NO);
+			stays(links); isTrue(links); again(YES, links);
+			if (links.state == ArcModCommandNeedsPassword) { links = password(YES, links); stays(links); isTrue(links); again(YES, links); }
+			// Off, on the click.
+			links = update(NO, YES);
+			stays(links);
+			for (int i = 0; i < 3; i++) if (canChange[i] && before[i] != BeforeOtherArcmod) must([At(Arcmod(folders[i])) isEqualToString:own], @"off leaves the command", links);
+			again(NO, links);
+			if (links.state == ArcModCommandNeedsPassword) { links = password(NO, links); stays(links); }
+			must(links.state == ArcModCommandRemoved && ![Link(Arcmod(folders[0])) isEqualToString:program], @"it's off, and still there", links);
+			lock(NO);
+			[Files() removeItemAtPath:base error:NULL];
+		}
+	} });
+}
+
+// On the click on its own switch.
+static BOOL TurnOffSkill(NSArray<NSString *> *signs, NSArray<NSString *> *places) {
+	ArcModUnlinkSkill(places, YES);
+	return ArcModRemovedSkill(@"/ArcMod.app/Contents/Resources/skills/arcmod", signs, places) == ArcModSkillRemoved;
 }
 
 int main(int argc, char **argv) {
@@ -54,7 +177,7 @@ int main(int argc, char **argv) {
 		Write(at(folders[2], @"arc"), @"other");
 		links = Put(program, folders, folders);
 		Require(links.state == ArcModCommandLinkedOnce && [links.place isEqualToString:at(folders[2], @"arc")] && !Link(at(folders[0], @"arc")), "another arc has to share its name");
-		Require(ArcModUnlinkCommand(folders).state == ArcModCommandRemoved && [Files() contentsOfDirectoryAtPath:folders[0] error:NULL].count == 0, "the links stay");
+		Require(TurnOff(program, folders).state == ArcModCommandRemoved && [Files() contentsOfDirectoryAtPath:folders[0] error:NULL].count == 0, "the links stay");
 		Require([[NSString stringWithContentsOfFile:at(folders[2], @"arc") encoding:NSUTF8StringEncoding error:NULL] isEqualToString:@"other"], "another program's arc was touched");
 
 		// The first folder isn't the shell's, and the second can't be changed.
@@ -65,7 +188,7 @@ int main(int argc, char **argv) {
 		folders = fresh();
 		chmod(folders[0].fileSystemRepresentation, 0555);
 		Require(Put(program, folders, @[folders[0]]).state == ArcModCommandNeedsPassword, "it doesn't say that it needs a password");
-		Require(Put(program, folders, nil).state == ArcModCommandUnknown, "a shell that doesn't answer counts as an answer");
+		Require(Put(program, folders, @[]).state == ArcModCommandNeedsPassword, "a shell that doesn't answer leaves no way on");
 		for (NSString *folder in folders) Require([Files() contentsOfDirectoryAtPath:folder error:NULL].count == 0, "it left something behind");
 
 		// The script and the link that people made by hand, in the last folder.
@@ -75,7 +198,7 @@ int main(int argc, char **argv) {
 		links = Put(program, folders, folders);
 		Require(links.state == ArcModCommandLinked && [links.place isEqualToString:folders[2]] && [Link(at(folders[2], @"arcmod")) isEqualToString:program], "the script made by hand isn't replaced where it is");
 		Require([Files() contentsOfDirectoryAtPath:folders[0] error:NULL].count == 0, "there are two of them now");
-		Require(ArcModUnlinkCommand(folders).state == ArcModCommandRemoved && [Files() contentsOfDirectoryAtPath:folders[2] error:NULL].count == 0, "turning it off leaves a link");
+		Require(TurnOff(program, folders).state == ArcModCommandRemoved && [Files() contentsOfDirectoryAtPath:folders[2] error:NULL].count == 0, "turning it off leaves a link");
 
 		// Anything else called arcmod stays.
 		for (NSString *text in @[@"#!/bin/sh\necho mine\n", @"#!/bin/sh\nexec /a/tools/arcmod.sh /b/bun \"$@\"\nrm -rf /\n", @"#!/bin/sh\nexec /a;x/tools/arcmod.sh /b/bun \"$@\"\n", @"x\n#!/bin/sh\nexec /a/tools/arcmod.sh /b/bun \"$@\"\n"]) {
@@ -85,7 +208,7 @@ int main(int argc, char **argv) {
 			links = Put(program, folders, folders);
 			Require(links.state == ArcModCommandTaken && [links.place isEqualToString:at(folders[1], @"arcmod")], "another program called arcmod isn't noticed");
 			Require(!ArcModCommandScript(YES, program, folders, folders), "a password would replace it");
-			Require(ArcModUnlinkCommand(folders).state == ArcModCommandRemoved && !ArcModCommandScript(NO, program, folders, folders), "it would be removed");
+			Require(TurnOff(program, folders).state == ArcModCommandRemoved && !ArcModCommandScript(NO, program, folders, folders), "it would be removed");
 			Require([[NSString stringWithContentsOfFile:at(folders[1], @"arcmod") encoding:NSUTF8StringEncoding error:NULL] isEqualToString:text] && Link(at(folders[1], @"arc")), "another program was touched");
 		}
 		folders = fresh();
@@ -95,33 +218,19 @@ int main(int argc, char **argv) {
 		// A launch asks the shell only if something has to be put in place.
 		int asked = 0;
 		folders = fresh();
-		Require(Launch(program, folders, NO, folders, &asked).state == ArcModCommandLinked && asked == 1, "the first launch doesn't ask the shell");
-		Require(Launch(program, folders, NO, folders, &asked).state == ArcModCommandLinked && asked == 0, "a launch with nothing to do runs the shell's start files");
+		Require(Launch(program, folders, nil, folders, &asked).state == ArcModCommandLinked && asked == 1, "the first launch doesn't ask the shell");
+		Require(Launch(program, folders, folders, folders, &asked).state == ArcModCommandLinked && asked == 0, "a launch with nothing to do runs the shell's start files");
 		Require(Put(program, folders, @[@"/usr/bin", folders[0]]).state == ArcModCommandLinked, "a click doesn't work");
-		unlink(at(folders[0], @"arc").fileSystemRepresentation);
-		Require(Launch(program, folders, NO, folders, &asked).state == ArcModCommandLinkedOnce && !asked && !Link(at(folders[0], @"arc")), "it makes arc without knowing whether another program has the name");
-		Write(at(folders[1], @"arcmod"), @"other");
-		Require(Launch(program, folders, NO, folders, &asked).state == ArcModCommandTaken && asked == 0, "it asks the shell although another program has the name");
+		for (NSString *name in @[@"arcmod", @"arc"]) unlink(at(folders[0], name).fileSystemRepresentation);
+		Require(Launch(program, folders, folders, @[folders[1]], &asked).state == ArcModCommandLinked && asked == 1 && Link(at(folders[1], @"arcmod")), "it puts one in place without asking the shell again");
+		Write(at(folders[2], @"arcmod"), @"other");
+		Require(Launch(program, folders, folders, folders, &asked).state == ArcModCommandTaken && asked == 0, "it asks the shell although another program has the name");
 		// Every link of ours is put right, because the shell takes the first it finds.
 		folders = fresh();
 		symlink("/Else/ArcMod.app/Contents/Helpers/arcmod", at(folders[0], @"arcmod").fileSystemRepresentation);
 		symlink("/Gone/ArcMod.app/Contents/Helpers/arcmod", at(folders[2], @"arcmod").fileSystemRepresentation);
-		links = Launch(program, folders, NO, @[folders[2], folders[0]], &asked);
+		links = Launch(program, folders, nil, @[folders[2], folders[0]], &asked);
 		Require(links.state == ArcModCommandLinked && asked == 1 && [Link(at(folders[0], @"arcmod")) isEqualToString:program] && [Link(at(folders[2], @"arcmod")) isEqualToString:program], "one of two links stays dead");
-		// Where the shell doesn't look, or doesn't say. A launch later knows it without asking.
-		folders = fresh();
-		symlink(program.fileSystemRepresentation, at(folders[0], @"arcmod").fileSystemRepresentation);
-		links = Put(program, folders, @[@"/nope"]);
-		Require(links.state == ArcModCommandHidden && [links.place isEqualToString:folders[0]] && ArcModCommandWorks(links), "a command that the shell can't find counts as found");
-		Require(Put(program, folders, nil).state == ArcModCommandHidden, "a shell that doesn't answer counts as one that looks there");
-		Require(Launch(program, folders, YES, folders, &asked).state == ArcModCommandHidden && asked == 0, "the next launch says that it's found");
-		links = Put(program, folders, @[folders[1]]);
-		Require(links.state == ArcModCommandLinked && [links.place isEqualToString:folders[1]], "it doesn't add one where the shell looks");
-		folders = fresh();
-		symlink(program.fileSystemRepresentation, at(folders[0], @"arcmod").fileSystemRepresentation);
-		chmod(folders[1].fileSystemRepresentation, 0555);
-		links = Put(program, folders, @[folders[1]]);
-		Require(links.state == ArcModCommandNeedsPassword && [links.place isEqualToString:folders[1]], "it doesn't offer the password for a folder where the shell looks");
 		// ~/.local/bin that isn't there yet needs no password.
 		folders = fresh();
 		NSArray<NSString *> *missing = @[folders[0], at(folders[1], @".local/bin")];
@@ -137,11 +246,15 @@ int main(int argc, char **argv) {
 		};
 		NSString *first = makeApp(@"First"), *second = makeApp(@"Second"), *trashed = makeApp(@".Trash/Third"), *installed = @"/Applications/Arc Mod Test.app/Contents/Helpers/arcmod";
 		Require(Put(first, folders, folders).state == ArcModCommandLinked, "the first of two isn't linked");
-		links = Launch(second, folders, NO, folders, &asked);
+		links = Launch(second, folders, folders, folders, &asked);
 		Require(links.state == ArcModCommandOther && asked == 0 && [links.place isEqualToString:at(root, @"First.app")] && [Link(at(folders[0], @"arcmod")) isEqualToString:first] && ArcModCommandWorks(links), "another ArcMod takes over the links");
 		Require(!ArcModCommandScript(YES, second, folders, folders), "a password would take them over");
-		Require(Launch(installed, folders, NO, folders, &asked).state == ArcModCommandLinked && [Link(at(folders[0], @"arcmod")) isEqualToString:installed], "the installed ArcMod doesn't take over");
-		Require(Put(trashed, folders, folders).state == ArcModCommandLinked && Launch(second, folders, NO, folders, &asked).state == ArcModCommandLinked, "one in the Trash keeps the links");
+		Require(Launch(installed, folders, folders, folders, &asked).state == ArcModCommandLinked && [Link(at(folders[0], @"arcmod")) isEqualToString:installed], "the installed ArcMod doesn't take over");
+		Require(Put(trashed, folders, folders).state == ArcModCommandLinked && Launch(second, folders, folders, folders, &asked).state == ArcModCommandLinked, "one in the Trash keeps the links");
+		folders = fresh();
+		[Files() createSymbolicLinkAtPath:at(folders[0], @"arcmod") withDestinationPath:@"../../First.app/Contents/Helpers/arcmod" error:NULL];
+		Require(Put(second, folders, folders).state == ArcModCommandOther, "another ArcMod's relative link is taken over");
+		TryAll(root, first);
 
 		// What a password would do. It needs none here.
 		folders = fresh();
@@ -154,16 +267,18 @@ int main(int argc, char **argv) {
 		Write(at(folders[0], @"arcmod"), @"somebody was faster");
 		Require(!Run([script substringFromIndex:[script rangeOfString:@"/bin/mkdir"].location]), "it replaces what came meanwhile");
 
-		// The folder is one that the shell looks in, but never one of Homebrew's that isn't there.
+		// Something else came while the question was open.
 		folders = fresh();
-		NSArray<NSString *> *four = @[at(folders[0], @"new/bin"), at(folders[0], @"homebrew/bin"), folders[2]];
-		Require([ArcModCommandScript(YES, program, four, @[folders[2]]) containsString:at(folders[2], @"arcmod")] && ![ArcModCommandScript(YES, program, four, @[folders[2]]) containsString:@"new/bin"], "the password puts it where the shell doesn't look");
-		Require([ArcModCommandScript(YES, program, four, @[four[1]]) containsString:@"new/bin"] && ![ArcModCommandScript(YES, program, four, @[four[1]]) containsString:@"homebrew"], "it would make Homebrew's folder as root");
-		Require([ArcModCommandScript(YES, program, four, nil) containsString:@"new/bin"], "a shell that doesn't answer gets no command at all");
-		Require(![ArcModCommandScript(YES, program, four, nil) containsString:@"/bin/arc'"], "the password makes arc without knowing whether another program has the name");
-		chmod(folders[2].fileSystemRepresentation, 0555);
-		links = Put(program, four, @[folders[2]]);
-		Require(links.state == ArcModCommandNeedsPassword && [links.place isEqualToString:folders[2]], "it doesn't say where the password puts it");
+		for (NSString *text in @[program, @"#!/bin/sh\nexec /a/tools/arcmod.sh /b/bun \"$@\"\n"]) {
+			if (text == program) symlink("/Gone/ArcMod.app/Contents/Helpers/arcmod", at(folders[0], @"arcmod").fileSystemRepresentation);
+			else Write(at(folders[0], @"arcmod"), text);
+			script = ArcModCommandScript(YES, program, folders, folders);
+			unlink(at(folders[0], @"arcmod").fileSystemRepresentation);
+			Write(at(folders[0], @"arcmod"), @"theirs");
+			Require(!Run(script) && [At(at(folders[0], @"arcmod")) isEqualToString:@"theirs"], "the script removes what came meanwhile");
+			unlink(at(folders[0], @"arcmod").fileSystemRepresentation);
+		}
+		Require(![ArcModCommandScript(YES, program, folders, @[]) containsString:@"/arc'"], "the password makes arc without knowing whether another program has the name");
 		// osascript's part. Compiling asks for nothing.
 		NSString *compiled = at(root, @"question.scpt");
 		NSArray<NSString *> *arguments = ArcModAdministratorArguments(@"true", @"ArcMod wants to know.");
@@ -188,9 +303,9 @@ int main(int argc, char **argv) {
 		Require([ArcModShellFolders(@"/bin/zsh", NSHomeDirectory()) containsObject:@"/usr/bin"], "zsh doesn't answer");
 		Write(shell, @"#!/bin/sh\nsleep 60\n");
 		CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
-		Require(!ArcModShellFolders(shell, NSHomeDirectory()) && CFAbsoluteTimeGetCurrent() - began < 13, "a shell that hangs holds it up");
+		Require(!ArcModShellFolders(shell, NSHomeDirectory()).count && CFAbsoluteTimeGetCurrent() - began < 13, "a shell that hangs holds it up");
 		Write(shell, @"#!/bin/sh\necho hello\n");
-		Require(!ArcModShellFolders(shell, NSHomeDirectory()), "a shell without an answer counts as one");
+		Require(!ArcModShellFolders(shell, NSHomeDirectory()).count, "a shell without an answer counts as one");
 		// It's asked as Terminal starts it, then without the files for that. One odd byte doesn't lose the answer.
 		Write(shell, @"#!/bin/sh\n[ \"$1 $2 $3\" = '-l -i -c' ] || exit 1\nPATH=/interactive; export PATH; exec /bin/sh -c \"$4\"\n");
 		Require([ArcModShellFolders(shell, NSHomeDirectory()) isEqualToArray:@[@"/interactive"]], "it isn't asked as an interactive login shell");
@@ -199,15 +314,15 @@ int main(int argc, char **argv) {
 		Write(shell, @"#!/bin/sh\nprintf 'caf\\351\\n'\nPATH=$(printf '/odd\\351:/fine'); export PATH; exec /bin/sh -c \"$4\"\n");
 		Require([ArcModShellFolders(shell, NSHomeDirectory()) isEqualToArray:@[@"/fine"]], "one byte that isn't UTF-8 loses the answer");
 		Write(shell, @"#!/bin/sh\nPATH=; export PATH; exec /bin/sh -c \"$4\"\n");
-		Require(!ArcModShellFolders(shell, NSHomeDirectory()), "no folders count as an answer");
+		Require(!ArcModShellFolders(shell, NSHomeDirectory()).count, "no folders count as an answer");
 		// The skill, in an agent's folder. The folder itself is the agent's to make.
 		NSString *skill = [root stringByAppendingPathComponent:@"Arc's Mod.app/Contents/Resources/skills/arcmod"], *old = @"/Else/ArcMod.app/Contents/Resources/skills/arcmod";
 		NSString *agent = at(fresh()[0], @".claude"), *placed = at(agent, @"skills/arcmod");
-		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillNoAgent && ArcModUnlinkSkill(@[agent], @[placed]) == ArcModSkillNoAgent && ![Files() fileExistsAtPath:agent], "it makes a folder for an agent that isn't there");
+		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillNoAgent && ArcModRemovedSkill(skill, @[agent], @[placed]) == ArcModSkillNoAgent && ![Files() fileExistsAtPath:agent], "it makes a folder for an agent that isn't there");
 		[Files() createDirectoryAtPath:agent withIntermediateDirectories:NO attributes:nil error:NULL];
 		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillLinked && [Link(placed) isEqualToString:skill], "the skill isn't linked");
 		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillLinked, "a second launch doesn't find the skill");
-		Require(ArcModUnlinkSkill(@[agent], @[placed]) == ArcModSkillRemoved && !Link(placed) && [Files() fileExistsAtPath:at(agent, @"skills")], "turning the skill off leaves it, or takes more");
+		Require(TurnOffSkill(@[agent], @[placed]) && !Link(placed) && [Files() fileExistsAtPath:at(agent, @"skills")], "turning the skill off leaves it, or takes more");
 		symlink(old.fileSystemRepresentation, placed.fileSystemRepresentation);
 		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillLinked && [Link(placed) isEqualToString:skill], "a moved ArcMod keeps the old skill");
 		unlink(placed.fileSystemRepresentation);
@@ -215,30 +330,40 @@ int main(int argc, char **argv) {
 		NSString *copy = at(folders[1], @"arc");
 		[Files() createDirectoryAtPath:at(copy, @"skills/arcmod") withIntermediateDirectories:YES attributes:nil error:NULL];
 		symlink(at(copy, @"skills/arcmod").fileSystemRepresentation, placed.fileSystemRepresentation);
-		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillTaken && ArcModUnlinkSkill(@[agent], @[placed]) == ArcModSkillRemoved && [Link(placed) isEqualToString:at(copy, @"skills/arcmod")], "another skill called arcmod was touched");
+		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillTaken && TurnOffSkill(@[agent], @[placed]) && [Link(placed) isEqualToString:at(copy, @"skills/arcmod")], "another skill called arcmod was touched");
 		[Files() createDirectoryAtPath:at(copy, @"mods/hello") withIntermediateDirectories:YES attributes:nil error:NULL];
 		Write(at(copy, @"mods/hello/ArcMod.m"), @"");
 		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillLinked && [Link(placed) isEqualToString:skill], "the skill linked by hand isn't replaced");
 		unlink(placed.fileSystemRepresentation);
+		symlink(at(copy, @"skills/arcmod").fileSystemRepresentation, placed.fileSystemRepresentation);
+		ArcModUnlinkSkill(@[placed], NO);
+		Require(Link(placed) != nil, "a skill linked by hand goes with the command");
+		Require(TurnOffSkill(@[agent], @[placed]) && !Link(placed), "a skill linked by hand stays although its switch was turned off");
 		[Files() createDirectoryAtPath:placed withIntermediateDirectories:NO attributes:nil error:NULL];
 		Write(at(placed, @"SKILL.md"), @"mine");
-		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillTaken && ArcModUnlinkSkill(@[agent], @[placed]) == ArcModSkillRemoved && [Files() fileExistsAtPath:at(placed, @"SKILL.md")], "a skill of the person's own was touched");
+		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillTaken && TurnOffSkill(@[agent], @[placed]) && [Files() fileExistsAtPath:at(placed, @"SKILL.md")], "a skill of the person's own was touched");
 		[Files() removeItemAtPath:placed error:NULL];
 		chmod(at(agent, @"skills").fileSystemRepresentation, 0555);
 		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillFailed, "it doesn't say that it can't change the folder");
+		chmod(at(agent, @"skills").fileSystemRepresentation, 0755);
+		symlink(skill.fileSystemRepresentation, placed.fileSystemRepresentation);
+		Require(ArcModRemovedSkill(skill, @[agent], @[placed]) == ArcModSkillRemoved, "a link that the person made while it's off counts as left over");
+		chmod(at(agent, @"skills").fileSystemRepresentation, 0555);
+		Require(ArcModRemovedSkill(skill, @[agent], @[placed]) == ArcModSkillFailed, "a skill that can't be removed is forgotten");
 		// Codex's has moved: it goes to a folder that's shared by agents, and what's ours leaves the old one.
 		NSString *codex = at(folders[1], @".codex"), *shared = at(folders[1], @".agents/skills/direct-browser-use"), *before = at(codex, @"skills/arcmod");
 		NSArray<NSString *> *places = @[shared, before];
 		Require(ArcModLinkSkill(skill, @[codex], places) == ArcModSkillNoAgent && ![Files() fileExistsAtPath:at(folders[1], @".agents")], "the shared folder is made without the agent");
 		[Files() createDirectoryAtPath:at(codex, @"skills") withIntermediateDirectories:YES attributes:nil error:NULL];
 		symlink(at(copy, @"skills/arcmod").fileSystemRepresentation, before.fileSystemRepresentation);
-		Require(ArcModLinkSkill(skill, @[codex], places) == ArcModSkillLinked && [Link(shared) isEqualToString:skill] && !Link(before), "the skill is at the old place, or at both");
+		Require(ArcModLinkSkill(skill, @[codex], places) == ArcModSkillLinked && [Link(shared) isEqualToString:skill] && Link(before), "a skill linked by hand at the old place went, or keeps ours away");
+		unlink(before.fileSystemRepresentation);
 		symlink(old.fileSystemRepresentation, before.fileSystemRepresentation);
 		Require(ArcModLinkSkill(skill, @[codex], places) == ArcModSkillLinked && !Link(before), "a second launch leaves the old one");
 		symlink(old.fileSystemRepresentation, before.fileSystemRepresentation);
-		Require(ArcModUnlinkSkill(@[codex], places) == ArcModSkillRemoved && !Link(shared) && !Link(before), "turning it off leaves one of the two");
+		Require(TurnOffSkill(@[codex], places) && !Link(shared) && !Link(before), "turning it off leaves one of the two");
 		symlink("/my/own", before.fileSystemRepresentation);
-		Require(ArcModLinkSkill(skill, @[codex], places) == ArcModSkillLinked && ArcModUnlinkSkill(@[codex], places) == ArcModSkillRemoved && [Link(before) isEqualToString:@"/my/own"], "a skill of the person's own at the old place was touched");
+		Require(ArcModLinkSkill(skill, @[codex], places) == ArcModSkillLinked && TurnOffSkill(@[codex], places) && [Link(before) isEqualToString:@"/my/own"], "a skill of the person's own at the old place was touched");
 		unlink(before.fileSystemRepresentation);
 		symlink(old.fileSystemRepresentation, before.fileSystemRepresentation);
 		Write(shared, @"mine");
@@ -249,7 +374,7 @@ int main(int argc, char **argv) {
 		Require(ArcModLinkSkill(skill, either, @[only]) == ArcModSkillNoAgent && ![Files() fileExistsAtPath:agents], "it makes the shared folder for nobody");
 		[Files() createDirectoryAtPath:agents withIntermediateDirectories:YES attributes:nil error:NULL];
 		Require(ArcModLinkSkill(skill, either, @[only]) == ArcModSkillLinked && [Link(only) isEqualToString:skill] && ![Files() fileExistsAtPath:either[0]], "agents without Codex don't get the skill, or Codex's folder is made");
-		Require(ArcModUnlinkSkill(either, @[only]) == ArcModSkillRemoved && !Link(only), "without Codex it can't be turned off");
+		Require(TurnOffSkill(either, @[only]) && !Link(only), "without Codex it can't be turned off");
 		// Folders of skills that lead to each other: what's an old place for one agent is another's of today.
 		home = fresh()[0];
 		NSString *claude = at(home, @".claude/skills/arcmod"), *codexOld = at(home, @".codex/skills/arcmod"), *today = at(home, @".agents/skills/direct-browser-use");

@@ -167,23 +167,30 @@ in `ArcMod.app/Contents/Helpers/arcmod` has 5 MB, or 2 MB in the download, and n
 - **The links** are made by ArcMod itself (`mods/local/CommandLinks.m`). It replaces only links to an ArcMod's command, and
   the script that README.md had people make by hand before. If the ArcMod that a link leads to is still there, only the one
   in Applications takes it over.
-- **Asking the shell runs the user's start files,** so it's only done after a click, or if something has to be put in place.
-  It's asked as an interactive login shell, as Terminal starts it, because many people set `PATH` in `.zshrc`. If that gives
-  no answer in five seconds, it's asked as a login shell alone. tcsh answers neither. Settings then offers to put
-  the command in `/usr/local/bin`, and says that Terminal may not find it there.
-- **Off removes links only on the click.** Later launches leave these places alone, because the person can have put something
-  of their own there.
-- **The password** is asked by macOS, through `osascript`. Cancel says nothing. Any other error goes to the log, and Settings
-  names that file. The test compiles the AppleScript, because its first version had a reserved word in it and nobody saw.
+- **What Settings says comes from three things:** what's in the folders, where the shell last said that it looks, and
+  the switch. `ArcModUpdateLinks` first does what needs no password and then only looks, so a restart can't change the
+  answer. The test goes through every combination of what can be in the three folders, whether the first two can be
+  changed and where the shell looks, about 25,000, and compares each answer with what a shell would run.
+- **Asking the shell runs the user's start files,** so it's only done the first time, after a click, or if something has
+  to be put in place. It's asked as an interactive login shell, as Terminal starts it, because many people set `PATH` in
+  `.zshrc`. If that gives no answer in five seconds, it's asked as a login shell alone. tcsh answers neither. ArcMod
+  then uses `/usr/local/bin`, says that Terminal may not find it there, and has a button to check again.
+- **Off removes links only on the click.** Later launches leave these places alone, because the person can have put
+  something of their own there. A link to the skill in a copy of this repository only goes with that skill's own switch.
+- **The password** is asked by macOS, through `osascript`. Cancel says nothing. Any other error goes to the log, and
+  Settings names that file. The test compiles the AppleScript, because its first version had a reserved word in it and
+  nobody saw. As root, ArcMod only touches `/usr/local/bin`, and removes a link there only if it's still the same one.
+  The other two folders are usually the user's own, where any program could put something else in the way while the
+  question is open.
 - **The skill** is linked the same way, to `~/.claude/skills/arcmod` if `~/.claude` is there and to
   `~/.agents/skills/direct-browser-use` if `~/.codex` or `~/.agents` is. It goes when the command does, because it would
   name one that doesn't exist. `~/.codex/skills` can be a link to `~/.claude/skills`. An old place that's really another
   agent's place of today is left alone.
 - **Codex's place.** Codex reads `~/.agents/skills` since 0.95.0 (February 2026) and `~/.codex/skills` only for
-  compatibility, so our link leaves the old folder. Since 0.176.0, its model sees a skill's name and place, not its
-  description. The place is the link's own path, so the link's name is where the words "direct browser use" are:
-  `arcmod: (file: r0/direct-browser-use/SKILL.md)`, from `codex debug prompt-input` in 0.178.0. `agents/openai.yaml`
-  doesn't change that line. Whether the model then picks the skill hasn't been tried.
+  compatibility, so our link leaves the old folder. One that a person made by hand stays there. Since 0.176.0, its model
+  sees a skill's name and place, not its description. The place is the link's own path, so the link's name is where the
+  words "direct browser use" are: `arcmod: (file: r0/direct-browser-use/SKILL.md)`, from `codex debug prompt-input` in
+  0.178.0. `agents/openai.yaml` doesn't change that line. Whether the model then picks the skill hasn't been tried.
 - **A link's name that isn't the skill's** goes against the Agent Skills specification. From their sources: Codex, pi,
   Gemini CLI and Zed don't check it, and VS Code and opencode show the folder's name instead. An agent that reads
   `~/.claude/skills` too, such as opencode, may list the skill under both names.

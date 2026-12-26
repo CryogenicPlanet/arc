@@ -312,11 +312,12 @@ ones you have open. With `--headless` there's no window, and the session is the 
 the agent work in an incognito window of yours, tell it to use that one: `open --incognito --window w3`.
 
 ArcMod brings the command along. At its first launch it asks your shell where it looks for commands, which runs your
-shell's start files once. Then it puts `arcmod` in `/usr/local/bin`, `/opt/homebrew/bin` or `~/.local/bin`, the first of
-them that your shell uses and ArcMod can change. If there's none, **Settings → ArcMod** has a button that asks for your
-password. `arc` is a shorter name for the same command, unless another program has it. Later launches only put right what's
-missing, or what leads to an ArcMod that's gone. ArcMod never replaces another program or edits your shell's start files.
-The command needs macOS 14, and ArcMod has to be in Applications, not on the disk image.
+shell's start files. Then it puts `arcmod` in `/usr/local/bin`, `/opt/homebrew/bin` or `~/.local/bin`, the first of them
+that your shell uses and ArcMod can change. If there's none, **Settings → ArcMod** has a button that asks for your
+password and uses `/usr/local/bin`. `arc` is a shorter name for the same command, unless another program has it. Later
+launches only ask your shell again if the command is still missing, or leads to an ArcMod that's gone. ArcMod never
+replaces another program or edits your shell's start files. The command needs macOS 14, and ArcMod has to be in
+Applications, not on the disk image.
 
 If Claude Code, Codex or another agent with a `~/.agents` folder is on your Mac, ArcMod also gives it the skill, a short
 text on when and how to use the command. It's a link to the one inside ArcMod, so it always fits your version:
@@ -341,8 +342,9 @@ If you prefer MCP, register the same commands as a server and turn the skill off
 codex mcp add arcmod -- arcmod mcp
 ```
 
-If you had set this up by hand from this repository before, ArcMod replaces that `arcmod` script and the links to the skill.
-An MCP server that runs `tools/arcmod.sh` has to be registered again, because that file is gone:
+If you had set this up by hand from this repository before, ArcMod replaces that `arcmod` script and the link to the
+skill in `~/.claude/skills`. One in `~/.codex/skills` stays, so remove it, or Codex sees the skill twice. An MCP server
+that runs `tools/arcmod.sh` has to be registered again, because that file is gone:
 
 ```sh
 codex mcp remove arcmod && codex mcp add arcmod -- arcmod mcp

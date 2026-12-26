@@ -3,12 +3,12 @@
 // The arcmod command that ArcMod has inside, as a command of the shell: a link in a folder of commands, and a shorter
 // one, arc, if no other program has that name. Its skill for coding agents is further down.
 typedef NS_ENUM(NSInteger, ArcModCommandState) {
-	ArcModCommandUnknown,       // not looked at yet, or the shell didn't say which folders it uses
+	ArcModCommandUnknown,       // not looked at yet
 	ArcModCommandLinked,        // as arcmod and arc
 	ArcModCommandLinkedOnce,    // as arcmod. `place` has the other arc
-	ArcModCommandHidden,        // in `place`, where the shell doesn't look, or hasn't said that it does
+	ArcModCommandHidden,        // only in `place`, where the shell doesn't look, or hasn't said that it does
 	ArcModCommandOther,         // `place` is another ArcMod, which has the links
-	ArcModCommandNeedsPassword, // to put it in `place`: no folder that the shell uses can be changed without one
+	ArcModCommandNeedsPassword, // to put it in `place` or, with the switch off, to remove it from there
 	ArcModCommandTaken,         // `place` is another program called arcmod
 	ArcModCommandRemoved,
 };
@@ -20,17 +20,18 @@ typedef struct {
 // /usr/local/bin, /opt/homebrew/bin and ~/.local/bin, in this order.
 NSArray<NSString *> *ArcModCommandFolders(void);
 // The folders that a new Terminal window of this user looks for commands in. Runs their shell with their own start files,
-// for five seconds at most, and once more without those for a Terminal window if it didn't answer. Nil if it doesn't say.
+// for five seconds at most, and once more without those for a Terminal window if it didn't answer. None if it doesn't say.
 NSArray<NSString *> *ArcModShellFolders(NSString *shell, NSString *home);
-// Makes the links, or puts them right. It only ever replaces links to an ArcMod's own command, and the script that
-// README.md had people make by hand. An ArcMod that's still there keeps its links, unless this one is in /Applications.
-// Start files can do anything, so `shellFolders` is only called after a click, or if something has to be put in place.
-// `wasHidden`: that's how it was found when the shell was last asked.
-ArcModCommandLinks ArcModLinkCommand(NSString *program, NSArray<NSString *> *folders, BOOL isClick, BOOL wasHidden, NSArray<NSString *> *(^shellFolders)(void));
-// Removes what ArcModLinkCommand may make, from every folder. NeedsPassword if one of them can't be changed.
-ArcModCommandLinks ArcModUnlinkCommand(NSArray<NSString *> *folders);
-// The same two as a shell script to run as an administrator. Nil if there's nothing it may do. It uses a folder that the
-// shell looks in, or the first one if there's none.
+// Makes the links, puts them right or, after a click, removes them, as far as that needs no password. The answer comes only
+// from what's there then, what the shell last said and the switch, so a restart changes nothing about it.
+// - It only ever replaces links to an ArcMod's own command, and the script that README.md had people make by hand. An
+//   ArcMod that's still there keeps its links, unless this one is in /Applications.
+// - What's switched off is only removed on the click. The person can have put something of their own there since.
+// - `shellFolders` is what the shell last said, or nil if it was never asked. Its start files can do anything, so
+//   `askShell` is only called then, after a click, or if something has to be put in place.
+ArcModCommandLinks ArcModUpdateLinks(BOOL on, BOOL isClick, NSString *program, NSArray<NSString *> *folders, NSArray<NSString *> *shellFolders, NSArray<NSString *> *(^askShell)(void));
+// The rest as a shell script to run as an administrator. Nil if there's nothing it may do. It only touches the first folder:
+// the others are the person's own, where any program could put something else in the way.
 NSString *ArcModCommandScript(BOOL on, NSString *program, NSArray<NSString *> *folders, NSArray<NSString *> *shellFolders);
 // What osascript needs to ask for the password with macOS's own question and run the script.
 NSArray<NSString *> *ArcModAdministratorArguments(NSString *script, NSString *question);
@@ -56,4 +57,7 @@ BOOL ArcModHasAgent(NSArray<NSString *> *signs);
 // `old` without what's also a place of today: one agent's folder of skills can be a link to another's.
 NSArray<NSString *> *ArcModOldPlaces(NSArray<NSString *> *old, NSArray<NSString *> *current);
 ArcModSkillState ArcModLinkSkill(NSString *skill, NSArray<NSString *> *signs, NSArray<NSString *> *places);
-ArcModSkillState ArcModUnlinkSkill(NSArray<NSString *> *signs, NSArray<NSString *> *places);
+// Removes links to an ArcMod's own skill. `alsoTheirs`: and those that people made by hand, for a click on this very switch.
+void ArcModUnlinkSkill(NSArray<NSString *> *places, BOOL alsoTheirs);
+// How it is without the skill. Failed if ours is still there and can't be removed.
+ArcModSkillState ArcModRemovedSkill(NSString *skill, NSArray<NSString *> *signs, NSArray<NSString *> *places);

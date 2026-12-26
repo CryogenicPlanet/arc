@@ -4102,12 +4102,34 @@ const commandLinks: Group = { name: "arcmod command in Settings", run: async (_s
     if (askedBefore !== 1 || asked() !== 1) return `the shell's start files ran ${askedBefore} times at the first launch and ${asked() - askedBefore} times at this one`;
     return await become(`${command} | ${own} | ${skill}`) ?? (linked(join(codex, "skills/arcmod")) === "" ? undefined : "the old one is still there") ?? await settingsOpen() ?? await says("Skill for Codex and others", "It's in ~/.agents/skills, which pi, ");
   });
+  await step("turning the command off leaves the skill that was off already", async () => {
+    if (await press("arcmod command") === undefined) return "there is no switch for the command";
+    const off = await become(` |  | ${own} | `);
+    if (off !== undefined) return off;
+    return await press("arcmod command") === undefined ? "there is no switch for the command any more" : await become(`${command} | ${own} | ${skill}`);
+  });
   await step("switching it on again brings it back", async () => await press("Skill for Claude Code") === undefined ? "there is no switch" : await become(`${command} | ${skill} | ${skill}`));
   await step("without the command there's no skill, and both come back", async () => {
     if (await press("arcmod command") === undefined) return "there is no switch for the command";
     const off = await become(" |  |  | ") ?? await says("Needs the arcmod command, which is switched off.");
     if (off !== undefined) return off;
     return await press("arcmod command") === undefined ? "there is no switch for the command any more" : await become(`${command} | ${skill} | ${skill}`);
+  });
+  // A Terminal that doesn't look there. Only the button asks it again.
+  const starts = [".zshrc", ".bash_profile"].map((file) => join(home, file)), hidden = "Terminal may not find it there";
+  const looks = readFileSync(join(home, ".zshrc"), "utf8");
+  await step("Settings says where the command is if Terminal doesn't look there", async () => {
+    starts.forEach((file) => { writeFileSync(file, "export PATH=/usr/bin:/bin\n"); });
+    for (const _ of ["off", "on"]) if (await press("arcmod command") === undefined) return "there is no switch for the command";
+    return await become(`${command} | ${skill} | ${skill}`) ?? await says(hidden);
+  });
+  await start({ keepData: true, settings });
+  await step("it still says so after a restart, until Check Again", async () => {
+    const wrong = await settingsOpen() ?? await says(hidden);
+    if (wrong !== undefined) return wrong;
+    starts.forEach((file) => { writeFileSync(file, looks); });
+    if (await press("Check Again") === undefined) return "there is no button";
+    return await waitFor(async () => (await texts()).includes(hidden) ? undefined : true, 8) === undefined ? "it says so after the button as well" : await says("as arcmod or arc. It's in ");
   });
   rmSync(join(bin, "arcmod"));
   writeFileSync(join(bin, "arcmod"), "#!/bin/sh\n", { mode: 0o755 });

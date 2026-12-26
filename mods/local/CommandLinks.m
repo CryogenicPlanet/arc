@@ -83,7 +83,7 @@ static NSArray<NSString *> *AskShell(NSString *shell, NSString *home, NSArray<NS
 	return folders;
 }
 // Terminal starts an interactive login shell, and many people set PATH in a file that only such a one reads.
-NSArray<NSString *> *ArcModShellFolders(NSString *shell, NSString *home) { return AskShell(shell, home, @[@"-l", @"-i"]) ?: AskShell(shell, home, @[@"-l"]); }
+NSArray<NSString *> *ArcModShellFolders(NSString *shell, NSString *home) { return AskShell(shell, home, @[@"-l", @"-i"]) ?: AskShell(shell, home, @[@"-l"]) ?: @[]; }
 
 static BOOL IsFolder(NSString *path) { BOOL isFolder = NO; return [NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isFolder] && isFolder; }
 static BOOL CanChange(NSString *folder) { return IsFolder(folder) && access(folder.fileSystemRepresentation, W_OK) == 0; }
@@ -96,89 +96,110 @@ static BOOL PutLink(NSString *target, NSString *path) {
 	return NO;
 }
 // The other ArcMod that a link leads to, if it's still there and has a better right to it than this one.
-static NSString *OtherArcMod(NSString *link, NSString *mine) {
+static NSString *OtherArcMod(NSString *path, NSString *mine) {
+	NSString *link = LinkAt(path);
+	if (link && !link.isAbsolutePath) link = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:link].stringByStandardizingPath;
 	NSString *(^appOf)(NSString *) = ^NSString *(NSString *path) { NSRange inside = [path rangeOfString:@".app/Contents/"]; return path && inside.location != NSNotFound ? [path substringToIndex:inside.location + 4] : nil; };
 	NSString *other = appOf(link), *own = appOf(mine);
 	if (!other || [other isEqualToString:own] || access(link.fileSystemRepresentation, F_OK) != 0) return nil;
 	return [other containsString:@"/.Trash"] || [own hasPrefix:@"/Applications/"] ? nil : other;
 }
 
-// Links that aren't this ArcMod's to change: another program's, or another ArcMod's. Unknown if there are none.
+// Commands that aren't this ArcMod's to change: another program's, or another ArcMod's. Unknown if there are none.
 static ArcModCommandLinks Kept(NSString *program, NSArray<NSString *> *folders, NSArray<NSString *> *shellFolders) {
 	NSString *other = OtherCommand(folders, shellFolders);
 	if (other) return (ArcModCommandLinks){ ArcModCommandTaken, other };
-	for (NSString *folder in folders) if ((other = OtherArcMod(LinkAt(Command(folder)), program))) return (ArcModCommandLinks){ ArcModCommandOther, other };
+	for (NSString *folder in folders) if ((other = OtherArcMod(Command(folder), program))) return (ArcModCommandLinks){ ArcModCommandOther, other };
 	return (ArcModCommandLinks){ ArcModCommandUnknown, nil };
 }
-static NSArray<NSString *> *FoldersWithOurs(NSArray<NSString *> *folders) {
-	return [folders filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *folder, __unused NSDictionary *bindings) { return IsOurs(Command(folder)); }]];
-}
-// Never makes a folder of Homebrew's, which has to be the user's.
-static NSString *PasswordFolder(NSArray<NSString *> *folders, NSArray<NSString *> *shellFolders) {
-	for (NSString *folder in folders) if ([shellFolders containsObject:folder] && (folder == folders.firstObject || IsFolder(folder))) return folder;
-	return folders.firstObject;
-}
-// arc, unless another program has that name. If one came later, ours goes. Without the shell's folders nobody knows, so
-// none is made then.
-static ArcModCommandLinks Linked(NSString *folder, NSArray<NSString *> *folders, NSArray<NSString *> *shellFolders) {
-	NSString *other = OtherShort(folders, shellFolders ?: @[]);
-	if (other && IsOurShort(folder)) unlink(Short(folder).fileSystemRepresentation);
-	if (other) return (ArcModCommandLinks){ ArcModCommandLinkedOnce, other };
-	BOOL isShort = IsOurShort(folder) || (shellFolders && symlink(kCommand.fileSystemRepresentation, Short(folder).fileSystemRepresentation) == 0);
-	return (ArcModCommandLinks){ isShort ? ArcModCommandLinked : ArcModCommandLinkedOnce, isShort ? folder : nil };
+static BOOL Leads(NSString *folder, NSString *program) { return [LinkAt(Command(folder)) isEqualToString:program]; }
+// One of ours that leads to something else than this ArcMod. The shell passes over a link that leads nowhere.
+static BOOL LeadsElsewhere(NSString *folder, NSString *program) {
+	return IsOurs(Command(folder)) && !Leads(folder, program) && access(Command(folder).fileSystemRepresentation, F_OK) == 0;
 }
 
-ArcModCommandLinks ArcModLinkCommand(NSString *program, NSArray<NSString *> *folders, BOOL isClick, BOOL wasHidden, NSArray<NSString *> *(^askShell)(void)) {
-	ArcModCommandLinks kept = Kept(program, folders, @[]);
-	NSArray<NSString *> *found = FoldersWithOurs(folders);
-	BOOL isRight = found.count > 0;
-	for (NSString *folder in found) if (![LinkAt(Command(folder)) isEqualToString:program]) isRight = NO;
+static ArcModCommandLinks Look(BOOL on, NSString *program, NSArray<NSString *> *folders, NSArray<NSString *> *shellFolders) {
+	NSString *first = folders[0], *seen = nil, *hidden = nil;
+	if (!on) {
+		BOOL isLeft = !CanChange(first) && (Leads(first, program) || LeadsElsewhere(first, program)) && !OtherArcMod(Command(first), program);
+		return isLeft ? (ArcModCommandLinks){ ArcModCommandNeedsPassword, first } : (ArcModCommandLinks){ ArcModCommandRemoved, nil };
+	}
+	ArcModCommandLinks kept = Kept(program, folders, shellFolders);
 	if (kept.state != ArcModCommandUnknown) return kept;
-	BOOL asks = isClick || !isRight;
-	NSArray<NSString *> *shellFolders = asks ? askShell() : nil;
-	kept = Kept(program, folders, shellFolders ?: @[]);
-	if (kept.state != ArcModCommandUnknown) return kept;
+	for (NSString *folder in folders) if (LeadsElsewhere(folder, program))
+		return CanChange(folder) || folder == first ? (ArcModCommandLinks){ ArcModCommandNeedsPassword, first } : (ArcModCommandLinks){ ArcModCommandTaken, Command(folder) };
+	NSString *otherShort = OtherShort(folders, shellFolders);
+	for (NSString *folder in folders) {
+		if (!Leads(folder, program)) continue;
+		if (![shellFolders containsObject:folder]) hidden = hidden ?: folder;
+		else if (!otherShort && IsOurShort(folder)) return (ArcModCommandLinks){ ArcModCommandLinked, folder };
+		else seen = folder;
+	}
+	if (seen) return (ArcModCommandLinks){ ArcModCommandLinkedOnce, otherShort };
+	return hidden && ![shellFolders containsObject:first] ? (ArcModCommandLinks){ ArcModCommandHidden, hidden } : (ArcModCommandLinks){ ArcModCommandNeedsPassword, first };
+}
 
-	NSString *seen = nil;
-	for (NSString *folder in found) if (!seen && [shellFolders containsObject:folder]) seen = folder;
+static void Link(NSString *program, NSArray<NSString *> *folders, NSArray<NSString *> *shellFolders) {
+	if (Kept(program, folders, shellFolders).state != ArcModCommandUnknown) return;
+	NSString *first = folders[0], *seen = nil, *hidden = nil;
+	// Each one that's there, because the shell takes the first it finds.
+	for (NSString *folder in folders) if (IsOurs(Command(folder)) && !Leads(folder, program) && CanChange(folder)) PutLink(program, Command(folder));
+	for (NSString *folder in folders) {
+		if (!Leads(folder, program)) continue;
+		if ([shellFolders containsObject:folder]) seen = seen ?: folder;
+		else hidden = hidden ?: folder;
+	}
 	for (NSString *folder in folders) if (!seen && [shellFolders containsObject:folder] && CanChange(folder) && PutLink(program, Command(folder))) seen = folder;
 	// Such as ~/.local/bin, which not everyone has.
 	for (NSString *folder in folders) if (!seen && [shellFolders containsObject:folder] && !IsThere(folder)
 		&& [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL] && PutLink(program, Command(folder))) seen = folder;
-	NSString *chosen = seen ?: found.firstObject;
-	if (!chosen && !shellFolders) return (ArcModCommandLinks){ ArcModCommandUnknown, nil };
-	// Each one that's there, because the shell takes the first it finds.
-	for (NSString *folder in found) if (![LinkAt(Command(folder)) isEqualToString:program] && !(CanChange(folder) && PutLink(program, Command(folder)))) chosen = nil;
-	NSString *better = PasswordFolder(folders, shellFolders);
-	if (!chosen || (!seen && [shellFolders containsObject:better])) return (ArcModCommandLinks){ ArcModCommandNeedsPassword, better };
-	ArcModCommandLinks links = Linked(chosen, folders, shellFolders);
-	return (asks ? seen != nil : !wasHidden) ? links : (ArcModCommandLinks){ ArcModCommandHidden, chosen };
+	// Better where the shell may not look than nowhere, if it needs no password.
+	if (!seen && !hidden && CanChange(first) && PutLink(program, Command(first))) hidden = first;
+	// arc, unless another program has that name. If one came later, ours goes. If the shell didn't answer, nobody knows, so
+	// none is made.
+	NSString *folder = seen ?: hidden, *other = OtherShort(folders, shellFolders);
+	if (folder && other && IsOurShort(folder)) unlink(Short(folder).fileSystemRepresentation);
+	if (folder && !other && shellFolders.count && !IsThere(Short(folder))) symlink(kCommand.fileSystemRepresentation, Short(folder).fileSystemRepresentation);
 }
-
-ArcModCommandLinks ArcModUnlinkCommand(NSArray<NSString *> *folders) {
-	NSString *left = nil;
+static void Unlink(NSArray<NSString *> *folders) {
 	for (NSString *folder in folders) {
 		if (IsOurShort(folder)) unlink(Short(folder).fileSystemRepresentation);
-		if (IsOurs(Command(folder)) && unlink(Command(folder).fileSystemRepresentation) != 0) left = folder;
+		if (IsOurs(Command(folder))) unlink(Command(folder).fileSystemRepresentation);
 	}
-	return (ArcModCommandLinks){ left ? ArcModCommandNeedsPassword : ArcModCommandRemoved, left };
+}
+
+ArcModCommandLinks ArcModUpdateLinks(BOOL on, BOOL isClick, NSString *program, NSArray<NSString *> *folders, NSArray<NSString *> *shellFolders, NSArray<NSString *> *(^askShell)(void)) {
+	if (on && (isClick || !shellFolders || Look(on, program, folders, shellFolders).state == ArcModCommandNeedsPassword)) {
+		// Its start files can do anything, so not if there's nothing to put anywhere.
+		ArcModCommandLinks kept = Kept(program, folders, @[]);
+		if (kept.state != ArcModCommandUnknown) return kept;
+		shellFolders = askShell();
+	}
+	if (on) Link(program, folders, shellFolders);
+	else if (isClick) Unlink(folders);
+	return Look(on, program, folders, shellFolders);
 }
 
 static NSString *Quoted(NSString *value) { return [NSString stringWithFormat:@"'%@'", [value stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]]; }
 
+// Removes it only if it's still what it is now: the question can be open for a while.
+static NSString *RemoveStep(NSString *path) {
+	NSString *link = LinkAt(path);
+	NSString *isSame = link ? [NSString stringWithFormat:@"[ \"$(/usr/bin/readlink %@)\" = %@ ]", Quoted(path), Quoted(link)]
+		: [NSString stringWithFormat:@"[ ! -L %@ ] && [ \"$(/bin/cat %@)\" = \"$(printf %%s %@)\" ]", Quoted(path), Quoted(path), Quoted([NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL] ?: @"")];
+	return [NSString stringWithFormat:@"%@ && /bin/rm -f %@", isSame, Quoted(path)];
+}
 NSString *ArcModCommandScript(BOOL on, NSString *program, NSArray<NSString *> *folders, NSArray<NSString *> *shellFolders) {
 	NSMutableArray<NSString *> *steps = [NSMutableArray new];
-	for (NSString *folder in folders) {
-		if (IsOurShort(folder)) [steps addObject:[@"/bin/rm -f " stringByAppendingString:Quoted(Short(folder))]];
-		if (IsOurs(Command(folder))) [steps addObject:[@"/bin/rm -f " stringByAppendingString:Quoted(Command(folder))]];
-	}
+	NSString *folder = folders[0];
+	if (IsOurShort(folder)) [steps addObject:RemoveStep(Short(folder))];
+	if (IsOurs(Command(folder))) [steps addObject:RemoveStep(Command(folder))];
 	if (on) {
-		NSString *folder = PasswordFolder(folders, shellFolders);
-		if (Kept(program, folders, shellFolders ?: @[]).state != ArcModCommandUnknown) return nil;
+		if (Kept(program, folders, shellFolders).state != ArcModCommandUnknown) return nil;
 		// ln fails if something is there by now.
 		[steps addObject:[@"/bin/mkdir -p " stringByAppendingString:Quoted(folder)]];
 		[steps addObject:[NSString stringWithFormat:@"/bin/ln -sh %@ %@", Quoted(program), Quoted(Command(folder))]];
-		if (shellFolders && !OtherShort(folders, shellFolders)) [steps addObject:[NSString stringWithFormat:@"/bin/ln -sh %@ %@", kCommand, Quoted(Short(folder))]];
+		if (shellFolders.count && !OtherShort(folders, shellFolders)) [steps addObject:[NSString stringWithFormat:@"/bin/ln -sh %@ %@", kCommand, Quoted(Short(folder))]];
 	}
 	return steps.count ? [steps componentsJoinedByString:@" && "] : nil;
 }
@@ -207,9 +228,11 @@ BOOL ArcModCommandWorks(ArcModCommandLinks links) {
 	return links.state == ArcModCommandLinked || links.state == ArcModCommandLinkedOnce || links.state == ArcModCommandHidden || links.state == ArcModCommandOther;
 }
 
+static BOOL IsAppSkill(NSString *path) { return [LinkAt(path) hasSuffix:@".app/Contents/Resources/skills/arcmod"]; }
+// Or a person's own, to a copy of the repository.
 static BOOL IsOurSkill(NSString *path) {
 	NSString *link = LinkAt(path);
-	if ([link hasSuffix:@".app/Contents/Resources/skills/arcmod"]) return YES;
+	if (IsAppSkill(path)) return YES;
 	return link.isAbsolutePath && [link hasSuffix:@"/skills/arcmod"]
 		&& IsThere([link.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"mods/hello/ArcMod.m"]);
 }
@@ -238,17 +261,18 @@ ArcModSkillState ArcModLinkSkill(NSString *skill, NSArray<NSString *> *signs, NS
 	if (!ArcModHasAgent(signs)) return ArcModSkillNoAgent;
 	NSString *path = places[0], *folder = path.stringByDeletingLastPathComponent;
 	if (IsThere(path) && !IsOurSkill(path)) return ArcModSkillTaken;
-	if (![LinkAt(path) isEqualToString:skill] && !OtherArcMod(LinkAt(path), skill)) {
+	if (![LinkAt(path) isEqualToString:skill] && !OtherArcMod(path, skill)) {
 		[NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
 		if (!CanChange(folder) || !PutLink(skill, path)) return ArcModSkillFailed;
 	}
 	// Only now: until then, an older link is better than none.
-	ArcModUnlinkSkill(signs, [places subarrayWithRange:NSMakeRange(1, places.count - 1)]);
+	ArcModUnlinkSkill([places subarrayWithRange:NSMakeRange(1, places.count - 1)], NO);
 	return ArcModSkillLinked;
 }
-ArcModSkillState ArcModUnlinkSkill(NSArray<NSString *> *signs, NSArray<NSString *> *places) {
+void ArcModUnlinkSkill(NSArray<NSString *> *places, BOOL alsoTheirs) {
+	for (NSString *path in places) if (alsoTheirs ? IsOurSkill(path) : IsAppSkill(path)) unlink(path.fileSystemRepresentation);
+}
+ArcModSkillState ArcModRemovedSkill(NSString *skill, NSArray<NSString *> *signs, NSArray<NSString *> *places) {
 	if (!ArcModHasAgent(signs)) return ArcModSkillNoAgent;
-	ArcModSkillState state = ArcModSkillRemoved;
-	for (NSString *path in places) if (IsOurSkill(path) && unlink(path.fileSystemRepresentation) != 0) state = ArcModSkillFailed;
-	return state;
+	return [LinkAt(places[0]) isEqualToString:skill] && !CanChange(places[0].stringByDeletingLastPathComponent) ? ArcModSkillFailed : ArcModSkillRemoved;
 }
