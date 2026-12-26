@@ -107,6 +107,24 @@ static IMP replace(Class owner, SEL selector, IMP implementation) {
 // The window that AppKit gives the keyboard to, also after focusWindow() says another one.
 static NSWindow *(*realKeyWindow)(id, SEL);
 static NSWindow *windowWithKeys(void) { return realKeyWindow ? realKeyWindow(NSApp, @selector(keyWindow)) : NSApp.keyWindow; }
+// Puts the answers above in place of AppKit's own, or AppKit's back.
+static void replaceFocus(BOOL on) {
+  static BOOL replaced;
+  static IMP own[5];
+  if (on == replaced) return;
+  Class owners[] = {NSWindow.class, NSWindow.class, NSApplication.class, NSApplication.class, NSApplication.class};
+  SEL names[] = {@selector(isKeyWindow), @selector(isMainWindow), @selector(isActive), @selector(keyWindow), @selector(mainWindow)};
+  IMP ours[] = {(IMP)isFocused, (IMP)isMain, (IMP)isActive, (IMP)focused, (IMP)mainOne};
+  // With notice, as in focusWindow().
+  for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp willChangeValueForKey:key];
+  for (int i = 0; i < 5; i++) {
+    IMP was = replace(owners[i], names[i], on ? ours[i] : own[i]);
+    if (on) own[i] = was;
+  }
+  realKeyWindow = on ? (NSWindow *(*)(id, SEL))own[3] : NULL;
+  for (NSString *key in @[@"keyWindow", @"mainWindow"]) [NSApp didChangeValueForKey:key];
+  replaced = on;
+}
 // A new browser window comes to the front of an app that is active. In the background macOS sometimes leaves it behind the
 // others, and then AppleScript's "front window" is another one. A window that's put behind another on purpose stays there.
 static void (*showInFront[2])(NSWindow *, SEL, id);
@@ -151,11 +169,7 @@ static BOOL focusWindow(NSString *wanted) {
   mainWindow = focusedWindow.sheetParent ?: (focusedWindow.canBecomeMainWindow ? focusedWindow : browser);
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    replace(NSWindow.class, @selector(isKeyWindow), (IMP)isFocused);
-    replace(NSWindow.class, @selector(isMainWindow), (IMP)isMain);
-    replace(NSApplication.class, @selector(isActive), (IMP)isActive);
-    realKeyWindow = (NSWindow *(*)(id, SEL))replace(NSApplication.class, @selector(keyWindow), (IMP)focused);
-    replace(NSApplication.class, @selector(mainWindow), (IMP)mainOne);
+    replaceFocus(YES);
     orderWindow = (void (*)(NSWindow *, SEL, NSWindowOrderingMode, NSInteger))method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(orderWindow:relativeTo:)), (IMP)noteOrder);
     showInFront[0] = (void (*)(NSWindow *, SEL, id))method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(makeKeyAndOrderFront:)), (IMP)showAsActive);
     showInFront[1] = (void (*)(NSWindow *, SEL, id))method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(orderFront:)), (IMP)showAsActive);
@@ -798,15 +812,26 @@ static NSDictionary *answer(NSDictionary *request) {
   if ([action isEqual:@"browserState"]) return @{@"page": browserState(pageWithAddress(request[@"address"])), @"copy": browserState(copies.lastObject)};
   if ([action isEqual:@"focus"]) {
     if (!focusWindow(request[@"window"] ?: @"Arc.BrowserWindow")) return @{@"focused": @NO};
-    // With `type`, also puts the keyboard in the window's page ("other page": in the one of a split that doesn't have it), or
-    // in its text field with all of its text selected.
+    // With `type`, also puts the keyboard in the window's page, or in its text field with all of its text selected.
     NSString *type = request[@"type"];
     if (!type) return @{@"focused": @YES};
-    NSView *view = [type isEqual:@"text"] ? textField(focusedWindow) : shownView(focusedWindow.contentView, ^BOOL(NSView *page) { return [NSStringFromClass(page.class) isEqual:@"RenderWidgetHostViewCocoa"] && !([type isEqual:@"other page"] && page == focusedWindow.firstResponder); });
+    NSView *view = [type isEqual:@"text"] ? textField(focusedWindow) : shownView(focusedWindow.contentView, ^BOOL(NSView *page) { return [NSStringFromClass(page.class) isEqual:@"RenderWidgetHostViewCocoa"]; });
     BOOL took = view && [focusedWindow makeFirstResponder:view];
     if (took && [type isEqual:@"text"]) [NSApp sendAction:@selector(selectAll:) to:focusedWindow.firstResponder from:nil];
     id answers = [NSApp targetForAction:NSSelectorFromString(@"copyAction:") to:nil from:nil];
     return @{@"focused": @(took), @"window": NSStringFromClass(focusedWindow.class), @"keyboard": NSStringFromClass(focusedWindow.firstResponder.class) ?: @"", @"copy": answers ? NSStringFromClass([answers class]) : @"nothing"};
+  }
+  // With `on`, AppKit itself says who has the focus.
+  if ([action isEqual:@"ownFocus"]) {
+    replaceFocus(![request[@"on"] boolValue]);
+    return @{@"replaced": realKeyWindow ? @YES : @NO};
+  }
+  // A person's click in the page of a split that doesn't have the keyboard, near its right edge.
+  if ([action isEqual:@"clickOtherPage"]) {
+    NSWindow *window = browserWindow();
+    NSView *page = shownView(window.contentView, ^BOOL(NSView *view) { return [NSStringFromClass(view.class) isEqual:@"RenderWidgetHostViewCocoa"] && view != window.firstResponder; });
+    if (page) clickAt(window, [page convertPoint:NSMakePoint(NSMaxX(page.bounds) - 30, NSMidY(page.bounds)) toView:nil], NO, 0);
+    return @{@"clicked": @(page != nil)};
   }
   if ([action isEqual:@"safariData"]) {
     if (@available(macOS 14.0, *)) return safariData(request);

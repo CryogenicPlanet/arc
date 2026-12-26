@@ -3700,7 +3700,8 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     if (clicked.believes !== "true") return `right after the click it said ${clicked.believes}, so this proves nothing`;
     return await asYou("?mine", "String(document.hasFocus())") === "false" ? undefined : "it does. This needs a change in the engine";
   }));
-  report(await watch("arcmod: here names the page in front, also in Little Arc and in a split", async () => {
+  const noKeyboard = "macOS didn't give the window the keyboard, and then no click reaches a page";
+  const inFront = await watch("arcmod: here names the page in front, also in Little Arc and in a split", async () => {
     const isNamed = async (what: string, query: string): Promise<string | undefined> => {
       const { code, said } = await one.run(["here"]);
       return code === 0 && said.startsWith(`${await nameOf(one, query)} is on screen, a tab of the user's.`) && said.includes(`?${query}`) ? undefined : `${what}, it answered ${said.slice(0, 300)}`;
@@ -3716,34 +3717,55 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     await close("little");
     if (await waitFor(async () => await disturbed() === undefined ? true : undefined, 8) === undefined) return `after Little Arc, ${await disturbed()}`;
     if (little !== undefined) return little;
-    // A split that a person opens from a link's menu. AppleScript knows which of its pages has the focus.
+    // A split that a person opens from a link's menu.
     await tell(`tell front window to make new tab with properties {URL:"${site.url}/menu?left"}`);
-    await waitFor(async () => await shown("?left") && await asYou("?left", "String(document.hidden)") === "false" ? true : undefined, 8);
-    await asYou("?left", "link.href = '/color/20c060?right'; 1");
-    const { sessionId } = await observer.send("Target.attachToTarget", { targetId: (await pages()).find(({ url }) => url.includes("?left"))?.id ?? "", flatten: true });
-    const send: Page["send"] = async (method, params) => await observer.send(method, params, String(sessionId));
-    const { result } = await rightClick({ ...observer, send, evaluate: async (expression) => {
-      const { result: value } = await send("Runtime.evaluate", { expression, returnByValue: true });
-      return isRecord(value) ? value.value : undefined;
-    } }, "link", "Open Link in Split View");
-    await observer.send("Target.detachFromTarget", { sessionId: String(sessionId) });
-    if (result !== "pressed" || await waitFor(async () => await shown("?right") ? true : undefined, 8) === undefined) return `no split opened: ${result}`;
-    await Bun.sleep(1000);
-    const seen: string[] = [];
-    for (const _ of ["the page that has the focus", "the other one"]) {
-      const query = (await tell("get URL of active tab of front window")).split("?")[1] ?? "";
-      const wrong = await isNamed(`in a split with ?${query} in front`, query);
-      if (wrong !== undefined) return wrong;
-      seen.push(query);
-      await probe({ do: "focus", window: "Arc.BrowserWindow", type: "other page" });
-      await Bun.sleep(500);
-    }
+    const inSplit = async (): Promise<string | undefined> => {
+      await waitFor(async () => await shown("?left") && await asYou("?left", "String(document.hidden)") === "false" ? true : undefined, 8);
+      await asYou("?left", "link.href = '/color/20c060?right'; 1");
+      const { sessionId } = await observer.send("Target.attachToTarget", { targetId: (await pages()).find(({ url }) => url.includes("?left"))?.id ?? "", flatten: true });
+      const send: Page["send"] = async (method, params) => await observer.send(method, params, String(sessionId));
+      const { result } = await rightClick({ ...observer, send, evaluate: async (expression) => {
+        const { result: value } = await send("Runtime.evaluate", { expression, returnByValue: true });
+        return isRecord(value) ? value.value : undefined;
+      } }, "link", "Open Link in Split View");
+      await observer.send("Target.detachFromTarget", { sessionId: String(sessionId) });
+      if (result !== "pressed" || await waitFor(async () => await shown("?right") ? true : undefined, 8) === undefined) return `no split opened: ${result}`;
+      await Bun.sleep(1000);
+      const active = async (): Promise<string> => (await tell("get URL of active tab of front window")).split("?")[1] ?? "";
+      const query = await active();
+      const opened = await isNamed(`in a split with ?${query} in front`, query);
+      if (opened !== undefined) return opened;
+      // While the probe answers for AppKit, no window gets the keyboard back after "Allow remote debugging?". Then a
+      // first click only gives the window the keyboard, and the page gets the next one.
+      output(["open", app]);
+      await Bun.sleep(1000);
+      if ((await probe({ do: "ownFocus", on: true }))?.replaced !== false) return "the probe still answers for AppKit";
+      const hasKeyboard = async (): Promise<boolean> => (await windows()).some((window) => window.class === "Arc.BrowserWindow" && window.key);
+      if (!await hasKeyboard()) await probe({ do: "clickOtherPage" });
+      if (await waitFor(async () => await hasKeyboard() ? true : undefined, 5) === undefined) return noKeyboard;
+      await Bun.sleep(1000);
+      const { clicked } = await probe({ do: "clickOtherPage" }) ?? {};
+      if (clicked !== true && clicked !== 1) return "there's no other page to click in";
+      await Bun.sleep(1000);
+      const other = query === "left" ? "right" : "left";
+      const focused = [];
+      for (const part of ["left", "right"]) if (await asYou(`?${part}`, "String(document.hasFocus())") === "true") focused.push(part);
+      const said = `after a click in ?${other}, Arc's active tab is ?${await active()}, the focus is in ${focused.join(" and ") || "neither page"}, and here answered ${await say(one, "here")}`;
+      return focused.join() === other && await active() === other && await isNamed("", other) === undefined ? undefined : said.slice(0, 500);
+    };
+    const before = output(["lsappinfo", "info", "-only", "bundlepath", output(["lsappinfo", "front"])]).split('"')[3];
+    // The next checks need your tab on screen and the same app in front, whatever happened.
+    const split = await inSplit().catch(String);
+    const { replaced } = await probe({ do: "ownFocus", on: false }) ?? {};
+    if (before !== undefined) output(["open", before]);
     await close("right");
     await close("left");
     await observer.send("Target.activateTarget", { targetId: (await pages()).find(({ url }) => url.includes("?yours"))?.id ?? "" });
-    if (await waitFor(async () => await disturbed() === undefined ? true : undefined, 8) === undefined) return `after the split, ${await disturbed()}`;
-    return seen.toSorted().join(" ") === "left right" ? undefined : `only ${seen.join(" and ")} had the focus in the split, so this proves less than it says`;
-  }));
+    if (replaced !== true) return `${split ?? ""} after the split, the probe doesn't answer for AppKit any more`;
+    if (await waitFor(async () => await disturbed() === undefined ? true : undefined, 8) === undefined) return `${split ?? ""} after the split, ${await disturbed()}`;
+    return split;
+  });
+  report(inFront.detail === noKeyboard ? { ...inFront, outcome: "untested" } : inFront);
   report(await watch("arcmod: a picture of the tab you're looking at changes nothing in it", async () => {
     await asYou("?yours", `window.log = []; document.body.insertAdjacentHTML("beforeend", "<div id=inner style='position:fixed;left:0;top:0;width:60px;height:40px;overflow:auto'><p style='height:900px;background:linear-gradient(red,blue)'>Row</p><button>Below</button></div>");
       inner.scrollTop = 300; setTimeout(() => { for (const type of ["resize", "scroll"]) addEventListener(type, () => { log.push(type); }, true); visualViewport.addEventListener("resize", () => { log.push("zoom"); }); }, 200); 1`);
