@@ -311,11 +311,12 @@ you're doing. You can watch it and sign in there. All incognito windows share th
 ones you have open. With `--headless` there's no window, and the session is the agent's own and always signed out. To let
 the agent work in an incognito window of yours, tell it to use that one: `open --incognito --window w3`.
 
-ArcMod brings the command along. At each launch it makes sure that `arcmod` is in a folder of commands that your login
-shell uses: `/usr/local/bin`, `/opt/homebrew/bin` or `~/.local/bin`, the first that it can change. If there's none,
-**Settings → ArcMod** has a button that asks for your password and uses `/usr/local/bin`. `arc` is a shorter name for the
-same command, unless another program has it. ArcMod never replaces another program or edits your shell's start files. It
-needs macOS 14.
+ArcMod brings the command along. At its first launch it asks your shell where it looks for commands, which runs your
+shell's start files once. Then it puts `arcmod` in `/usr/local/bin`, `/opt/homebrew/bin` or `~/.local/bin`, the first of
+them that your shell uses and ArcMod can change. If there's none, **Settings → ArcMod** has a button that asks for your
+password. `arc` is a shorter name for the same command, unless another program has it. Later launches only put right what's
+missing, or what leads to an ArcMod that's gone. ArcMod never replaces another program or edits your shell's start files.
+The command needs macOS 14, and ArcMod has to be in Applications, not on the disk image.
 
 If Claude Code, Codex or another agent with a `~/.agents` folder is on your Mac, ArcMod also gives it the skill, a short
 text on when and how to use the command. It's a link to the one inside ArcMod, so it always fits your version:
@@ -328,8 +329,8 @@ text on when and how to use the command. It's a link to the one inside ArcMod, s
 
 Besides Codex, `~/.agents/skills` is read by pi, Gemini CLI, opencode, GitHub Copilot, Zed and others.
 
-Off removes the link at once, and it stays off after updates. Anything of your own in these places stays as it is. ArcMod
-changes nothing else of Claude Code's or Codex's, such as their settings.
+Off removes the link at once, and it stays off after updates. Anything of your own in these places stays as it is, also
+what you put there later. ArcMod changes nothing else of Claude Code's or Codex's, such as their settings.
 
 What's left to do is to open `chrome://inspect/#remote-debugging` in ArcMod and turn on **Allow remote debugging for this
 browser instance**. Then ask your agent for "direct browser use". In Codex, `$arcmod` always starts the skill.
@@ -338,6 +339,14 @@ If you prefer MCP, register the same commands as a server and turn the skill off
 
 ```sh
 codex mcp add arcmod -- arcmod mcp
+```
+
+If you had set this up by hand from this repository before, ArcMod replaces that `arcmod` script and the links to the skill.
+An MCP server that runs `tools/arcmod.sh` has to be registered again, because that file is gone:
+
+```sh
+codex mcp remove arcmod && codex mcp add arcmod -- arcmod mcp
+claude mcp remove arcmod; claude mcp add --scope user arcmod -- arcmod mcp
 ```
 
 ArcMod asks **Allow remote debugging?** the first time an agent opens a page, once per agent session. A small process
@@ -451,8 +460,8 @@ prints. `bun tools/passkeys.ts uninstall` undoes it.
 
 ## Build from source
 
-You need Xcode Command Line Tools (`xcode-select --install`), [Bun](https://bun.sh) and
-[Git LFS](https://git-lfs.com).
+You need macOS 15, Xcode Command Line Tools (`xcode-select --install`), [Bun](https://bun.sh) and
+[Git LFS](https://git-lfs.com). The compiler for the `arcmod` command is what needs macOS 15.
 
 ```sh
 git lfs install

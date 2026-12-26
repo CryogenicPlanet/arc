@@ -159,15 +159,26 @@ in `ArcMod.app/Contents/Helpers/arcmod` has 5 MB, or 2 MB in the download, and n
   except for Codex's conversation number, and closes every file that whoever started it left open. It works only from
   inside an ArcMod, and only with that one: a test build's command can't reach the everyday ArcMod.
 - **It's signed with the hardened runtime,** without exceptions, so that macOS doesn't load another program's library into
-  it. Arc Engine can then recognize it.
+  it. Arc Engine can then recognize it. The build checks the signature, the architecture, the oldest macOS and that the
+  program starts.
 - **After an update of ArcMod** an older holder keeps working while it has tabs. Once it has none, or its connection is
   gone, the next command replaces it. Until then, a command it doesn't know gets an answer that says so. The command line
   only sends what was asked for, so most commands still fit an older one.
 - **The links** are made by ArcMod itself (`mods/local/CommandLinks.m`). It replaces only links to an ArcMod's command, and
-  the script that README.md had people make by hand before.
+  the script that README.md had people make by hand before. If the ArcMod that a link leads to is still there, only the one
+  in Applications takes it over.
+- **Asking the shell runs the user's start files,** so it's only done after a click, or if something has to be put in place.
+  It's asked as an interactive login shell, as Terminal starts it, because many people set `PATH` in `.zshrc`. If that gives
+  no answer in five seconds, it's asked as a login shell alone. tcsh answers neither. Settings then offers to put
+  the command in `/usr/local/bin`, and says that Terminal may not find it there.
+- **Off removes links only on the click.** Later launches leave these places alone, because the person can have put something
+  of their own there.
+- **The password** is asked by macOS, through `osascript`. Cancel says nothing. Any other error goes to the log, and Settings
+  names that file. The test compiles the AppleScript, because its first version had a reserved word in it and nobody saw.
 - **The skill** is linked the same way, to `~/.claude/skills/arcmod` if `~/.claude` is there and to
   `~/.agents/skills/direct-browser-use` if `~/.codex` or `~/.agents` is. It goes when the command does, because it would
-  name one that doesn't exist.
+  name one that doesn't exist. `~/.codex/skills` can be a link to `~/.claude/skills`. An old place that's really another
+  agent's place of today is left alone.
 - **Codex's place.** Codex reads `~/.agents/skills` since 0.95.0 (February 2026) and `~/.codex/skills` only for
   compatibility, so our link leaves the old folder. Since 0.176.0, its model sees a skill's name and place, not its
   description. The place is the link's own path, so the link's name is where the words "direct browser use" are:

@@ -23,14 +23,16 @@ const importedBy = (files: readonly string[], from: string, seen: ReadonlySet<st
 };
 export const arcmodSources = (from = root): readonly string[] => [...importedBy([join(native, "main.ts")], from), system, manifest, join(native, "parts.d.ts"), "tools/page-kit.js"];
 
-const run = (command: readonly string[], cwd: string): void => {
+const run = (command: readonly string[], cwd: string): string => {
   const result = Bun.spawnSync([...command], { cwd, env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: process.env.HOME, TMPDIR: tmpdir() }, stdout: "pipe", stderr: "pipe" });
   if (!result.success) throw new Error(`${command.join(" ")}\n${result.stdout.toString()}${result.stderr.toString()}`);
+  return `${result.stdout.toString()}${result.stderr.toString()}`;
 };
-export const buildArcmod = (program: string, { withStandIn = false }: { readonly withStandIn?: boolean } = {}): void => {
+// The folder's path ends up in the program.
+export const buildArcmod = (program: string, { withStandIn = false, folder = mkdtempSync(join(tmpdir(), "arcmod-build-")) }: { readonly withStandIn?: boolean; readonly folder?: string } = {}): void => {
   if (!existsSync(compiler)) throw new Error("scriptc is missing. Run `bun install`. It needs macOS 15 and Xcode's command line tools");
-  const folder = mkdtempSync(join(tmpdir(), "arcmod-build-"));
   try {
+    rmSync(folder, { recursive: true, force: true }); // left by one that was killed
     for (const file of [...arcmodSources(), ...(withStandIn ? importedBy([standIn], root) : [])]) {
       mkdirSync(join(folder, dirname(file)), { recursive: true });
       copyFileSync(join(root, file), join(folder, file));
@@ -48,6 +50,18 @@ export const buildArcmod = (program: string, { withStandIn = false }: { readonly
     mkdirSync(dirname(program), { recursive: true });
     copyFileSync(join(folder, "arcmod"), program);
   } finally { rmSync(folder, { recursive: true, force: true }); }
+};
+// Once it's signed. A compiler or macOS that's newer could change any of this without an error.
+export const checkArcmod = (program: string): void => {
+  const say = (...command: readonly string[]): string => run(command, "/");
+  const wrong = [
+    [say("/usr/bin/lipo", "-archs", program).trim() === "arm64", "isn't for arm64 alone"],
+    [/minos 14\.0\b/.test(say("/usr/bin/xcrun", "vtool", "-show-build", program)), "isn't for macOS 14"],
+    [/flags=\S*\([^)]*\bruntime\b/.test(say("/usr/bin/codesign", "-dv", program)), "has no hardened runtime"],
+    [!say("/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", program).includes("<plist"), "has entitlements"],
+    [say(program, "help").includes("arcmod open"), "doesn't say its help"],
+  ].flatMap(([good, problem]) => good === true ? [] : [problem]);
+  if (wrong.length > 0) throw new Error(`the arcmod command ${wrong.join(", ")}`);
 };
 
 if (import.meta.main) {

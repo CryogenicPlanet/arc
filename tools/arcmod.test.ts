@@ -8,7 +8,7 @@ import { decode, fromCommandLine, parseStep, toolDefinitions, operations } from 
 import { explained, fullAddress } from "./arcmod-pages";
 import { agentOf, belongsTo, isRunning, parseProcesses, sessionKey, startedDirectly } from "./arcmod-session";
 import { changes, clean, done, emptyFrames, find, focus, framesIn, hideText, noteMissing, outline, pageLetters, readReference, render, shorten, withOwnText, within, withoutReferences } from "./arcmod-text";
-import { buildArcmod } from "./build-arcmod";
+import { buildArcmod, checkArcmod } from "./build-arcmod";
 import { Problem } from "./page-driver";
 import { sessionIdentity } from "./agent-session";
 import { isRecord, type Json } from "./tab-proxy";
@@ -472,6 +472,16 @@ describe("a session", () => {
     expect(await inside("Stand-in.app", (file) => { cpSync(program, file); })).toContain("tab1");
     const real = join(scratch, "Real.app/Contents/Helpers/arcmod");
     for (const flag of ["--validation", "--project=/", "--stand-in"]) expect(Bun.spawnSync([real, flag, "tabs"]).stdout.toString()).toContain(`There is no command ${flag}`);
+    // What tools/build-mod.ts asks of it. The compiler's own signature isn't enough.
+    const sign = (...options: readonly string[]): void => { expect(Bun.spawnSync(["codesign", "--force", "--sign", "-", ...options, real]).success).toBe(true); };
+    expect(() => { checkArcmod(real); }).toThrow("the arcmod command has no hardened runtime");
+    writeFileSync(join(scratch, "debug.plist"), '<plist version="1.0"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>');
+    sign("--options", "runtime", "--entitlements", join(scratch, "debug.plist"));
+    expect(() => { checkArcmod(real); }).toThrow("the arcmod command has entitlements");
+    sign("--options", "runtime");
+    checkArcmod(real);
+    cpSync("/bin/echo", join(scratch, "echo"));
+    expect(() => { checkArcmod(join(scratch, "echo")); }).toThrow("isn't for arm64 alone, isn't for macOS 14");
     const outside = join(scratch, "arcmod-copy");
     cpSync(real, outside);
     for (const file of [outside, real]) {

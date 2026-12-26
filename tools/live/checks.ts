@@ -4063,7 +4063,9 @@ const commandLinks: Group = { name: "arcmod command in Settings", run: async (_s
   rmSync(home, { recursive: true, force: true });
   const [bin, claude, codex, shared] = [join(home, ".local/bin"), join(home, ".claude"), join(home, ".codex"), join(home, ".agents/skills/direct-browser-use")];
   for (const folder of [bin, claude]) mkdirSync(folder, { recursive: true });
-  for (const file of [".zprofile", ".bash_profile"]) writeFileSync(join(home, file), 'export PATH="$HOME/.local/bin:$PATH"\n');
+  // zsh reads .zshrc only if it's interactive, as in Terminal. Each time counts.
+  for (const file of [".zshrc", ".bash_profile"]) writeFileSync(join(home, file), 'export PATH="$HOME/.local/bin:$PATH"\necho >> "$HOME/asked"\n');
+  const asked = (): number => existsSync(join(home, "asked")) ? readFileSync(join(home, "asked"), "utf8").length : 0;
   const linked = (path: string): string => { try { return readlinkSync(path); } catch { return existsSync(path) ? "something else" : ""; } };
   const links = (): string => [join(bin, "arcmod"), join(bin, "arc"), join(claude, "skills/arcmod"), shared].map((path) => linked(path).replace(`${app}/Contents/`, "")).join(" | ");
   const real = (): string => [".local/bin/arcmod", ".local/bin/arc", ".claude/skills/arcmod", ".codex/skills/arcmod", ".agents/skills/direct-browser-use"].map((path) => linked(join(homedir(), path))).concat(linked("/usr/local/bin/arcmod"), linked("/opt/homebrew/bin/arcmod")).join(" | ");
@@ -4090,10 +4092,15 @@ const commandLinks: Group = { name: "arcmod command in Settings", run: async (_s
   await step("a skill that's switched off goes at once", async () => await press("Skill for Claude Code") === undefined ? "there is no switch" : await become(`${command} |  | `));
   mkdirSync(join(codex, "skills"), { recursive: true });
   symlinkSync("/Old/ArcMod.app/Contents/Resources/skills/arcmod", join(codex, "skills/arcmod"));
+  // Put there by the person while it's off.
+  const own = "/Own/ArcMod.app/Contents/Resources/skills/arcmod";
+  symlinkSync(own, join(claude, "skills/arcmod"));
+  const askedBefore = asked();
   await start({ keepData: true, settings });
-  await step("it stays off after a restart, and Codex's moves to the shared folder", async () => {
+  await step("a restart leaves alone what's off, asks the shell nothing, and Codex's moves to the shared folder", async () => {
     await Bun.sleep(3000);
-    return await become(`${command} |  | ${skill}`) ?? (linked(join(codex, "skills/arcmod")) === "" ? undefined : "the old one is still there") ?? await settingsOpen() ?? await says("Skill for Codex and others", "It's in ~/.agents/skills, which pi, ");
+    if (askedBefore !== 1 || asked() !== 1) return `the shell's start files ran ${askedBefore} times at the first launch and ${asked() - askedBefore} times at this one`;
+    return await become(`${command} | ${own} | ${skill}`) ?? (linked(join(codex, "skills/arcmod")) === "" ? undefined : "the old one is still there") ?? await settingsOpen() ?? await says("Skill for Codex and others", "It's in ~/.agents/skills, which pi, ");
   });
   await step("switching it on again brings it back", async () => await press("Skill for Claude Code") === undefined ? "there is no switch" : await become(`${command} | ${skill} | ${skill}`));
   await step("without the command there's no skill, and both come back", async () => {

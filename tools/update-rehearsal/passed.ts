@@ -4,7 +4,8 @@ import { join } from "node:path";
 
 // The update from source and the one in the downloaded app. ArcMod.m, which shows the downloaded one's window, changes
 // in every release, so it isn't in here: run the rehearsal after changing that part of it.
-export const updaterFiles = ["tools/update.ts", "tools/build-paths.ts", "tools/release-build.ts", "tools/fetch-engine.ts", "site/install.sh"] as const;
+export const updaterFiles = ["tools/update.ts", "tools/build-paths.ts", "tools/release-build.ts", "tools/fetch-engine.ts", "site/install.sh",
+  "tools/build-mod.ts", "tools/build-arcmod.ts", "tools/playwright-parts.ts", "bun.lock"] as const;
 export const record = "resources/update-rehearsal.json";
 
 export const updaterChanges = (root: string): string => {

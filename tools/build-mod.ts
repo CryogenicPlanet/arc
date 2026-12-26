@@ -12,14 +12,14 @@
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { hostResolverRules, servicePolicyHeader } from "./service-policy";
 import { shortcutPolicyHeader } from "./shortcut-policy";
 import { defaultArcSource } from "./arc-source";
 import { engineRelease, fetchEngine } from "./fetch-engine";
 import { finalApp, installedApp, putBack, runningAt, stagedApp, swapInStagedApp } from "./build-paths";
 import { describeArgs } from "./update";
-import { buildArcmod } from "./build-arcmod";
+import { buildArcmod, checkArcmod } from "./build-arcmod";
 import { buildImportApp } from "./build-import-app";
 import { writeAppIcon } from "./app-icon";
 import { verifyShippedShortcutCoverage } from "./shortcut-coverage";
@@ -72,6 +72,10 @@ const sh = (cmd: readonly string[], opts: { quiet?: boolean } = {}): string => {
   return r.stdout.toString();
 };
 const step = (msg: string): void => console.log(`• ${msg}`);
+
+// Here and not in tools/update.ts: a release is built in a worktree of its own (tools/release-build.ts), which has none.
+step("the packages in bun.lock");
+sh([process.execPath, "install", "--frozen-lockfile", "--cwd", root], { quiet: true });
 
 const walk = (dir: string): readonly string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -246,7 +250,8 @@ if (MOD_BUNDLE_ID === "company.thebrowser.Browser.mod") {
 // Every build has it, for the tests. Only the everyday ArcMod links it into a folder of commands (mods/hello/ArcMod.m).
 const COMMAND = join(OUT, "Contents/Helpers/arcmod");
 step("arcmod command → Contents/Helpers, its skill → Contents/Resources");
-buildArcmod(COMMAND);
+// Always in the same folder, so that the same source gives the same program. Only one build runs at a time.
+buildArcmod(COMMAND, { folder: join(tmpdir(), "arcmod-build") });
 mkdirSync(join(OUT, "Contents/Resources/skills"), { recursive: true });
 sh(["cp", "-R", join(root, "skills/arcmod"), join(OUT, "Contents/Resources/skills/arcmod")]);
 // Of what's compiled into it (THIRD_PARTY_NOTICES.md).
@@ -291,6 +296,7 @@ ordered.forEach((p) => {
 
 step("verify");
 sh(["codesign", "--verify", "--deep", "--strict", OUT], { quiet: true });
+checkArcmod(COMMAND);
 const loads = sh(["otool", "-L", exe]).split("\n").filter((l) => l.includes("ArcMod"));
 console.log(`  codesign --verify --deep --strict: ok\n  ${loads.join("\n  ").trim()}`);
 if (options.stageOnly) {
