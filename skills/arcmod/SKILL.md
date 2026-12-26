@@ -1,7 +1,7 @@
 ---
 name: arcmod
-description: Uses web pages in the ArcMod browser the user already has open, with their logins, from the shell with the `arcmod` command. Use to open and read pages, fill in forms, click, pull data out of a page or take a picture of one, whenever a site needs the user's login or its scripts to run. The tabs are your own and stay in the background. The user's own tabs can't be reached.
-allowed-tools: Bash(arcmod:*)
+description: Direct browser use. Use whenever the user says "direct browser use", "use my browser" or "arcmod". Uses web pages in the ArcMod browser the user already has open, with their logins, from the shell with the `arcmod` command. Use to open and read pages, fill in forms, click, pull data out of a page or take a picture of one, whenever a site needs the user's login or its scripts to run. The tabs are your own and stay in the background. The user's own tabs can't be reached.
+allowed-tools: Bash(arcmod:*), Bash(arc:*)
 ---
 
 # arcmod
@@ -14,7 +14,7 @@ arcmod script '[...document.querySelectorAll("tr")].map(row => row.innerText)'
 arcmod close all
 ```
 
-`arcmod help` lists the commands and `arcmod help do` the steps.
+`arc` is the same command, if it's installed. `arcmod help` lists the commands and `arcmod help do` the steps.
 
 ## How to work
 
