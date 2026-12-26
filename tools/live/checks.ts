@@ -397,8 +397,8 @@ const boosts: Group = { name: "Boosts", run: async (site, report) => {
   await start();
   report(await watch("Boosts follow the committed host even on sandboxed pages and stay out of child frames", async () => {
     const owner = await openTab(`${site.url}/next`);
-    const configure = async (enable: boolean): Promise<void> => {
-      if (!(await probe({ do: "boosts", page: owner.target.url, enable }))?.done) throw new Error("could not configure the profile's Boosts");
+    const configure = async (enable: boolean, edit = false): Promise<void> => {
+      if (!(await probe({ do: "boosts", page: owner.target.url, enable, edit }))?.done) throw new Error("could not configure the profile's Boosts");
     };
     await configure(true);
     const page = await openTab(`${site.url}/boost`);
@@ -413,25 +413,30 @@ const boosts: Group = { name: "Boosts", run: async (site, report) => {
     };
     try {
       const wrong = [await check(page.target.url, "A", false)];
-      const popup = await page.evaluate(`(() => {
-        const child = window.open('', '_blank');
+      const popup = (hold = false, reuse = false) => page.evaluate(`(() => {
+        const child = ${reuse ? "window.heldPopup" : "window.open('', '_blank')"};
         if (!child) return 'blocked';
         try {
           const doc = child.document;
           doc.open(); doc.write('<html><body>popup</body></html>'); doc.close();
+          if (${hold}) {
+            window.heldPopup = child;
+            child.history.replaceState(null, '', '/held');
+          }
           const root = doc.documentElement;
           return [root.dataset.testBoost||'',child.getComputedStyle(root).getPropertyValue('--test-boost').trim()].join('/');
-        } finally { child.close(); }
+        } finally { if (!${hold}) child.close(); }
       })()`);
-      if (popup !== "A/A") wrong.push(`opener-written popup saw ${String(popup)}`);
+      const initial = await popup();
+      if (initial !== "A/A") wrong.push(`opener-written popup saw ${String(initial)}`);
       // Blink inserts a new root without a browser commit in both cases.
-      const replacement = async (label: string): Promise<string | undefined> => {
+      const replacement = async (label: string, expected = "A/A"): Promise<string | undefined> => {
         const seen = await waitFor(async () => {
           const value = await page.evaluate(`document.readyState==='complete' && document.body?.id===${JSON.stringify(label)} &&
             [document.documentElement.dataset.testBoost||'',getComputedStyle(document.documentElement).getPropertyValue('--test-boost').trim()].join('/')`).catch(() => undefined);
           return typeof value === "string" ? value : undefined;
         }, 8);
-        return seen === "A/A" ? undefined : `${label} saw ${seen ?? "no replacement document"}`;
+        return seen === expected ? undefined : `${label} saw ${seen ?? "no replacement document"}`;
       };
       await page.evaluate("document.open(); document.write('<html><body id=rewrite>x</body></html>'); document.close(); true");
       wrong.push(await replacement("rewrite"));
@@ -439,9 +444,40 @@ const boosts: Group = { name: "Boosts", run: async (site, report) => {
       wrong.push(await replacement("javascript"));
       const redirected = `${other}/boost?redirected`;
       await page.send("Page.navigate", { url: `${site.url}/go?to=${encodeURIComponent(redirected)}` });
-      wrong.push(await check(redirected, "B", false), await check(`${site.url}/boost?opaque`, "A"), await check(`${site.url}/boost?again`, "A"));
+      const again = `${site.url}/boost?again`;
+      wrong.push(await check(redirected, "B", false), await check(`${site.url}/boost?opaque`, "A"), await check(again, "A"));
+
+      // If Back restores the cached document, its existing root still has A.
+      // A fresh load gets C. Either way the next popup and rewrite must use C.
+      await page.evaluate("window.beforeEdit=true");
+      wrong.push(await check(`${other}/boost?away`, "B"));
+      await configure(true, true);
+      await page.evaluate("history.back(); true");
+      const returned = await waitFor(async () => {
+        const value = await page.evaluate(`location.href===${JSON.stringify(again)} && document.readyState==='complete' && (window.beforeEdit?'A':'C')`).catch(() => undefined);
+        return typeof value === "string" ? value : undefined;
+      }, 8);
+      if (!returned) return "Back did not return to the Boost page";
+      wrong.push(await check(again, returned, false));
+      const edited = await popup();
+      if (edited !== "C/C") wrong.push(`edited popup saw ${String(edited)}`);
+      await page.evaluate("document.open(); document.write('<html><body id=edited>x</body></html>'); document.close(); true");
+      wrong.push(await replacement("edited", "C/C"));
+
+      // An opener-written popup can acquire its first HTTP URL through
+      // replaceState, without a cross-document commit in the browser.
+      const held = await popup(true);
+      if (held !== "C/C") wrong.push(`held popup saw ${String(held)}`);
       await configure(false);
-      wrong.push(await check(`${site.url}/boost?again`, "A", false), await check(`${site.url}/boost?removed`, ""));
+      wrong.push(await replacement("edited", "C/C"));
+      const reused = await popup(false, true);
+      if (reused !== "/C") wrong.push(`removed in held popup saw ${String(reused)}`);
+      const removed = await popup();
+      if (removed !== "/") wrong.push(`removed popup saw ${String(removed)}`);
+      // document.open() keeps the inserted sheet on this Document. The script
+      // must not run again. A new Document has neither the sheet nor the script.
+      await page.evaluate("document.open(); document.write('<html><body id=removed>x</body></html>'); document.close(); true");
+      wrong.push(await replacement("removed", "/C"), await check(`${site.url}/boost?removed`, ""));
       return wrong.filter(Boolean).join("; ") || undefined;
     } finally { page.close(); owner.close(); }
   }));

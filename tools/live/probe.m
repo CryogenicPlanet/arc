@@ -617,6 +617,10 @@ static NSDictionary *answer(NSDictionary *request) {
       for (NSString *host in @[@"127.0.0.1", @"localhost"]) {
         NSString *marker = [host isEqual:@"localhost"] ? @"B" : @"A";
         NSString *identifier = [@"arcmod-test-" stringByAppendingString:marker];
+        if ([request[@"edit"] boolValue]) {
+          if (![marker isEqual:@"A"]) continue;
+          marker = @"C"; // Replace both sources under A's existing identifier.
+        }
         if ([request[@"enable"] boolValue]) {
           [effects registerStylesheet:[NSString stringWithFormat:@":root{--test-boost:%@!important}", marker]
                        withIdentifier:identifier forHostPattern:host];
