@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { parseStep, type Operation, type Step, type Target } from "./arcmod-operations";
 import { changes, done, failed, emptyFrames, find, focus, framesIn, hideText, noteMissing, outline, pageLetters, readReference, shorten, within, withOwnText, withoutReferences, type Answer } from "./arcmod-text";
 import { PageError, Problem, Replaced, closedTab, createDriver, inTime, sleep, type Driver, type Find, type Page, type PageParts } from "./page-driver";
-import { ordinaryPage, type TabProxy } from "./tab-proxy";
+import { ordinaryPage, type OpenProfile, type OpenWindow, type Place, type TabProxy } from "./tab-proxy";
 
 export interface Pages {
   readonly run: (operation: Operation, stop: AbortSignal) => Promise<Answer>;
@@ -39,6 +39,8 @@ const short = (text: string, most = 300): string => withoutReferences(text.lengt
 interface Tab {
   readonly name: string;
   readonly page: Page;
+  // A page that a private one opened is private too.
+  incognito: boolean;
   // The page it shows, as the agent last saw it: which load of it, the loads of all its frames and the letters for each
   // of those, by the names that Playwright's outline has for the frames, and the outline.
   shown: { readonly load: string; readonly loads: ReadonlyMap<string, string>; readonly letters: ReadonlyMap<string, string>; readonly lines: readonly string[] } | undefined;
@@ -108,10 +110,37 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
   const gone = { tabs: "", times: 0 };
   const counts = { tabs: 0, pages: 0, pictures: 0 };
 
+  // The windows by the names the agent knows them by. A name stays with its window.
+  const windowNames = new Map<string, string>();
+  const listWindows = async (proxy: TabProxy): Promise<{ readonly windows: readonly (OpenWindow & { readonly name: string })[]; readonly profiles: readonly OpenProfile[] }> => {
+    const { windows, profiles } = await proxy.windows().catch((error: unknown) => { throw new Problem(error instanceof Error ? error.message : String(error)); });
+    return { profiles, windows: windows.map((window) => {
+      const name = windowNames.get(window.shared) ?? `w${windowNames.size + 1}`;
+      windowNames.set(window.shared, name);
+      return { ...window, name };
+    }) };
+  };
+  const placeFor = async (proxy: TabProxy, { incognito, profile, window }: Extract<Operation, { name: "open" }>): Promise<Place> => {
+    if (profile === undefined && window === undefined) return { incognito };
+    const isKnown = window === undefined || [...windowNames.values()].includes(window);
+    const { windows, profiles } = await listWindows(proxy);
+    const fitting = profiles.filter(({ name, folder }) => profile === undefined || [name, folder].some((called) => called.toLowerCase() === profile.toLowerCase()));
+    const [chosen, another] = fitting;
+    if (profile !== undefined && chosen === undefined) throw new Problem(`No profile called ${profile} is in use. In use are: ${profiles.map(({ name }) => name).join(", ")}. The user can open a Space of another one.`);
+    if (profile !== undefined && another !== undefined) throw new Problem(`Several profiles are called ${profile}. Use the folder: ${fitting.map(({ folder }) => folder).join(", ")}.`);
+    if (window === undefined) return { profile: chosen?.id ?? "" };
+    const parts = windows.filter(({ name }) => isKnown && name === window);
+    if (parts.length === 0) throw new Problem(`There is no window ${window}. The command windows lists them.`);
+    if (parts.some(({ isIncognito }) => isIncognito !== incognito)) throw new Problem(incognito ? `${window} isn't an incognito window. Leave incognito out to use it.` : `${window} is an incognito window. Only if the user asked for it, add incognito to open a tab there.`);
+    const part = parts.find((one) => profile === undefined || one.profile === chosen?.id);
+    if (part === undefined) throw new Problem(`${window} has no Space of the profile ${profile ?? ""} open.`);
+    return incognito ? { window: part.id, incognito } : { window: part.id, profile: part.profile };
+  };
+
   const adopt = (page: Page): Tab => {
     const known = [...tabs.values()].find((tab) => tab.page === page);
     if (known !== undefined) return known;
-    const tab: Tab = { name: `t${counts.tabs += 1}`, page, shown: undefined, notes: [], queue: Promise.resolve(), ended: Promise.withResolvers<void>() };
+    const tab: Tab = { name: `t${counts.tabs += 1}`, page, incognito: [...tabs.values()].some((other) => other.page.id === page.opener && other.incognito), shown: undefined, notes: [], queue: Promise.resolve(), ended: Promise.withResolvers<void>() };
     tabs.set(tab.name, tab);
     const note = (text: string): void => { if (tab.notes.length < mostNotes) tab.notes.push(short(text)); };
     page.events = {
@@ -259,10 +288,12 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
     switch (operation.name) {
       case "open": {
         const address = checkedAddress(operation.url);
-        const { driver } = await browser();
+        const { driver, proxy } = await browser();
+        const place = await placeFor(proxy, operation);
         // Nothing of a web page is in this one's errors.
-        const page = await driver.newPage().catch((error: unknown) => { throw error instanceof Problem ? error : new Problem(error instanceof Error ? error.message : String(error)); });
+        const page = await driver.newPage(place).catch((error: unknown) => { throw error instanceof Problem ? error : new Problem(error instanceof Error ? error.message : String(error)); });
         const tab = adopt(page);
+        tab.incognito = operation.incognito;
         const { times } = gone;
         return await inTurn(tab, stop, async () => {
           try { await load(page, address); } catch (error) {
@@ -271,7 +302,8 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
             const { message, detail } = explain(error);
             return failed(`${operation.url} wasn't opened: ${message}.`, detail);
           }
-          return operation.read ? await read(tab, { name: "read", tab: tab.name, text: false, find: undefined, within: undefined, max: 12_000 }, `Opened ${tab.name}.`) : done(`Opened ${tab.name}.`, await about(tab));
+          const says = `Opened ${tab.name}${operation.incognito ? ", incognito" : ""}.`;
+          return operation.read ? await read(tab, { name: "read", tab: tab.name, text: false, find: undefined, within: undefined, max: 12_000 }, says) : done(says, await about(tab));
         });
       }
       case "read": {
@@ -298,7 +330,18 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
       }
       case "tabs": {
         if (tabs.size === 0) return done(`This session has no tabs open.${lostTabs()}`);
-        return done(`${tabs.size === 1 ? "1 tab" : `${tabs.size} tabs`} of this session:`, (await Promise.all([...tabs.values()].map(async (tab) => `${tab.name}  ${(await about(tab)).replace("\n", "  ")}`))).join("\n"));
+        return done(`${tabs.size === 1 ? "1 tab" : `${tabs.size} tabs`} of this session:`, (await Promise.all([...tabs.values()].map(async (tab) => `${tab.name}${tab.incognito ? " (incognito)" : ""}  ${(await about(tab)).replace("\n", "  ")}`))).join("\n"));
+      }
+      case "windows": {
+        const { proxy } = await browser();
+        const { windows, profiles } = await listWindows(proxy);
+        const called = (id: string): string => profiles.find((profile) => profile.id === id)?.name ?? "";
+        const lines = [...new Set(windows.map(({ name }) => name))].map((name) => {
+          const parts = windows.filter((window) => window.name === name);
+          const kind = parts.some(({ isIncognito }) => isIncognito) ? "incognito" : `${parts.length === 1 ? "profile" : "profiles"} ${parts.map(({ profile }) => called(profile)).join(", ")}`;
+          return `${name}  ${kind}${parts.some(({ isFront }) => isFront) ? "  in front" : ""}  ${parts[0]?.size ?? ""}`.trimEnd();
+        });
+        return done(`${lines.length === 1 ? "1 window" : `${lines.length} windows`}, the last used first. Profiles in use: ${profiles.map(({ name }) => name).join(", ")}.\n${lines.join("\n")}`);
       }
       case "close": {
         const going = operation.tabs.includes("all") ? [...tabs.values()] : operation.tabs.map(tabCalled);

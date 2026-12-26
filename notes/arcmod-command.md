@@ -17,7 +17,7 @@ From reading Ardia's command and skill file (Apache 2.0). Ideas only: no code wa
 | Page text sits between marks with a number the page can't know | Taken |
 | Sessions found from the process that runs the command | Taken, and the caller is checked (below) |
 | A short skill file, with the details in the command's own help | Taken |
-| About 80 commands, with aliases and many flags | Not taken. Seven commands |
+| About 80 commands, with aliases and many flags | Not taken. Eight commands |
 | JavaScript with Playwright-like handles, run outside the page | Not taken. It needs a sandbox to be safe. Steps plus page scripts cover most of it |
 | Cookies, raw DevTools commands, the clipboard, reading any open tab | Not taken. The proxy refuses all of it on purpose |
 | `here`, the person's current tab, taken without asking | Not taken. See below |
@@ -44,6 +44,14 @@ arcmod mcp      ─┘                       └ tools/tab-proxy.ts    ┘
 - **The proxy is the same one** as for Playwright's MCP server, with the same refusals and the same setting. There's no
   port and no secret this time: the page driver runs in the holder and talks to the proxy directly. No code of the
   agent's runs in the holder.
+- **Where a tab goes.** By default, the window the person used last, in the profile the session started in. `windows` lists
+  the others from `Target.getArcModWindows`, a command of Arc Engine's, without what's in them. `open --window` and
+  `--profile` pass a choice from that list on to `Target.createTarget`. Pages and Playwright can't make that choice. The person's
+  incognito windows are on the list, marked, because the user wanted to be able to use one. It takes `--incognito` and
+  `--window` together, so that nobody ends up in one by its name alone. A tab there shares that
+  window's logins, but the tabs already in it can't be seen. An allowed agent can use every profile that's in use, with its logins.
+- **Incognito** is a session of the agent's own (`Target.createBrowserContext`), not an incognito window of ArcMod's. Its
+  tabs are hidden targets without a window, because Chromium would draw a bare window for them. It ends with its last tab.
 - **Uploads** come from the folder the agent's process is in, which macOS tells, not from the folder of the command, which
   the agent could change.
 - **When ArcMod quits or a tab is closed** in the middle of a command, the command ends within a few seconds, says which
@@ -151,5 +159,7 @@ This needs an engine change, a menu item and a security review of its own.
   hands over tabs can carry that to ArcMod too. The engine already knows which tabs a connection opened.
 - **Finer permissions.** Every command passes one place in the holder, already sorted into reading and acting. "Reading
   only" or "only these sites" belongs in the proxy next to it, where a script in a page can't get around it.
-- **Sidebar, Spaces and split views** are ArcMod's own, not part of web pages, so DevTools can't do them. They'd be new
-  entries in the same list of commands, answered by ArcMod's native layer after a permission of their own.
+- **The browser itself: sidebar, Spaces, split views and settings**, the way `rex` controls its terminal. The user asked
+  for this once the command is native. These are ArcMod's own, not part of web pages, so DevTools can't do them. They'd
+  be new entries in the same list of commands, answered by ArcMod's native layer after a permission of their own: they
+  show an agent the names of the person's tabs, and let it rearrange them.

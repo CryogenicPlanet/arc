@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { openPatiently, type PatientSocket } from "./patient-websocket";
 import { ConnectProblem, createLink, type Link } from "./playwright-session";
 import { isOpen, runningBrowser } from "./running-browser";
-import { createTabProxy, isRecord, noWindow, type Kept, type TabProxy, type TabProxyOptions } from "./tab-proxy";
+import { createTabProxy, isRecord, type Kept, type TabProxy, type TabProxyOptions } from "./tab-proxy";
 
 // Without a window to ask in, ArcMod says no at once. Nobody chooses Cancel that fast.
 const tooFastForAPerson = 500;
@@ -57,7 +57,8 @@ export const connect = async ({ data, name, onClose, kept, stop, allow, askAgain
   stop?.removeEventListener("abort", connection.close);
   if (stop?.aborted === true) throw new ConnectProblem("The connection was ended.");
   if (!allowed) {
-    if (performance.now() - asked < tooFastForAPerson) throw new ConnectProblem(noWindow);
+    // The engine looks for a window to ask in, but not among incognito ones.
+    if (performance.now() - asked < tooFastForAPerson) throw new ConnectProblem(`No ${name} window is open that can ask the user "Allow remote debugging?". Ask them to click a tab in an ordinary window, not an incognito one, or to open one (File > New Window), then try again. This goes for incognito tabs too.`);
     if (!isOpen(data)) throw new ConnectProblem(notOpen);
     if (!await listening(Number(port))) throw new ConnectProblem(off);
     throw new ConnectProblem(`The user didn't allow the connection when ${name} asked "Allow remote debugging?". This session won't ask again. If they change their mind, ${askAgain}.`, true);

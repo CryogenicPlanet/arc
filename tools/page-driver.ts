@@ -1,7 +1,7 @@
 // Drives an agent's tabs over the DevTools protocol, through the tab proxy (tools/tab-proxy.ts), for the arcmod command.
 // Reading a page and checking that a click would arrive are done by Playwright's injected script, in the page
 // (tools/page-kit.js). This part finds the frames, waits, and sends real mouse and key events, the way Playwright does.
-import { isRecord, type Client, type Json, type TabProxy } from "./tab-proxy";
+import { isRecord, type Client, type Json, type Place, type TabProxy } from "./tab-proxy";
 
 // The texts that run in pages, and tables of keys, from tools/playwright-parts.ts and tools/page-kit.js.
 export interface PageParts { readonly injected: string; readonly prepare: string; readonly kit: string; readonly keys: string; readonly commands: string }
@@ -62,6 +62,8 @@ export interface PageEvents {
 }
 export interface Page {
   readonly id: string;
+  // The page that opened it, as a pop-up.
+  readonly opener: string | undefined;
   events: PageEvents | undefined;
   readonly url: () => string;
   readonly isClosed: () => boolean;
@@ -98,7 +100,7 @@ export interface Page {
   readonly close: () => Promise<void>;
 }
 export interface Driver {
-  readonly newPage: () => Promise<Page>;
+  readonly newPage: (place: Place) => Promise<Page>;
   // The connection is gone.
   readonly lost: () => void;
   readonly leave: () => Promise<void>;
@@ -177,7 +179,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
     if (method === "Target.attachedToTarget") {
       const info = record(params.targetInfo);
       const id = text(info.targetId);
-      const { page, ready } = createPage(id, text(params.sessionId));
+      const { page, ready } = createPage(id, text(params.sessionId), text(info.openerId) || undefined);
       pages.set(id, { page, ready });
       ready.then(() => { if (!page.isClosed()) opened(page); }, () => undefined);
     } else if (method === "Target.detachedFromTarget") listeners.get(text(params.sessionId))?.(method, params, "");
@@ -189,7 +191,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
     void proxy.fromClient(client, { id, method, params, ...(session === undefined ? {} : { sessionId: session }) });
   });
 
-  const createPage = (id: string, top: string): { readonly page: Page; readonly ready: Promise<void> } => {
+  const createPage = (id: string, top: string, opener: string | undefined): { readonly page: Page; readonly ready: Promise<void> } => {
     const frames = new Map<string, Frame>();
     const sessions = new Set<string>();
     const status: { closed: boolean; requests: Request[] | undefined; chooser: ((params: Json, session: string) => void) | undefined; moves: number } = { closed: false, requests: undefined, chooser: undefined, moves: 0 };
@@ -748,7 +750,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       try { const element = await referred(reference); return element === undefined ? undefined : await use(element); } finally { letGo(); }
     };
     const page: Page = {
-      id, events: undefined,
+      id, opener, events: undefined,
       url: () => mainFrame().url,
       isClosed: () => status.closed,
       evaluate: (expression) => evaluateIn(mainFrame(), expression),
@@ -823,7 +825,9 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
   };
 
   return {
-    newPage: async () => {
+    newPage: async (place) => {
+      // The proxy takes the place for the message right after it.
+      proxy.placeNext(client, place);
       const { targetId } = await send("Target.createTarget", { url: "about:blank" });
       const made = pages.get(text(targetId));
       if (made === undefined) throw new Closed();
