@@ -658,12 +658,17 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
     const covered = (by: string): Later => new Later("something else covers it", `${by} intercepts pointer events`);
     // A page can stop an event before we see it, so this isn't certain. Trying again could do it a second time.
     const unheard = (what: string): Problem => new Problem(`the page gave no sign of the ${what}, so it may not have arrived. Read the page before you try again`);
-    // For keys and text. One of these frames has the focus. A page that's gone or busy afterwards got them.
-    const arrives = async (among: readonly Frame[], what: string, stop: AbortSignal, perform: () => Promise<void>): Promise<void> => {
-      const listening = await Promise.all(among.map((frame) => inTime(kit(frame, "listen"), 1000).then((does) => does === true, () => false)));
-      stopIf(stop);
-      const hear = async (): Promise<boolean> => (await Promise.all(among.map(async (frame, index) => listening[index] === true && await inTime(kit(frame, "typed"), 2000).catch(() => true) === true))).includes(true);
-      try { await perform(); } catch (error) { await hear(); throw error; }
+    // For keys and text, which go to the frame that has the focus by then. It's only an error if every frame says that nothing
+    // came. One that's gone or busy can't say, and an agent that sends a form again because of that is worse.
+    const arrives = async (what: string, stop: AbortSignal, perform: () => Promise<void>): Promise<void> => {
+      const among = [...frames.values()];
+      const listening = await Promise.all(among.map((frame) => inTime(kit(frame, "listen"), 1000).then(() => true, () => false)));
+      const hear = async (): Promise<boolean> => (await Promise.all(among.map(async (frame, index) => {
+        // Also one that didn't answer, or it would go on listening once it does.
+        const typed = inTime(kit(frame, "typed"), 2000).then((heard) => heard === true, () => true);
+        return listening[index] !== true || await typed;
+      }))).includes(true);
+      try { stopIf(stop); await perform(); } catch (error) { await hear(); throw error; }
       if (!await hear()) throw unheard(what);
     };
     const pointer = async (find: Find, stop: AbortSignal, action: "mouse" | "hover", perform: (point: Point) => Promise<void>): Promise<void> => {
@@ -936,13 +941,12 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         const answer = await about(element, "fill", value, shown);
         if (answer !== "needsinput") return notReady(answer);
         stopIf(stop);
-        await arrives([element.frame], "text", stop, () => value === "" ? press("Delete", stop) : write(value));
+        await arrives("text", stop, () => value === "" ? press("Delete", stop) : write(value));
         return undefined;
       }),
       type: async (find, value, stop) => {
-        const focused: { frame: Frame } = { frame: mainFrame() };
-        await trying(find, stop, async (element) => { focused.frame = element.frame; return notReady(await about(element, "focus")); });
-        if (value !== "") await arrives([focused.frame], "text", stop, async () => {
+        await trying(find, stop, async (element) => notReady(await about(element, "focus")));
+        if (value !== "") await arrives("text", stop, async () => {
           for (const letter of value) {
             stopIf(stop);
             if (keys.plain.has(letter)) await press(letter, stop); else await write(letter);
@@ -955,7 +959,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         return notReady(await about(element, "choose", option, shown));
       }),
       upload,
-      press: (key, stop) => arrives([...frames.values()], "key", stop, () => press(key, stop)),
+      press: (key, stop) => arrives("key", stop, () => press(key, stop)),
       scrollTo: (find, stop) => trying(find, stop, async (element, _, left) => {
         const waited = notReady(await inTime(about(element, "state", ["stable"], true), left()));
         stopIf(stop);

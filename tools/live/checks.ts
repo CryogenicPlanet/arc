@@ -3414,34 +3414,58 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     if (!asked.includes("confirm() was answered Cancel") || !asked.includes('button "false"')) return `a page's question answered ${asked.slice(0, 400)}`;
     return await disturbed();
   }));
-  // Chromium drops input for a page that isn't drawn, and answers "done". A tab behind a window that shows no page isn't.
-  report(await watch("arcmod: a click or a key that doesn't arrive isn't reported as done", async () => {
-    const front = async (): Promise<string> => await tell("get URL of active tab of front window").catch(() => "");
+  // Chromium drops input for a page that isn't drawn, and answers "done". These are the steps, and what the page has then.
+  const inputs = [['click button "Go"', "out.textContent.includes('clicked')"], ['type textbox "Typed" a', "document.querySelector('[aria-label=Typed]').value.includes('a')"], ["press b", "document.querySelector('[aria-label=Typed]').value.includes('b')"], ['fill textbox "Filled" Ada', "document.querySelector('[aria-label=Filled]').value === 'Ada'"]] as const;
+  const tryInputs = async (name: string, onReady: () => Promise<unknown> = async () => {}): Promise<readonly { readonly step: string; readonly isDone: boolean; readonly arrived: boolean; readonly text: string }[]> => {
+    await say(one, "script", name, `document.body.innerHTML = ${JSON.stringify(`<button onclick="out.textContent+=' clicked'">Go</button><input aria-label=Typed><input aria-label=Filled><p id=out></p>`)}`);
+    await onReady();
+    const all = [];
+    for (const [step, sign] of inputs) {
+      const { code, said } = await one.run(["do", name, step]);
+      const arrived = /\btrue\b/.test(await say(one, "script", name, sign));
+      all.push({ step, isDone: code === 0, arrived, text: `${step} ${code === 0 ? "was done" : `failed (${said.split("\n")[0]?.slice(0, 200)})`} and ${arrived ? "arrived" : "didn't arrive"}` });
+    }
+    return all;
+  };
+  report(await watch("arcmod: a click or a key in a window that shows no page arrives, or is reported by an engine that drops it", async () => {
+    // Later engines give such a tab a size.
+    const drops = engineId() === "4C4C44EF-5555-3144-A1CC-F92E9DC8BFD3";
     const before = await browserWindows();
     await probe({ do: "press", item: "File > New Window" });
     if (await waitFor(async () => await browserWindows() === before + 1 ? true : undefined, 8) === undefined) return "the check has no second window";
-    try {
-      await Bun.sleep(1000);
-      const shows = await front();
-      if (shows.startsWith("http")) return `the new window shows ${shows}, so this proves nothing`;
-      const name = /Opened (t\d+)/.exec(await say(one, "open", `${site.url}/form?undrawn`))?.[1] ?? "none";
-      const page = `<button onclick="out.textContent+=' clicked'">Go</button><input aria-label=Typed onkeydown="out.textContent+=' key'"><input aria-label=Filled><p id=out></p>`;
-      await say(one, "script", name, `document.body.innerHTML = ${JSON.stringify(page)}`);
-      const size = await say(one, "script", name, "innerWidth + 'x' + innerHeight");
-      const wrong: string[] = [], how: string[] = [];
-      for (const [step, sign] of [['click button "Go"', "out.textContent.includes('clicked')"], ['type textbox "Typed" a', "document.querySelector('[aria-label=Typed]').value === 'a'"], ["press b", "document.querySelector('[aria-label=Typed]').value === 'ab'"], ['fill textbox "Filled" Ada', "document.querySelector('[aria-label=Filled]').value === 'Ada'"]] as const) {
-        const { code, said } = await one.run(["do", name, step]);
-        const happened = /\btrue\b/.test(await say(one, "script", name, sign));
-        how.push(`${step}: ${code === 0 ? "done" : "failed"}, ${happened ? "arrived" : "not there"}`);
-        if (code === 0 && !happened) wrong.push(said.slice(0, 200));
-      }
+    await Bun.sleep(1000);
+    const look = async (): Promise<string | undefined> => {
+      const opened = await say(one, "open", `${site.url}/form?undrawn`);
+      const name = /Opened (t\d+)/.exec(opened)?.[1];
+      if (name === undefined) return `open answered ${opened.slice(0, 300)}`;
+      const places = await Promise.all((await pages()).map(async ({ id, url }) => ({ url, window: (await observer.send("Browser.getWindowForTarget", { targetId: id })).windowId })));
+      const place = places.find(({ url }) => url.includes("?undrawn"))?.window;
+      const beside = places.filter(({ url, window }) => window === place && !url.includes("?undrawn"));
+      if (place === undefined || beside.length > 0) return `the tab isn't alone in its window, so this proves nothing: ${JSON.stringify(places)}`;
+      const size = (await say(one, "script", name, "innerWidth + 'x' + innerHeight")).replace(/\s+/g, " ");
+      const all = await tryInputs(name);
       await say(one, "close", name);
-      console.log(`    in a window without a page, at ${size.replace(/\s+/g, " ").slice(0, 80)}: ${how.join("; ")}`);
-      return wrong.length === 0 ? undefined : `reported as done, but the page has nothing of it (${how.join("; ")}): ${wrong.join(" | ")}`;
-    } finally {
-      if (await browserWindows() > before) await tell("close front window");
-      await waitFor(async () => await disturbed() === undefined ? true : undefined, 8);
-    }
+      const told = `at ${size.slice(0, 80)}: ${all.map(({ text }) => text).join("; ")}`;
+      console.log(`    in a window without a page, ${told}`);
+      if (all.some(({ isDone, arrived }) => isDone !== arrived)) return `the answer isn't what happened, ${told}`;
+      if (drops) return all[0]?.arrived === false ? undefined : `this engine drops the click, so this proves nothing, ${told}`;
+      return all.every(({ arrived }) => arrived) ? undefined : `with this engine every step has to arrive, ${told}`;
+    };
+    const wrong = await look().catch(String);
+    const front = await tell("get URL of active tab of front window").catch(() => "");
+    if (front.endsWith("?yours")) return wrong ?? "the second window isn't in front, so it can't be closed";
+    await tell("close front window");
+    return await waitFor(async () => await browserWindows() === before && await disturbed() === undefined ? true : undefined, 8) === undefined ? `${wrong ?? ""} afterwards, ${await disturbed() ?? "the second window is still there"}` : wrong;
+  }));
+  report(await watch("arcmod: a click or a key that the browser drops isn't reported as done", async () => {
+    const name = /Opened (t\d+)/.exec(await say(one, "open", `${site.url}/form?dropped`))?.[1] ?? "none";
+    const { sessionId } = await observer.send("Target.attachToTarget", { targetId: (await pages()).find(({ url }) => url.includes("?dropped"))?.id ?? "", flatten: true });
+    const all = await tryInputs(name, async () => await observer.send("Input.setIgnoreInputEvents", { ignore: true }, String(sessionId)));
+    await observer.send("Target.detachFromTarget", { sessionId: String(sessionId) });
+    await say(one, "close", name);
+    // Text that fill sends isn't a key, and gets through this.
+    const right = all.every(({ step, isDone, arrived, text }) => step.startsWith("fill") ? isDone === arrived : !isDone && !arrived && text.includes("may not have arrived"));
+    return right ? await disturbed() : all.map(({ text }) => text).join("; ");
   }));
   report(await watch("arcmod: a reference from before a page load is refused", async () => {
     const old = find(await say(one, "read", "t1"), 'link "Second page"');

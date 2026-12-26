@@ -124,9 +124,10 @@ const createKit = (InjectedScript, renderOutline, seq, isBorrowed) => {
       const [arrived, result] = [heard(), stop()];
       return { arrived, cover: result === "done" ? undefined : result.hitTargetDescription };
     },
-    // The same for keys and text, from here to typed(). A page that was loaded since can't say, and a key did that.
+    // The same for keys and text, from here to typed(). A page that was loaded since can't say, nor can one where a PDF has
+    // the focus.
     listen() { typed?.(); typed = listen(typing); return true; },
-    typed() { const heard = typed; typed = undefined; return heard === undefined || heard(); },
+    typed() { const heard = typed; typed = undefined; return heard === undefined || heard() || ["EMBED", "OBJECT"].includes(document.activeElement?.tagName); },
     async drawn() { await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }); },
     async fill(element, value, frameVisible) { return await injected.checkElementStates(element, ["visible", "enabled", "editable", "non-inert"], frameVisible) ?? injected.fill(element, value); },
     async choose(element, option, frameVisible) { return await injected.checkElementStates(element, ["visible", "enabled", "non-inert"], frameVisible) ?? injected.selectOptions(element, [{ valueOrLabel: option }]); },

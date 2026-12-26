@@ -205,7 +205,8 @@ moving and disabled elements, slow pages, dialogs, uploads):
   Playwright, some of those hit something else, or nothing, without a word.
 - A click, a hover, a key or text that the page gives no sign of is an error, and isn't tried again. Chromium answers
   "done" for input that it drops, such as in a page that isn't drawn. The page can stop an event before arcmod sees it,
-  so the command only says that it may not have arrived. It can't tell for a click on a frame as a whole.
+  so the command only says that it may not have arrived. A page that's gone or too busy to answer counts as one where it
+  did, because an agent that tries again could send a form twice.
 - Errors name the reason (`that option is disabled`, `there is no key "Nokey"`) where some said that nothing on the page
   fits. Playwright's log of its tries is gone.
 - `back` with no page to go back to is an error. It used to do nothing.
@@ -213,6 +214,9 @@ moving and disabled elements, slow pages, dialogs, uploads):
 
 ## Known limits
 
+- Some input that the browser drops still counts as done: a click on a frame as a whole, a key while another frame of the
+  page reloads or hangs, and the rest of a text whose first letters arrived. The other way round, a click on a box around a
+  frame in a closed shadow root arrives and is reported as one that may not have.
 - Settings can say that the command works although the shell runs an older `arcmod` first, if that one is in a folder
   outside the three, such as `~/bin`. It can also call the command missing or stuck because of an older one that comes
   after ours in `PATH`.

@@ -13,7 +13,7 @@ import { createTabProxy, isRecord, type Json, type Kept, type TabProxy } from ".
 // With `hidesFrames`, the frames in it are there but can't be seen.
 // `asksToLeave`: the page wants the user asked before it closes.
 // `asksOnFocus`: it shows a dialog as soon as it believes that it has the focus. `isBusy`: a script doesn't let it answer.
-interface FakeTab { seq?: number; hidesFrames?: boolean; asksToLeave?: boolean; asksOnFocus?: boolean; isBusy?: boolean; slowHistory?: boolean; drops?: boolean; heard?: boolean; readonly id: string; readonly opener: string | undefined; readonly isYours: boolean; readonly parent?: string; url: string; title: string; texts: string[]; loads: number; isLoading: boolean; dialog: boolean; session: string | undefined; readonly changes: Map<string, () => void>; readonly got: string[] }
+interface FakeTab { seq?: number; hidesFrames?: boolean; asksToLeave?: boolean; asksOnFocus?: boolean; isBusy?: boolean; slowHistory?: boolean; drops?: boolean; passesOn?: FakeTab | undefined; heard?: boolean; readonly id: string; readonly opener: string | undefined; readonly isYours: boolean; readonly parent?: string; url: string; title: string; texts: string[]; loads: number; isLoading: boolean; dialog: boolean; session: string | undefined; readonly changes: Map<string, () => void>; readonly got: string[] }
 const never = new AbortController().signal;
 // The browser is a stand-in. The proxy and the driver are the real ones.
 // A frame that no session has.
@@ -86,6 +86,7 @@ const setUp = ({ knowsActive = true, keepFor = 60_000, numbers = createNumbers()
     if (method === "Page.navigate") tab.isBusy = false;
     // The browser says "done" also for what it drops.
     if (method.startsWith("Input.") && tab.drops !== true) tab.heard = true;
+    if (method.startsWith("Input.") && tab.passesOn !== undefined) tab.passesOn.heard = true;
     switch (method) {
       case "Input.dispatchKeyEvent": return Bun.sleep(20).then(() => ({}));
       case "Page.close": if (tab.asksToLeave === true) setTimeout(() => { ask(tab, "", "beforeunload"); }, 20); else close(tab); return {};
@@ -917,6 +918,31 @@ describe("input that the browser drops", () => {
       expect(tab.got.filter((one) => one === "kit guard" || one === "kit listen")).toHaveLength(1);
     }
   }, 30_000);
+  // The key waits for the page. An agent that's told that it didn't arrive could send a form twice.
+  test("isn't assumed of a page that's busy when a key is sent", async () => {
+    for (const step of ["press Enter", 'fill textbox "Name" Ada']) {
+      const { run, only, hold } = setUp();
+      await run("open", { url: "https://a.example" });
+      only().drops = false;
+      const release = hold("kit listen");
+      const work = run("do", { steps: [step] });
+      await Bun.sleep(1400);
+      expect(only().got.some((one) => one.startsWith("Input."))).toBe(true);
+      await release();
+      expect(await work).toMatchObject({ outcome: "done" });
+    }
+  });
+  test("is noticed in the frame that has the focus by then", async () => {
+    for (const heard of [true, false]) {
+      const { run, only, frameIn } = setUp();
+      await run("open", { url: "https://a.example" });
+      const tab = only();
+      const frame = await frameIn(tab);
+      tab.drops = true;
+      tab.passesOn = heard ? frame : undefined;
+      expect(await run("do", { steps: ['type textbox "Name" Ada'] })).toMatchObject({ outcome: heard ? "done" : "failed" });
+    }
+  });
 });
 
 describe("a command that's stopped while the page or ArcMod takes its time does nothing later", () => {
@@ -943,8 +969,9 @@ describe("a command that's stopped while the page or ArcMod takes its time does 
     for (const [step, does] of [['fill textbox "Name" Ada', "kit fill"], ['type textbox "Name" Ada', "kit focus"], ['select combobox "Color" Blue', "kit choose"], ['click button "Save"', "kit state"]] as const) expect(await stopped({ steps: [step] }, "kit only")).not.toContain(does);
     for (const verb of ["scroll", "click", "hover"]) expect(await stopped({ steps: [`${verb} button "Save"`] }, "kit state")).not.toContain("DOM.scrollIntoViewIfNeeded");
   });
+  // It also has to stop listening, above all in the user's own tab.
   test("keys, before the page listens for them", async () => {
-    for (const step of ["press Enter", 'type textbox "Name" Ada', 'fill textbox "Name" Ada']) expect((await stopped({ steps: [step] }, "kit listen")).filter((one) => one.startsWith("Input."))).toEqual([]);
+    for (const step of ["press Enter", 'type textbox "Name" Ada', 'fill textbox "Name" Ada']) expect((await stopped({ steps: [step] }, "kit listen")).filter((one) => one.startsWith("Input.") || one === "kit typed")).toEqual(["kit typed"]);
   });
   test("a step in a frame of another site, while the page says whether that frame shows", async () => {
     for (const [verb, does] of [["fill", "kit fill"], ["select", "kit choose"]] as const) {
