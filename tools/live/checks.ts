@@ -1,6 +1,6 @@
 // What the live tests do. Each group starts from a fresh test profile. Add a check here for every bug that reaches the
 // everyday ArcMod, and make it look at the visible result.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -3622,6 +3622,69 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
   await start();
 } };
 
+// The rows in Settings for the arcmod command and its skill, and the links they stand for. A test build makes these only in
+// the home folder that it's given here.
+const commandLinks: Group = { name: "arcmod command in Settings", run: async (_site, report) => {
+  const home = join(tmpdir(), "arcmod-live-home");
+  rmSync(home, { recursive: true, force: true });
+  const [bin, claude, codex, shared] = [join(home, ".local/bin"), join(home, ".claude"), join(home, ".codex"), join(home, ".agents/skills/direct-browser-use")];
+  for (const folder of [bin, claude]) mkdirSync(folder, { recursive: true });
+  for (const file of [".zprofile", ".bash_profile"]) writeFileSync(join(home, file), 'export PATH="$HOME/.local/bin:$PATH"\n');
+  const linked = (path: string): string => { try { return readlinkSync(path); } catch { return existsSync(path) ? "something else" : ""; } };
+  const links = (): string => [join(bin, "arcmod"), join(bin, "arc"), join(claude, "skills/arcmod"), shared].map((path) => linked(path).replace(`${app}/Contents/`, "")).join(" | ");
+  const real = (): string => [".local/bin/arcmod", ".local/bin/arc", ".claude/skills/arcmod", ".codex/skills/arcmod", ".agents/skills/direct-browser-use"].map((path) => linked(join(homedir(), path))).concat(linked("/usr/local/bin/arcmod"), linked("/opt/homebrew/bin/arcmod")).join(" | ");
+  const before = real();
+  const settings = { ArcModTestLinksHome: `"${home}"` };
+  const [command, skill] = ["Helpers/arcmod | arcmod", "Resources/skills/arcmod"];
+  const become = async (wanted: string): Promise<string | undefined> => await waitFor(async () => links() === wanted ? true : undefined, 8) === undefined ? `the links are ${links()}, not ${wanted}` : undefined;
+  const press = async (name: string): Promise<true | undefined> => { const answer = (await probe({ do: "pressControl", window: "Settings.", name }))?.pressed; return answer === true || answer === 1 ? true : undefined; };
+  const texts = async (): Promise<string> => JSON.stringify((await probe({ do: "texts", window: "Settings." }))?.texts ?? "");
+  const says = async (...wanted: readonly string[]): Promise<string | undefined> => await waitFor(async () => { const shown = await texts(); return wanted.every((text) => shown.includes(text)) ? true : undefined; }, 6) === undefined ? `Settings doesn't say "${wanted.join('" and "')}": ${(await texts()).slice(0, 900)}` : undefined;
+  const settingsOpen = async (): Promise<string | undefined> => {
+    await probe({ do: "press", item: "Arc > Settings…" });
+    return await waitFor(async () => await press("ArcMod"), 6) === undefined ? "there is no ArcMod tab in Settings" : undefined;
+  };
+  const step = async (name: string, work: () => Promise<string | undefined>): Promise<void> => { report(await watch(`arcmod in Settings: ${name}`, work)); };
+
+  await start({ settings });
+  await step("a launch puts in the command, and the skill only for an agent that's there", async () => {
+    const wrong = await become(`${command} | ${skill} | `) ?? await settingsOpen() ?? await says("It's in ~/.claude/skills.", "It's in ", "Skill for Claude Code");
+    if (wrong !== undefined) return wrong;
+    if ((await texts()).includes("Skill for Codex")) return "Settings has a row for Codex, which isn't there";
+    return existsSync(codex) || existsSync(join(home, ".agents")) ? "it made a folder for Codex" : undefined;
+  });
+  await step("a skill that's switched off goes at once", async () => await press("Skill for Claude Code") === undefined ? "there is no switch" : await become(`${command} |  | `));
+  mkdirSync(join(codex, "skills"), { recursive: true });
+  symlinkSync("/Old/ArcMod.app/Contents/Resources/skills/arcmod", join(codex, "skills/arcmod"));
+  await start({ keepData: true, settings });
+  await step("it stays off after a restart, and Codex's moves to the shared folder", async () => {
+    await Bun.sleep(3000);
+    return await become(`${command} |  | ${skill}`) ?? (linked(join(codex, "skills/arcmod")) === "" ? undefined : "the old one is still there") ?? await settingsOpen() ?? await says("Skill for Codex and others", "It's in ~/.agents/skills, which pi, ");
+  });
+  await step("switching it on again brings it back", async () => await press("Skill for Claude Code") === undefined ? "there is no switch" : await become(`${command} | ${skill} | ${skill}`));
+  await step("without the command there's no skill, and both come back", async () => {
+    if (await press("arcmod command") === undefined) return "there is no switch for the command";
+    const off = await become(" |  |  | ") ?? await says("Needs the arcmod command, which is switched off.");
+    if (off !== undefined) return off;
+    return await press("arcmod command") === undefined ? "there is no switch for the command any more" : await become(`${command} | ${skill} | ${skill}`);
+  });
+  rmSync(join(bin, "arcmod"));
+  writeFileSync(join(bin, "arcmod"), "#!/bin/sh\n", { mode: 0o755 });
+  rmSync(shared);
+  mkdirSync(shared);
+  await start({ keepData: true, settings });
+  await step("another program called arcmod stays, and the skill goes", async () => await become("something else | arcmod |  | something else") ?? await settingsOpen() ?? await says("Another program at", "Needs the arcmod command, which isn't installed"));
+  rmSync(join(bin, "arcmod"));
+  await start({ keepData: true, settings });
+  await step("a skill of the person's own stays", async () => await become(`${command} | ${skill} | something else`) ?? await settingsOpen() ?? await says("Something else is at ~/.agents/skills/direct-browser-use already"));
+  await start();
+  await step("a test build changes nothing in the real home folder", async () => {
+    await Bun.sleep(3000);
+    return real() === before ? undefined : `it was ${before} and is ${real()}`;
+  });
+  rmSync(home, { recursive: true, force: true });
+} };
+
 // Safe Browsing asks Google for its lists with the key in Arc's executable. If Google ever refuses that key, warnings
 // stop and nothing says so. The other checks run without background downloads, so only this group has the lists.
 // It needs the internet: the test page is Google's own and harmless.
@@ -4205,7 +4268,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, littleArcKeeps, littleArcEarlier, agentPages, developerTools, alwaysAllowed, windowDialogs, playwrightTools, arcmodCommand, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
+export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, littleArcKeeps, littleArcEarlier, agentPages, developerTools, alwaysAllowed, windowDialogs, playwrightTools, arcmodCommand, commandLinks, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

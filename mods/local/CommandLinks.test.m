@@ -96,15 +96,68 @@ int main(int argc, char **argv) {
 		NSString *shell = at(root, @"shell");
 		Write(shell, @"#!/bin/sh\necho hello\nPATH=\"$PATH:/some where/bin:relative:$HOME/x/\"; export PATH; shift; exec /bin/sh \"$@\"\n");
 		chmod(shell.fileSystemRepresentation, 0755);
-		NSArray<NSString *> *found = ArcModShellFolders(shell);
+		NSArray<NSString *> *found = ArcModShellFolders(shell, NSHomeDirectory());
 		Require([found containsObject:@"/usr/bin"] && [found containsObject:@"/some where/bin"] && ![found containsObject:@"relative"] && [found containsObject:[NSHomeDirectory() stringByAppendingPathComponent:@"x"]], "it reads other folders than the shell's");
-		Require([ArcModShellFolders(@"/bin/zsh") containsObject:@"/usr/bin"], "zsh doesn't answer");
+		Require([ArcModShellFolders(@"/bin/zsh", NSHomeDirectory()) containsObject:@"/usr/bin"], "zsh doesn't answer");
 		Write(shell, @"#!/bin/sh\nsleep 60\n");
 		CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
-		Require(!ArcModShellFolders(shell) && CFAbsoluteTimeGetCurrent() - began < 8, "a shell that hangs holds it up");
+		Require(!ArcModShellFolders(shell, NSHomeDirectory()) && CFAbsoluteTimeGetCurrent() - began < 8, "a shell that hangs holds it up");
 		Write(shell, @"#!/bin/sh\necho hello\n");
-		Require(!ArcModShellFolders(shell), "a shell without an answer counts as one");
-		puts("Command links: made, moved and removed, and no other program touched.");
+		Require(!ArcModShellFolders(shell, NSHomeDirectory()), "a shell without an answer counts as one");
+		// The skill, in an agent's folder. The folder itself is the agent's to make.
+		NSString *skill = [root stringByAppendingPathComponent:@"Arc's Mod.app/Contents/Resources/skills/arcmod"], *old = @"/Else/ArcMod.app/Contents/Resources/skills/arcmod";
+		NSString *agent = at(fresh()[0], @".claude"), *placed = at(agent, @"skills/arcmod");
+		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillNoAgent && ArcModUnlinkSkill(@[agent], @[placed]) == ArcModSkillNoAgent && ![Files() fileExistsAtPath:agent], "it makes a folder for an agent that isn't there");
+		[Files() createDirectoryAtPath:agent withIntermediateDirectories:NO attributes:nil error:NULL];
+		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillLinked && [Link(placed) isEqualToString:skill], "the skill isn't linked");
+		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillLinked, "a second launch doesn't find the skill");
+		Require(ArcModUnlinkSkill(@[agent], @[placed]) == ArcModSkillRemoved && !Link(placed) && [Files() fileExistsAtPath:at(agent, @"skills")], "turning the skill off leaves it, or takes more");
+		symlink(old.fileSystemRepresentation, placed.fileSystemRepresentation);
+		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillLinked && [Link(placed) isEqualToString:skill], "a moved ArcMod keeps the old skill");
+		unlink(placed.fileSystemRepresentation);
+		// Made by hand, to a copy of the repository.
+		NSString *copy = at(folders[1], @"arc");
+		[Files() createDirectoryAtPath:at(copy, @"skills/arcmod") withIntermediateDirectories:YES attributes:nil error:NULL];
+		symlink(at(copy, @"skills/arcmod").fileSystemRepresentation, placed.fileSystemRepresentation);
+		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillTaken && ArcModUnlinkSkill(@[agent], @[placed]) == ArcModSkillRemoved && [Link(placed) isEqualToString:at(copy, @"skills/arcmod")], "another skill called arcmod was touched");
+		[Files() createDirectoryAtPath:at(copy, @"tools") withIntermediateDirectories:YES attributes:nil error:NULL];
+		Write(at(copy, @"tools/arcmod.sh"), @"");
+		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillLinked && [Link(placed) isEqualToString:skill], "the skill linked by hand isn't replaced");
+		unlink(placed.fileSystemRepresentation);
+		[Files() createDirectoryAtPath:placed withIntermediateDirectories:NO attributes:nil error:NULL];
+		Write(at(placed, @"SKILL.md"), @"mine");
+		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillTaken && ArcModUnlinkSkill(@[agent], @[placed]) == ArcModSkillRemoved && [Files() fileExistsAtPath:at(placed, @"SKILL.md")], "a skill of the person's own was touched");
+		[Files() removeItemAtPath:placed error:NULL];
+		chmod(at(agent, @"skills").fileSystemRepresentation, 0555);
+		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillFailed, "it doesn't say that it can't change the folder");
+		// Codex's has moved: it goes to a folder that's shared by agents, and what's ours leaves the old one.
+		NSString *codex = at(folders[1], @".codex"), *shared = at(folders[1], @".agents/skills/direct-browser-use"), *before = at(codex, @"skills/arcmod");
+		NSArray<NSString *> *places = @[shared, before];
+		Require(ArcModLinkSkill(skill, @[codex], places) == ArcModSkillNoAgent && ![Files() fileExistsAtPath:at(folders[1], @".agents")], "the shared folder is made without the agent");
+		[Files() createDirectoryAtPath:at(codex, @"skills") withIntermediateDirectories:YES attributes:nil error:NULL];
+		symlink(at(copy, @"skills/arcmod").fileSystemRepresentation, before.fileSystemRepresentation);
+		Require(ArcModLinkSkill(skill, @[codex], places) == ArcModSkillLinked && [Link(shared) isEqualToString:skill] && !Link(before), "the skill is at the old place, or at both");
+		symlink(old.fileSystemRepresentation, before.fileSystemRepresentation);
+		Require(ArcModLinkSkill(skill, @[codex], places) == ArcModSkillLinked && !Link(before), "a second launch leaves the old one");
+		symlink(old.fileSystemRepresentation, before.fileSystemRepresentation);
+		Require(ArcModUnlinkSkill(@[codex], places) == ArcModSkillRemoved && !Link(shared) && !Link(before), "turning it off leaves one of the two");
+		symlink("/my/own", before.fileSystemRepresentation);
+		Require(ArcModLinkSkill(skill, @[codex], places) == ArcModSkillLinked && ArcModUnlinkSkill(@[codex], places) == ArcModSkillRemoved && [Link(before) isEqualToString:@"/my/own"], "a skill of the person's own at the old place was touched");
+		unlink(before.fileSystemRepresentation);
+		symlink(old.fileSystemRepresentation, before.fileSystemRepresentation);
+		Write(shared, @"mine");
+		Require(ArcModLinkSkill(skill, @[codex], places) == ArcModSkillTaken && Link(before), "the old one went although the new one couldn't be made");
+		// The shared folder alone will do as well: pi and others use it without Codex, whose own folder isn't made then.
+		NSString *home = fresh()[0], *agents = at(home, @".agents"), *only = at(agents, @"skills/direct-browser-use");
+		NSArray<NSString *> *either = @[at(home, @".codex"), agents];
+		Require(ArcModLinkSkill(skill, either, @[only]) == ArcModSkillNoAgent && ![Files() fileExistsAtPath:agents], "it makes the shared folder for nobody");
+		[Files() createDirectoryAtPath:agents withIntermediateDirectories:YES attributes:nil error:NULL];
+		Require(ArcModLinkSkill(skill, either, @[only]) == ArcModSkillLinked && [Link(only) isEqualToString:skill] && ![Files() fileExistsAtPath:either[0]], "agents without Codex don't get the skill, or Codex's folder is made");
+		Require(ArcModUnlinkSkill(either, @[only]) == ArcModSkillRemoved && !Link(only), "without Codex it can't be turned off");
+		for (NSNumber *state in @[@(ArcModCommandUnknown), @(ArcModCommandNeedsPassword), @(ArcModCommandTaken), @(ArcModCommandRemoved)])
+			Require(!ArcModCommandWorks((ArcModCommandLinks){ state.integerValue, nil }), "a command that isn't there counts as one");
+		Require(ArcModCommandWorks((ArcModCommandLinks){ ArcModCommandLinked, nil }) && ArcModCommandWorks((ArcModCommandLinks){ ArcModCommandLinkedOnce, nil }), "a command that's there doesn't count");
+		puts("Command links: made, moved and removed, also for the skill, and nothing else touched.");
 	}
 	return 0;
 }

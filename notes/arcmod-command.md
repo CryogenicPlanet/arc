@@ -90,6 +90,17 @@ in `ArcMod.app/Contents/Helpers/arcmod` has 5 MB, or 2 MB in the download, and n
   only sends what was asked for, so most commands still fit an older one.
 - **The links** are made by ArcMod itself (`mods/local/CommandLinks.m`). It replaces only links to an ArcMod's command, and
   the script that README.md had people make by hand before.
+- **The skill** is linked the same way, to `~/.claude/skills/arcmod` if `~/.claude` is there and to
+  `~/.agents/skills/direct-browser-use` if `~/.codex` or `~/.agents` is. It goes when the command does, because it would
+  name one that doesn't exist.
+- **Codex's place.** Codex reads `~/.agents/skills` since 0.95.0 (February 2026) and `~/.codex/skills` only for
+  compatibility, so our link leaves the old folder. Since 0.176.0, its model sees a skill's name and place, not its
+  description. The place is the link's own path, so the link's name is where the words "direct browser use" are:
+  `arcmod: (file: r0/direct-browser-use/SKILL.md)`, from `codex debug prompt-input` in 0.178.0. `agents/openai.yaml`
+  doesn't change that line. Whether the model then picks the skill hasn't been tried.
+- **A link's name that isn't the skill's** goes against the Agent Skills specification. From their sources: Codex, pi,
+  Gemini CLI and Zed don't check it, and VS Code and opencode show the folder's name instead. An agent that reads
+  `~/.claude/skills` too, such as opencode, may list the skill under both names.
 
 What it does differently from Playwright, from 128 commands on the same pages (shadow DOM, frames of other sites, covered,
 moving and disabled elements, slow pages, dialogs, uploads):

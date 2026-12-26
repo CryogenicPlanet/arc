@@ -124,6 +124,7 @@ ArcMod's own settings are in **Settings → ArcMod**:
 | **Other sites** | Adds a site, or removes the choices you made. |
 | **Agent browser tools** | Lets coding agents use [ArcMod's agent tools](#agent-browser-tools). |
 | **arcmod command** | Keeps [the `arcmod` command](#the-arcmod-command-in-the-arcmod-you-already-have-open) where Terminal finds it. On by default. Turn it off to remove it. |
+| **Skill for Claude Code**, **Skill for Codex and others** | Tells the agent when and how to use `arcmod`. Shown for each of them that's on your Mac. |
 | **Claude Code is always allowed** | Shown for each agent you chose [Always Allow](#always-allow-an-agent) for. **Remove** makes ArcMod ask again, and disconnects it. |
 
 ## Netflix and Spotify
@@ -277,14 +278,24 @@ shell uses: `/usr/local/bin`, `/opt/homebrew/bin` or `~/.local/bin`, the first t
 same command, unless another program has it. ArcMod never replaces another program or edits your shell's start files. It
 needs macOS 14.
 
-1. Open `chrome://inspect/#remote-debugging` in ArcMod and turn on **Allow remote debugging for this browser instance**.
-2. Give your agent the skill file, for example to Claude Code:
+If Claude Code, Codex or another agent with a `~/.agents` folder is on your Mac, ArcMod also gives it the skill, a short
+text on when and how to use the command. It's a link to the one inside ArcMod, so it always fits your version:
 
-   ```sh
-   ln -s /Applications/ArcMod.app/Contents/Resources/skills/arcmod ~/.claude/skills/arcmod
-   ```
+| What | Where | Turn it off |
+| --- | --- | --- |
+| The command | `arcmod` and `arc` in the folder of commands | **Settings → ArcMod → arcmod command** |
+| The skill for Claude Code | `~/.claude/skills/arcmod` | **Skill for Claude Code**, or the command |
+| The skill for Codex and others | `~/.agents/skills/direct-browser-use` | **Skill for Codex and others**, or the command |
 
-For Codex, or if you prefer MCP, register the same commands as a server in place of step 2:
+Besides Codex, `~/.agents/skills` is read by pi, Gemini CLI, opencode, GitHub Copilot, Zed and others.
+
+Off removes the link at once, and it stays off after updates. Anything of your own in these places stays as it is. ArcMod
+changes nothing else of Claude Code's or Codex's, such as their settings.
+
+What's left to do is to open `chrome://inspect/#remote-debugging` in ArcMod and turn on **Allow remote debugging for this
+browser instance**. Then ask your agent for "direct browser use". In Codex, `$arcmod` always starts the skill.
+
+If you prefer MCP, register the same commands as a server and turn the skill off:
 
 ```sh
 codex mcp add arcmod -- arcmod mcp

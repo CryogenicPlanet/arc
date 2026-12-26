@@ -1,7 +1,8 @@
-// Puts the arcmod command where the shell finds it. Kept apart from the app so it can be tested without it.
+// Puts the arcmod command where the shell finds it, and its skill where coding agents do. Kept apart from the app so it can be tested without it.
 #import "CommandLinks.h"
 #import <pwd.h>
 #import <signal.h>
+#import <sys/stat.h>
 #import <unistd.h>
 
 static NSString *const kCommand = @"arcmod", *const kShort = @"arc", *const kInside = @".app/Contents/Helpers/arcmod";
@@ -41,15 +42,15 @@ static NSString *OtherShort(NSArray<NSString *> *folders, NSArray<NSString *> *s
 	return OtherProgram(Short, ^(NSString *folder) { return IsOurShort(folder); }, folders, shellFolders);
 }
 
-NSArray<NSString *> *ArcModShellFolders(NSString *shell) {
+NSArray<NSString *> *ArcModShellFolders(NSString *shell, NSString *home) {
 	NSString *output = [NSTemporaryDirectory() stringByAppendingPathComponent:[@"arcmod-shell-" stringByAppendingString:NSUUID.UUID.UUIDString]];
 	if (![NSFileManager.defaultManager createFileAtPath:output contents:nil attributes:@{NSFilePosixPermissions: @0600}]) return nil;
 	NSTask *task = [NSTask new];
 	task.executableURL = [NSURL fileURLWithPath:shell];
 	// Start files can print something of their own, so this marks its line.
 	task.arguments = @[@"-l", @"-c", @"/usr/bin/printf '\\narcmod-folders:%s\\n' \"$PATH\""];
-	task.currentDirectoryURL = [NSURL fileURLWithPath:NSHomeDirectory()];
-	task.environment = @{@"HOME": NSHomeDirectory(), @"USER": NSUserName(), @"LOGNAME": NSUserName(), @"SHELL": shell, @"TERM": @"dumb",
+	task.currentDirectoryURL = [NSURL fileURLWithPath:home];
+	task.environment = @{@"HOME": home, @"USER": NSUserName(), @"LOGNAME": NSUserName(), @"SHELL": shell, @"TERM": @"dumb",
 		@"TMPDIR": NSTemporaryDirectory(), @"PATH": @"/usr/bin:/bin:/usr/sbin:/sbin"};
 	task.standardInput = NSFileHandle.fileHandleWithNullDevice;
 	// A file, so a program that a start file leaves running can't hold this up.
@@ -71,10 +72,8 @@ NSArray<NSString *> *ArcModShellFolders(NSString *shell) {
 	return nil;
 }
 
-static BOOL CanChange(NSString *folder) {
-	BOOL isFolder = NO;
-	return [NSFileManager.defaultManager fileExistsAtPath:folder isDirectory:&isFolder] && isFolder && access(folder.fileSystemRepresentation, W_OK) == 0;
-}
+static BOOL IsFolder(NSString *path) { BOOL isFolder = NO; return [NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isFolder] && isFolder; }
+static BOOL CanChange(NSString *folder) { return IsFolder(folder) && access(folder.fileSystemRepresentation, W_OK) == 0; }
 // Puts a link in place of what's there, in one step. The caller has checked that it may.
 static BOOL PutLink(NSString *target, NSString *path) {
 	NSString *made = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:[@".arcmod-" stringByAppendingString:NSUUID.UUID.UUIDString]];
@@ -131,4 +130,36 @@ NSString *ArcModCommandScript(BOOL on, NSString *program, NSArray<NSString *> *f
 		if (!OtherShort(folders, shellFolders ?: @[])) [steps addObject:[NSString stringWithFormat:@"/bin/ln -sh %@ %@", kCommand, Quoted(Short(folder))]];
 	}
 	return steps.count ? [steps componentsJoinedByString:@" && "] : nil;
+}
+
+BOOL ArcModCommandWorks(ArcModCommandLinks links) { return links.state == ArcModCommandLinked || links.state == ArcModCommandLinkedOnce; }
+
+static BOOL IsOurSkill(NSString *path) {
+	NSString *link = LinkAt(path);
+	if ([link hasSuffix:@".app/Contents/Resources/skills/arcmod"]) return YES;
+	return link.isAbsolutePath && [link hasSuffix:@"/skills/arcmod"]
+		&& IsThere([link.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"tools/arcmod.sh"]);
+}
+
+BOOL ArcModHasAgent(NSArray<NSString *> *signs) {
+	for (NSString *folder in signs) if (IsFolder(folder)) return YES;
+	return NO;
+}
+ArcModSkillState ArcModLinkSkill(NSString *skill, NSArray<NSString *> *signs, NSArray<NSString *> *places) {
+	if (!ArcModHasAgent(signs)) return ArcModSkillNoAgent;
+	NSString *path = places[0], *folder = path.stringByDeletingLastPathComponent;
+	if (IsThere(path) && !IsOurSkill(path)) return ArcModSkillTaken;
+	if (![LinkAt(path) isEqualToString:skill]) {
+		[NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+		if (!CanChange(folder) || !PutLink(skill, path)) return ArcModSkillFailed;
+	}
+	// Only now: until then, an older link is better than none.
+	ArcModUnlinkSkill(signs, [places subarrayWithRange:NSMakeRange(1, places.count - 1)]);
+	return ArcModSkillLinked;
+}
+ArcModSkillState ArcModUnlinkSkill(NSArray<NSString *> *signs, NSArray<NSString *> *places) {
+	if (!ArcModHasAgent(signs)) return ArcModSkillNoAgent;
+	ArcModSkillState state = ArcModSkillRemoved;
+	for (NSString *path in places) if (IsOurSkill(path) && unlink(path.fileSystemRepresentation) != 0) state = ArcModSkillFailed;
+	return state;
 }

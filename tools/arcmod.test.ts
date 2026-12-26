@@ -13,6 +13,13 @@ import { Problem } from "./page-driver";
 import { sessionIdentity } from "./agent-session";
 import { isRecord, type Json } from "./tab-proxy";
 
+// ArcMod links this file into the folders of Claude Code and Codex, also for people who have nothing but the app.
+test("the skill only names what comes with ArcMod", () => {
+  const skill = readFileSync(join(import.meta.dir, "../skills/arcmod/SKILL.md"), "utf8");
+  expect(skill).not.toMatch(/\bbun\b|tools\/|general\/arc|\.sh\b|repositor|playwright/i);
+  for (const [, name = ""] of skill.matchAll(/`?arcmod ([a-z]+)/g)) expect([...toolDefinitions.map((tool) => tool.name), "help", "mcp"]).toContain(name);
+});
+
 describe("commands", () => {
   const read = async (words: readonly string[], input = "") => await fromCommandLine(words, async () => input);
   test("the command line and MCP come to the same operation", async () => {

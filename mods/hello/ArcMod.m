@@ -432,30 +432,78 @@ static BOOL ArcModCommandOn(void) {
 static NSString *ArcModCommandProgram(void) { return [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/arcmod"]; }
 // The program needs macOS 14; ArcMod itself runs on 13.
 static BOOL ArcModCommandRuns(void) { if (@available(macOS 14, *)) return YES; return NO; }
-// Only the everyday ArcMod links its command, and only from where it stays: not from the disk image, or the copy in a
-// place of macOS's choosing that a download can run from.
+// Only the everyday ArcMod links its command and skill. A test build does the same in a folder that the test gives it.
+static NSString *ArcModLinksHome(void) {
+	if (ArcModIsEverydayBuild()) return NSHomeDirectory();
+	if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"company.thebrowser.Browser.mod.validation"]) return nil;
+	NSString *home = [NSUserDefaults.standardUserDefaults stringForKey:@"ArcModTestLinksHome"];
+	return home.isAbsolutePath && ![home.stringByStandardizingPath isEqualToString:NSHomeDirectory()] ? home : nil;
+}
+// Only from where ArcMod stays: not from the disk image, or the copy in a place of macOS's choosing that a download can
+// run from.
 static BOOL ArcModMayLinkCommand(void) {
 	NSString *path = NSBundle.mainBundle.bundlePath;
 	NSNumber *readOnly = nil;
 	[NSBundle.mainBundle.bundleURL getResourceValue:&readOnly forKey:NSURLVolumeIsReadOnlyKey error:NULL];
-	return ArcModIsEverydayBuild() && ArcModCommandRuns() && !ArcModAgentSession().length && !readOnly.boolValue && ![path hasPrefix:@"/Volumes/"] && ![path containsString:@"/AppTranslocation/"];
+	return ArcModLinksHome() && ArcModCommandRuns() && !readOnly.boolValue && ![path hasPrefix:@"/Volumes/"] && ![path containsString:@"/AppTranslocation/"];
 }
+
+// The coding agents that get the skill, if they're on this Mac: one of the folders in `signs` says so. The skill goes to `place`, and `before`
+// is where people had put it. Codex shows its model only a skill's name and place, so the place says "direct browser use".
+// Other agents read that folder too.
+static NSArray<NSDictionary<NSString *, id> *> *ArcModSkillAgents(void) {
+	return @[@{@"key": @"ArcModSkillClaude", @"name": @"Claude Code", @"signs": @[@".claude"], @"place": @".claude/skills/arcmod"},
+		@{@"key": @"ArcModSkillCodex", @"name": @"Codex", @"signs": @[@".codex", @".agents"], @"place": @".agents/skills/direct-browser-use", @"before": @".codex/skills/arcmod", @"others": @"pi, Gemini CLI, Copilot"}];
+}
+static NSArray<NSString *> *ArcModSkillSigns(NSDictionary<NSString *, id> *agent, NSString *home) { return [home stringsByAppendingPaths:agent[@"signs"]]; }
+static BOOL ArcModSkillOn(NSString *key) {
+	id value = [NSUserDefaults.standardUserDefaults objectForKey:key];
+	return !value || [value boolValue];
+}
+
 static void ArcModRefreshSettingsPane(void);
-static ArcModCommandLinks gCommandLinks; // for the settings pane, on the main thread
-// Makes or removes the links, off the main thread: a shell's start files can take a while. `ask` puts up macOS's own
-// question for a password if there's no other way, so only a click may set it.
-static void ArcModUpdateCommand(BOOL ask) {
+// For the settings pane, on the main thread.
+static ArcModCommandLinks gCommandLinks;
+static NSDictionary<NSString *, NSNumber *> *gSkills = nil;
+
+static dispatch_queue_t ArcModLinksQueue(void) {
 	static dispatch_queue_t queue;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{ queue = dispatch_queue_create("arcmod.command", DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL); });
+	return queue;
+}
+// On that queue: the command as it was last found, and what's then done with the skill. Without the command, the skill
+// would name one that doesn't exist.
+static ArcModCommandLinks gFoundLinks;
+static void ArcModUpdateSkills(NSString *home) {
+	ArcModCommandLinks links = gFoundLinks;
+	NSString *skill = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Resources/skills/arcmod"];
+	NSMutableDictionary<NSString *, NSNumber *> *skills = [NSMutableDictionary new];
+	for (NSDictionary<NSString *, id> *agent in ArcModSkillAgents()) {
+		NSArray<NSString *> *signs = ArcModSkillSigns(agent, home);
+		NSMutableArray<NSString *> *places = [NSMutableArray arrayWithObject:[home stringByAppendingPathComponent:agent[@"place"]]];
+		if (agent[@"before"]) [places addObject:[home stringByAppendingPathComponent:agent[@"before"]]];
+		skills[agent[@"key"]] = @(ArcModCommandWorks(links) && ArcModSkillOn(agent[@"key"]) ? ArcModLinkSkill(skill, signs, places) : ArcModUnlinkSkill(signs, places));
+	}
+	ArcModLog(@"arcmod command: %ld %@, skill: %@ %@", (long)links.state, links.place ?: @"", skills[@"ArcModSkillClaude"], skills[@"ArcModSkillCodex"]);
+	dispatch_async(dispatch_get_main_queue(), ^{
+		gCommandLinks = links;
+		gSkills = skills;
+		ArcModRefreshSettingsPane();
+	});
+}
+// Makes or removes the links, off the main thread: a shell's start files can take a while. `ask` puts up macOS's own
+// question for a password if there's no other way, so only a click may set it.
+static void ArcModUpdateCommand(BOOL ask) {
 	if (!ArcModMayLinkCommand()) return;
+	NSString *home = ArcModLinksHome();
 	struct passwd *account = getpwuid(getuid());
 	NSString *shell = account && account->pw_shell && account->pw_shell[0] ? @(account->pw_shell) : @"/bin/zsh";
-	dispatch_async(queue, ^{
+	dispatch_async(ArcModLinksQueue(), ^{
 		NSString *program = ArcModCommandProgram();
-		NSArray<NSString *> *folders = ArcModCommandFolders();
+		NSArray<NSString *> *folders = ArcModIsEverydayBuild() ? ArcModCommandFolders() : @[[home stringByAppendingPathComponent:@".local/bin"]];
 		BOOL on = ArcModCommandOn();
-		NSArray<NSString *> *shellFolders = on ? ArcModShellFolders(shell) : nil;
+		NSArray<NSString *> *shellFolders = on ? ArcModShellFolders(shell, home) : nil;
 		ArcModCommandLinks (^update)(void) = ^{ return on ? ArcModLinkCommand(program, folders, shellFolders) : ArcModUnlinkCommand(folders); };
 		ArcModCommandLinks links = update();
 		NSString *script = ask && links.state == ArcModCommandNeedsPassword ? ArcModCommandScript(on, program, folders, shellFolders) : nil;
@@ -468,11 +516,8 @@ static void ArcModUpdateCommand(BOOL ask) {
 			if ([task launchAndReturnError:NULL]) [task waitUntilExit];
 			links = update();
 		}
-		ArcModLog(@"arcmod command: %ld %@", (long)links.state, links.place ?: @"");
-		dispatch_async(dispatch_get_main_queue(), ^{
-			gCommandLinks = links;
-			ArcModRefreshSettingsPane();
-		});
+		gFoundLinks = links;
+		ArcModUpdateSkills(home);
 	});
 }
 
@@ -1630,10 +1675,33 @@ static NSView *ArcModCommandRow(void) {
 	else if (needsPassword) detail = ArcModCommandOn() ? @"ArcMod needs your password to put it where Terminal looks for commands." : @"ArcMod needs your password to remove it.";
 	else if (gCommandLinks.state == ArcModCommandUnknown && ArcModCommandOn() && ArcModMayLinkCommand()) detail = @"Lets Claude, Codex and you use this browser from Terminal. Your shell hasn't said where it looks for commands.";
 	NSSwitch *toggle = ArcModSettingsSwitch(ArcModCommandOn(), @selector(setCommand:), ArcModMayLinkCommand());
+	toggle.accessibilityLabel = @"arcmod command";
 	if (!needsPassword) return ArcModSettingsRow(@"arcmod command", detail, toggle);
 	NSStackView *controls = [NSStackView stackViewWithViews:@[ArcModSettingsButton(ArcModCommandOn() ? @"Install…" : @"Remove…", @selector(changeCommand:), ArcModMayLinkCommand()), toggle]];
 	controls.spacing = 6;
 	return ArcModSettingsRow(@"arcmod command", detail, controls);
+}
+
+// One for each agent that's on this Mac.
+static NSArray<NSView *> *ArcModSkillRows(void) {
+	NSMutableArray<NSView *> *rows = [NSMutableArray new];
+	for (NSDictionary<NSString *, id> *agent in ArcModSkillAgents()) {
+		if (!ArcModHasAgent(ArcModSkillSigns(agent, ArcModLinksHome() ?: NSHomeDirectory()))) continue;
+		NSString *key = agent[@"key"], *others = agent[@"others"], *place = [@"~" stringByAppendingPathComponent:agent[@"place"]], *skills = place.stringByDeletingLastPathComponent;
+		NSInteger state = gSkills[key].integerValue; // 0: not looked at yet
+		BOOL works = !state || ArcModCommandWorks(gCommandLinks);
+		NSString *detail = [NSString stringWithFormat:@"Tells %@ when and how to use this browser with arcmod.", agent[@"name"]];
+		if (state == ArcModSkillFailed) detail = [NSString stringWithFormat:@"ArcMod can't change %@.", skills];
+		else if (!works) detail = ArcModCommandOn() ? @"Needs the arcmod command, which isn't installed. The row above says why." : @"Needs the arcmod command, which is switched off.";
+		else if (state == ArcModSkillTaken) detail = [NSString stringWithFormat:@"Something else is at %@ already. ArcMod left it alone.", place];
+		else if (state == ArcModSkillLinked) detail = [NSString stringWithFormat:@"%@ It's in %@%@.", detail, skills, others ? [NSString stringWithFormat:@", which %@ and others read too", others] : @""];
+		NSString *title = [NSString stringWithFormat:@"Skill for %@%@", agent[@"name"], others ? @" and others" : @""];
+		NSSwitch *toggle = ArcModSettingsSwitch(works && ArcModSkillOn(key), @selector(setSkill:), works && ArcModMayLinkCommand());
+		toggle.identifier = key;
+		toggle.accessibilityLabel = title;
+		[rows addObject:ArcModSettingsRow(title, detail, toggle)];
+	}
+	return rows;
 }
 
 // The apps chosen with Always Allow in "Allow remote debugging?". The engine keeps the list, and only that question adds to it.
@@ -1642,6 +1710,7 @@ static NSView *ArcModAgentRows(void) {
 		ArcModSettingsRow(@"Agent browser tools", @"Lets coding agents such as Claude work in tabs of their own here, after you choose Allow, or in a separate ArcMod in the background. They can't see your tabs. Turning this off closes theirs.",
 			ArcModSettingsSwitch(ArcModAgentToolsOn(), @selector(setAgentTools:), ArcModIsEverydayBuild()))];
 	[rows addObject:ArcModCommandRow()];
+	[rows addObjectsFromArray:ArcModSkillRows()];
 	Class engine = NSClassFromString(@"ArcWebContents");
 	SEL allowed = NSSelectorFromString(@"arcmodAllowedAgents");
 	NSArray<NSDictionary<NSString *, NSString *> *> *agents = [engine respondsToSelector:allowed] ? ((id (*)(id, SEL))objc_msgSend)(engine, allowed) : @[];
@@ -1838,6 +1907,12 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 	ArcModUpdateCommand(NO);
 }
 - (void)changeCommand:(id)sender { ArcModUpdateCommand(YES); }
+- (void)setSkill:(NSSwitch *)sender {
+	[NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:sender.identifier];
+	if (!ArcModMayLinkCommand()) return;
+	NSString *home = ArcModLinksHome();
+	dispatch_async(ArcModLinksQueue(), ^{ ArcModUpdateSkills(home); });
+}
 - (void)removeAgent:(NSButton *)sender {
 	Class engine = NSClassFromString(@"ArcWebContents");
 	SEL remove = NSSelectorFromString(@"arcmodRemoveAllowedAgent:");
