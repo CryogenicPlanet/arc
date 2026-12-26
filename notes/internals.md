@@ -61,6 +61,22 @@ the key:
 
 So don't remove it without checking component updates, the Safari view and Arc's previews.
 
+## What the app reads from inputEvent
+
+In Arc 1.168.0 (88413) arm64, ADK.WebContentChromium subscribes to ArcWebContents.inputEvent
+with KVO at 0x10053e850 (getter 0x10053f0ec), maps the JSON through 0x10053f14c and
+0x10057bef8, then assigns the result to ADK.WebContentFeatures.inputEvent at 0x10053e918.
+See `ghidra/decomp/0x1005.c` around lines 50400 and 50710 and `dump/swift-types.swift` at 9181.
+The WebInputEvent decoder at 0x10057c46c expects one case, with an integer id for a click
+(0x10057c880) or an integer id and a required string value for an edit (0x10057ca08 and
+0x10057cb28). Equality at 0x10057bdf8 includes the id and, for edits, the string.
+
+Arc Engine sends only the event kind and DOM node id over Mojo. The browser supplies the
+empty literal in `{"input":{"id":N,"value":""}}` for decoding and reports clicks as
+`{"click":{"id":N}}`. The dirty flags and form submission signals are separate. Check them
+with the One Little Arc groups and check password saving with the forms group. The decoder
+on its own cannot tell us how every subscriber responds to repeated edits.
+
 ## Reverse-engineering assets
 
 - `bin/Arc.arm64`: thin arm64 slice of Arc 1.168.0's executable (stripped; Swift metadata intact), in LFS.

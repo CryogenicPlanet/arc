@@ -472,12 +472,35 @@ static NSView *navigationButton(NSString *name) {
   return ivar ? object_getIvar(bar, ivar) : nil;
 }
 
+// Observe only the kind of offer and accept the synthetic login through Arc's usual request.
+// Like Arc Engine's save-offers-accept-driver, this never reads a username or password.
+static id loginOffer;
+static void (*submitLogin)(id, SEL, id, id);
+static void rememberLogin(id self, SEL command, id contents, id offer) {
+  submitLogin(self, command, contents, offer);
+  loginOffer = offer;
+}
+
 static NSDictionary *answer(NSDictionary *request) {
   NSString *action = request[@"do"];
   NSDictionary *fromEngineProbe = engineAnswer(request);
   if (fromEngineProbe) return fromEngineProbe;
   NSDictionary *entry = entryAnswer(request);
   if (entry) return entry;
+  if ([action isEqual:@"loginOffer"]) {
+    if (!submitLogin) {
+      Method method = class_getInstanceMethod(NSClassFromString(@"_TtC3ADK18WebContentChromium"), NSSelectorFromString(@"webContents:didSubmitCredentials:"));
+      if (!method) return @{};
+      submitLogin = (void (*)(id, SEL, id, id))method_setImplementation(method, (IMP)rememberLogin);
+    }
+    if (!loginOffer) return @{};
+    BOOL update = ((BOOL (*)(id, SEL))objc_msgSend)(loginOffer, NSSelectorFromString(@"isUpdate"));
+    if ([request[@"save"] boolValue] && !update) {
+      ((void (*)(id, SEL))objc_msgSend)(loginOffer, NSSelectorFromString(@"save"));
+      loginOffer = nil;
+    }
+    return @{@"kind": update ? @"update" : @"save"};
+  }
   // "covered": how much of the window's content is behind its title bar.
   if ([action isEqual:@"windows"]) {
     NSMutableArray *windows = [NSMutableArray new];
