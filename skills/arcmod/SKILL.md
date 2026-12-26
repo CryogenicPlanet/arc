@@ -69,7 +69,8 @@ arcmod action tab.split u1 --with u2      # or '{"tab": "u1", "with": "u2"}'
 
 - **The user sees most of this happen.** Do only what they asked for, and don't tidy up on your own.
 - A tab with `"loaded":false` has no page to read until `arcmod action tab.load u3`.
-- If ArcMod refuses, it says why. Tell the user instead of looking for a way around it.
+- If ArcMod refuses, it says why, and sometimes what to do first. Some reasons pass, such as an open command bar or a video
+  that plays with sound. Don't try again in a loop or look for a way around it: tell the user.
 - `arcmod wait u1 --event tab.shown` ends when the user looks at that tab, and `arcmod events --all` also prints what they do
   in ArcMod's windows, from then on. Use it only if the task needs it.
 
