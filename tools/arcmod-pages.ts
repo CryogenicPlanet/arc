@@ -179,8 +179,8 @@ export const createPages = ({ connect, folder, upload }: PagesOptions): Pages =>
       return { ...window, name };
     }) };
   };
-  const placeFor = async (proxy: TabProxy, { incognito, profile, window }: Extract<Operation, { name: "open" }>): Promise<Place> => {
-    if (profile === undefined && window === undefined) return { incognito };
+  const placeFor = async (proxy: TabProxy, { incognito, headless, profile, window }: Extract<Operation, { name: "open" }>): Promise<Place> => {
+    if (profile === undefined && window === undefined) return { incognito, headless };
     const isKnown = window === undefined || [...windowNames.values()].includes(window);
     const { windows, profiles } = await listWindows(proxy);
     const fitting = profiles.filter(({ name, folder }) => profile === undefined || [name, folder].some((called) => called.toLowerCase() === profile.toLowerCase()));

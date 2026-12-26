@@ -174,8 +174,10 @@ export interface Kept { readonly tabs: readonly string[]; readonly profile: stri
 
 // Where a tab goes. Without anything, it's an ordinary tab in the window the person used last.
 export interface Place {
-  // A private session of the client's own, without a window. With one, that incognito window of the person's.
+  // An incognito window of ArcMod's that the client gets for itself, or the one named here.
   readonly incognito?: boolean;
+  // A private session of the client's own, without a window.
+  readonly headless?: boolean;
   // Another profile, by the browser's ID for it, or exactly this window.
   readonly profile?: string;
   readonly window?: number;
@@ -184,8 +186,6 @@ export interface Place {
 // profiles is in here twice, with the same `shared`.
 export interface OpenProfile { readonly id: string; readonly folder: string; readonly name: string }
 export interface OpenWindow { readonly id: number; readonly shared: string; readonly profile: string; readonly isIncognito: boolean; readonly isFront: boolean; readonly size: string }
-
-const isWindowless = (place: Place | undefined): boolean => place?.incognito === true && place.window === undefined;
 
 export interface TabProxy {
   // Call first: the browser starts to report new tabs, which is how a pop-up of an agent's tab is noticed. Closes the
@@ -231,6 +231,8 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
   // A client's own private session. It has nothing of the person's, also not of their incognito windows. Its tabs have no
   // window: Chromium would draw a bare one of its own.
   const privateSessions = new Map<Client, Promise<string>>();
+  // The incognito window that was opened for a client.
+  const ownWindows = new Map<Client, number>();
 
   const ask = (method: string, params: Json = {}, sessionId?: string): Promise<Json> => new Promise((resolve, reject) => {
     const id = ids.next += 1;
@@ -277,14 +279,35 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
   };
   // Ends a private session without tabs, and with it its cookies and everything else it kept.
   const endPrivate = async (client: Client): Promise<void> => {
-    const isUsed = [...placed].some(([target, place]) => isWindowless(place) && tabs.get(target) === client) || [...opening.values()].includes(client);
+    const isUsed = [...placed].some(([target, { headless }]) => headless === true && tabs.get(target) === client) || [...opening.values()].includes(client);
     const session = privateSessions.get(client);
     if (session === undefined || isUsed) return;
     privateSessions.delete(client);
     await session.then(async (browserContextId) => await ask("Target.disposeBrowserContext", { browserContextId })).catch(() => undefined);
   };
+  const tooOld = (error: unknown): never => {
+    // The second is what the first engine with windows says.
+    const isOld = error instanceof Refusal && (error.code === -32601 || error.message === "incognito needs a windowId");
+    throw isOld ? new Refusal("This ArcMod can't open an incognito window for an agent yet. It needs a newer version. Add headless for a tab without a window, or use a window that the user opened") : error;
+  };
+  // The client's own incognito window, as long as a tab of the client's is in it, or else a new one.
+  const createIncognito = async (client: Client, url: string): Promise<{ readonly targetId: string; readonly place: Place }> => {
+    const own = ownWindows.get(client);
+    if (own !== undefined && [...placed].some(([target, { window }]) => window === own && tabs.get(target) === client)) {
+      const place = { incognito: true, window: own };
+      return { targetId: await createTarget(client, url, place), place };
+    }
+    // An engine that doesn't know incognito leaves the word out, and would open an ordinary window.
+    await ask("Target.getArcModWindows").catch(tooOld);
+    const { targetId } = await ask("Target.createTarget", { url, background: true, newWindow: true, incognito: true }).catch(tooOld);
+    if (typeof targetId !== "string") throw new Refusal("the browser didn't open a window");
+    const { windowId } = await ask("Browser.getWindowForTarget", { targetId });
+    if (typeof windowId !== "number") throw new Refusal("the browser didn't say which window it opened");
+    ownWindows.set(client, windowId);
+    return { targetId, place: { incognito: true, window: windowId } };
+  };
   const createTarget = async (client: Client, url: string, place: Place): Promise<string> => {
-    if (isWindowless(place)) {
+    if (place.headless === true) {
       const session = privateSessions.get(client) ?? startPrivate();
       privateSessions.set(client, session);
       const browserContextId = await session.catch((error: unknown) => { privateSessions.delete(client); throw error; });
@@ -318,8 +341,9 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
     if (params.browserContextId !== undefined) throw refusal("Target.createTarget in another profile");
     const address = text(params.url) || "about:blank";
     if (!ordinaryPage(address)) throw new Refusal(`${address} was refused: an agent's tab can only open web pages`);
-    const targetId = await createTarget(client, address, place);
-    placed.set(targetId, place);
+    const made = place.incognito === true && place.headless !== true && place.window === undefined ? await createIncognito(client, address) : { targetId: await createTarget(client, address, place), place };
+    const { targetId } = made;
+    placed.set(targetId, made.place);
     if (popup !== undefined) openers.set(targetId, popup.opener);
     const sessionId = await adopt(client, targetId);
     if (popup === undefined || sessionId === undefined) return { targetId };
@@ -530,7 +554,7 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
     const given = isRecord(params.targetInfo) ? params.targetInfo : {};
     const target = text(given.targetId);
     // The browser says "other" for a page without a window, and Playwright leaves those alone.
-    const isBare = parent === undefined && isWindowless(placed.get(target));
+    const isBare = parent === undefined && placed.get(target)?.headless === true;
     const info = isBare ? { ...given, type: "page" } : given;
     const sessionId = text(params.sessionId);
     const client = parent === undefined ? tabs.get(target) : sessions.get(parent)?.client;
@@ -692,6 +716,7 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
         await close();
       }
       places.delete(client);
+      ownWindows.delete(client);
       for (const target of placed.keys()) if (tabs.get(target) === client) placed.delete(target);
       await endPrivate(client);
     },
@@ -718,6 +743,7 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       openers.clear();
       places.clear();
       privateSessions.clear();
+      ownWindows.clear();
       placed.clear();
       for (const timer of sweeps.values()) clearInterval(timer);
       sweeps.clear();

@@ -3470,9 +3470,9 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     if (!next.includes(`There is no tab ${name}`)) return `the next command answered ${next.slice(0, 300)}`;
     return await shown("?second") ? await disturbed() : "another tab went with it";
   }));
-  report(await watch("arcmod: an incognito tab has a session of its own, without a window, that ends with its last tab", async () => {
+  report(await watch("arcmod: a headless incognito tab has a session of its own, without a window, that ends with its last tab", async () => {
     const cookie = async (tab: string): Promise<string> => await say(one, "script", tab, "return 'cookies: ' + document.cookie");
-    const openPrivate = async (path: string): Promise<string> => { const said = await say(one, "open", `${site.url}${path}`, "--incognito"); return /^Opened (t\d+), incognito/.exec(said)?.[1] ?? `none: ${said.slice(0, 400)}`; };
+    const openPrivate = async (path: string): Promise<string> => { const said = await say(one, "open", `${site.url}${path}`, "--incognito", "--headless"); return /^Opened (t\d+), incognito/.exec(said)?.[1] ?? `none: ${said.slice(0, 400)}`; };
     await say(one, "script", "t1", "document.cookie = 'ordinary=1; path=/'");
     const windows = await tell("count windows");
     const tab = await openPrivate("/form?private");
@@ -3523,6 +3523,29 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     if (!own.startsWith("Opened")) return `the profile answered ${own.slice(0, 300)}`;
     await say(one, "close", /t\d+/.exec(said)?.[0] ?? "", /t\d+/.exec(own)?.[0] ?? "");
     return place === behind ? await disturbed() : `the tab is in the wrong window: ${String(place)}, not ${behind}`;
+  }));
+  report(await watch("arcmod: incognito opens one incognito window behind yours, which goes with its last tab", async () => {
+    const lines = async (): Promise<readonly string[]> => (await say(one, "windows")).split("\n").filter((line) => /^w\d+ /.test(line));
+    const before = await tell("count windows");
+    const opened: string[] = [];
+    for (const path of ["/form?mine-first", "/form?mine-second"]) {
+      const said = await say(one, "open", `${site.url}${path}`, "--incognito");
+      const tab = /^Opened (t\d+), incognito/.exec(said)?.[1];
+      if (tab === undefined) return `opening answered ${said.slice(0, 300)}`;
+      opened.push(tab);
+      const wrong = await disturbed();
+      if (wrong !== undefined) return wrong;
+    }
+    const marked = (await lines()).filter((line) => line.includes("incognito"));
+    if (marked.length !== 1 || Number(await tell("count windows")) !== Number(before) + 1) return `the windows are ${(await lines()).join(" / ")}`;
+    const cookies = await say(one, "script", opened[0] ?? "", "return 'cookies: ' + document.cookie");
+    if (!cookies.includes("cookies:") || cookies.includes("ordinary")) return `it has the profile's cookies: ${cookies.slice(0, 200)}`;
+    const page = await fill(one, opened[0] ?? "");
+    const saved = await say(one, "do", `click ${find(page, 'button "Save"')}`, "wait Saved");
+    if (!saved.includes("trusted")) return `the form answered ${saved.slice(0, 400)}`;
+    await say(one, "close", ...opened);
+    if (await waitFor(async () => await tell("count windows") === before ? true : undefined, 8) === undefined) return "its window stayed after its last tab closed";
+    return await disturbed();
   }));
   report(await watch("arcmod: a tab goes to your incognito window only if asked for both, and shares that window's session", async () => {
     const lines = async (): Promise<readonly string[]> => (await say(one, "windows")).split("\n").filter((line) => /^w\d+ /.test(line));

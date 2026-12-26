@@ -2,7 +2,7 @@
 import { isRecord } from "./tab-proxy";
 
 export type Operation =
-  | { readonly name: "open"; readonly url: string; readonly read: boolean; readonly incognito: boolean; readonly profile: string | undefined; readonly window: string | undefined }
+  | { readonly name: "open"; readonly url: string; readonly read: boolean; readonly incognito: boolean; readonly headless: boolean; readonly profile: string | undefined; readonly window: string | undefined }
   | { readonly name: "read"; readonly tab: string | undefined; readonly text: boolean; readonly find: string | undefined; readonly within: string | undefined; readonly max: number }
   | { readonly name: "do"; readonly tab: string | undefined; readonly steps: readonly string[] }
   | { readonly name: "script"; readonly tab: string | undefined; readonly code: string }
@@ -33,9 +33,9 @@ In place of a reference: button "Save", link "Next", textbox "Email" (a role and
 
 export const operations: Readonly<Record<Operation["name"], Description>> = {
   open: {
-    usage: "open <address> [--read] [--profile <name>] [--window <name>] [--incognito]", readOnly: false,
-    about: "Open a web page in a new background tab and get the tab's name. With read, get the page too, as read gives it. With incognito, the tab has none of the user's logins, and no window, so the user can't see it or sign in there. With incognito and a window, the tab goes to that incognito window of the user's instead, with what they're signed in to there. Only do that if they asked for it. Incognito tabs share cookies with each other until the last one closes. Without a profile or a window, the tab goes to the window the user used last",
-    fields: { url: { type: "string", about: "The address", required: true }, read: { type: "boolean", about: "Also read the page" }, incognito: { type: "boolean", about: "Open it signed out, in a private session of your own" }, profile: { type: "string", about: "In this profile, with its logins. windows lists them" }, window: { type: "string", about: "In this window, such as w2. windows lists them. One marked incognito also needs incognito" } },
+    usage: "open <address> [--read] [--profile <name>] [--window <name>] [--incognito] [--headless]", readOnly: false,
+    about: "Open a web page in a new background tab and get the tab's name. With read, get the page too, as read gives it. With incognito, the tab goes to an incognito window that ArcMod opens for this session, behind what the user is doing. They can watch it and sign in there, and it shares the logins of the incognito windows they have open. Add headless for a private session of your own instead: always signed out, without a window, and gone when its last tab closes. With incognito and a window, the tab goes to that incognito window of the user's. Only do that if they asked for it. Without a profile or a window, the tab goes to the window the user used last",
+    fields: { url: { type: "string", about: "The address", required: true }, read: { type: "boolean", about: "Also read the page" }, incognito: { type: "boolean", about: "Open it in an incognito window, without the profile's logins" }, headless: { type: "boolean", about: "With incognito: no window, and a private session of your own" }, profile: { type: "string", about: "In this profile, with its logins. windows lists them" }, window: { type: "string", about: "In this window, such as w2. windows lists them. One marked incognito also needs incognito" } },
   },
   read: {
     usage: "read [tab] [--find <text>] [--within <reference>] [--text] [--max <characters>]", readOnly: true,
@@ -88,7 +88,10 @@ export const decode = (name: unknown, given: unknown): Operation | string => {
     case "open": {
       const [profile, window, incognito] = [string("profile"), string("window"), input.incognito === true];
       if (incognito && profile !== undefined) return "An incognito tab has none of a profile's logins, so it can't go to a profile.";
-      return { name, url: string("url") ?? "", read: input.read === true, incognito, profile, window };
+      const headless = input.headless === true;
+      if (headless && !incognito) return "headless only goes with incognito. An ordinary tab stays in the background already.";
+      if (headless && window !== undefined) return "A headless tab has no window, so it can't go to one.";
+      return { name, url: string("url") ?? "", read: input.read === true, incognito, headless, profile, window };
     }
     case "read": return { name, tab: string("tab"), text: input.text === true, find: string("find"), within: string("within"), max: typeof input.max === "number" && input.max > 0 ? input.max : longest };
     case "do": return { name, tab: string("tab"), steps: strings("steps") };

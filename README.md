@@ -266,9 +266,11 @@ $ arcmod do 'fill a5 Ada Lovelace' 'click a7'
 ```
 
 A tab opens in the window you used last. `arcmod windows` lists the others, for `open --window w2` and
-`open --profile Work`. `open --incognito` opens a page signed out, in a private session of the agent's own. That tab has
-no window, so you don't see it. To let the agent work in an incognito window of yours, with what you're signed in to
-there, tell it to use that window: `open --incognito --window w3`. It can't see the tabs you already have in it.
+`open --profile Work`. `open --incognito` opens an incognito window for the agent, behind what
+you're doing. You can watch it and sign in there. All incognito windows share their logins, so it also has those of the
+ones you have open. With `--headless` there's no window, and the session is the agent's own and always signed out. To let
+the agent work in an incognito window of yours, tell it to use that one: `open --incognito --window w3`. It can't see the
+tabs you already have in it.
 
 1. Turn on remote debugging and run `bun install`, as in steps 1 and 2 above.
 2. Put the command on your `PATH`, for example in `~/.local/bin`:

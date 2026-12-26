@@ -37,18 +37,23 @@ Quote each step for the shell. A long list can come through a pipe, one step per
 A tab goes to the window the user used last, with that profile's logins. Choose another place only if the task needs it:
 
 ```sh
-arcmod open example.com --incognito       # signed out, in a private session of your own
+arcmod open example.com --incognito       # in an incognito window that ArcMod opens for you
+arcmod open example.com --incognito --headless    # signed out, in a private session of your own, without a window
 arcmod windows                            # the windows (w1, w2) and profiles in use
 arcmod open example.com --window w2
 arcmod open example.com --profile Work    # that profile's logins, in the window it was used in last
 arcmod open example.com --incognito --window w3   # in an incognito window of the user's
 ```
 
-With `--incognito` alone, the tab has no window. The user can't see it or sign in there, so `shot` is the way to show it. These
-tabs share their cookies until the last one closes.
+Your incognito window opens behind what the user is doing. They can watch it and sign in there. It shares the logins of
+any incognito windows they have open, so use `--headless` when the page must be signed out. A headless tab can't be seen,
+so show it with `shot`. Headless tabs share their cookies until the last one closes.
 
-`windows` marks the user's own incognito windows `incognito`. A tab in one takes both flags, and is signed in to whatever
-the user is signed in to there. Do that only if the user asked for it.
+With `--profile`, the tab has that profile's logins, but it's listed in the Space the window shows, also when that Space is
+another profile's.
+
+`windows` marks the user's own incognito windows `incognito`. A tab in one takes `--incognito` and `--window`. Do that only
+if the user asked for it.
 
 ## Rules
 

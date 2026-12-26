@@ -13,9 +13,9 @@ import { isRecord, type Json } from "./tab-proxy";
 describe("commands", () => {
   const read = async (words: readonly string[], input = "") => await fromCommandLine(words, async () => input);
   test("the command line and MCP come to the same operation", async () => {
-    expect(await read(["open", "example.com", "--read"])).toEqual({ name: "open", url: "example.com", read: true, incognito: false, profile: undefined, window: undefined });
-    expect(decode("open", { url: "example.com", read: true })).toEqual({ name: "open", url: "example.com", read: true, incognito: false, profile: undefined, window: undefined });
-    expect(await read(["open", "example.com", "--incognito"])).toEqual({ name: "open", url: "example.com", read: false, incognito: true, profile: undefined, window: undefined });
+    expect(await read(["open", "example.com", "--read"])).toEqual({ name: "open", url: "example.com", read: true, incognito: false, headless: false, profile: undefined, window: undefined });
+    expect(decode("open", { url: "example.com", read: true })).toEqual({ name: "open", url: "example.com", read: true, incognito: false, headless: false, profile: undefined, window: undefined });
+    expect(await read(["open", "example.com", "--incognito"])).toEqual({ name: "open", url: "example.com", read: false, incognito: true, headless: false, profile: undefined, window: undefined });
     expect(await read(["read", "t2", "--find", "Price", "--max=500"])).toEqual({ name: "read", tab: "t2", text: false, find: "Price", within: undefined, max: 500 });
     expect(await read(["do", "t1", "fill a5 --read me", "click a7"])).toEqual({ name: "do", tab: "t1", steps: ["fill a5 --read me", "click a7"] });
     expect(await read(["do"], "fill a5 Ada\n\nclick a7\n")).toEqual({ name: "do", tab: undefined, steps: ["fill a5 Ada", "click a7"] });
@@ -24,6 +24,8 @@ describe("commands", () => {
     expect(await read(["shot", "--on", "a3"])).toEqual({ name: "shot", tab: undefined, full: false, on: "a3" });
     expect(toolDefinitions.map(({ name }) => name)).toEqual(["open", "read", "do", "script", "tabs", "windows", "close", "shot"]);
     expect(decode("open", { url: "example.com", incognito: true, profile: "Work" })).toContain("none of a profile's logins");
+    expect(decode("open", { url: "example.com", headless: true })).toContain("only goes with incognito");
+    expect(decode("open", { url: "example.com", incognito: true, headless: true, window: "w1" })).toContain("no window");
   });
   test("a mistake gets an answer that helps", async () => {
     expect(await read(["click", "a7"])).toBe("click is a step of do. Write: arcmod do 'click a7'");
