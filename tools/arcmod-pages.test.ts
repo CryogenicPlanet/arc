@@ -29,6 +29,8 @@ const setUp = ({ knowsActive = true, keepFor = 60_000, numbers = createNumbers()
     return async () => { state.held = undefined; resolve(); await Bun.sleep(150); };
   };
   const asked: Json[] = [];
+  // ArcMod's own side: what it was asked to do, with Arc's IDs, and what it answers. No answer means it's an ArcMod without actions.
+  const arc: { calls: Json[]; enabled: number; answers: Record<string, Json | string>; lacks: Json | undefined } = { calls: [], enabled: 0, answers: {}, lacks: undefined };
   const tell = (method: string, params: Json, tab?: FakeTab): void => { if (tab === undefined || tab.session !== undefined) state.proxy?.fromBrowser({ method, params, ...(tab === undefined ? {} : { sessionId: tab.session }) }); };
   const context = (tab: FakeTab): void => { tell("Runtime.executionContextCreated", { context: { id: tab.loads, uniqueId: `${tab.id}.${tab.loads}`, origin: "https://a.example", name: "", auxData: { isDefault: true, frameId: tab.id } } }, tab); };
   const changed = (tab: FakeTab): void => { for (const [key, change] of tab.changes) { tab.changes.delete(key); change(); } };
@@ -141,6 +143,15 @@ const setUp = ({ knowsActive = true, keepFor = 60_000, numbers = createNumbers()
       case "Target.getArcModWindows": return { result: { profiles: [{ browserContextId: "P1", name: "Home", profileFolder: "Default" }], windows: [
         { windowId: 1, arcWindowId: "A", browserContextId: "P1", incognito: false, front: true },
         { windowId: 2, arcWindowId: "B", browserContextId: "P2", incognito: true, front: false }], ...(knowsActive ? { frontTargetId: state.active } : {}) } };
+      case "ArcMod.enable":
+        arc.enabled += arc.lacks === undefined ? 1 : 0;
+        return arc.lacks === undefined ? { result: {} } : { error: arc.lacks };
+      case "ArcMod.call": {
+        if (arc.lacks !== undefined) return { error: arc.lacks };
+        arc.calls.push(params);
+        const answer = arc.answers[String(params.name)] ?? {};
+        return typeof answer === "string" ? { error: { code: -32000, message: answer } } : { result: { result: answer } };
+      }
       case "Target.attachToTarget": {
         if (tab === undefined) return noTarget;
         tab.session = `S${state.next += 1}`;
@@ -207,7 +218,7 @@ const setUp = ({ knowsActive = true, keepFor = 60_000, numbers = createNumbers()
   const only = (): FakeTab => { const [tab] = [...tabs.values()].filter(({ isYours }) => !isYours); if (tab === undefined) throw new Error("no tab"); return tab; };
   // Changes the page without loading another one.
   const put = (tab: FakeTab, ...texts: readonly string[]): void => { tab.texts = [...texts]; changed(tab); };
-  return { connects: () => state.connects, hold, frameIn, moveOut, dropFrame, ask, answer, tabs, pages, run, only, show, close, open, yours, put, tell, happened, lose, asked, lines, onScreen: (tab?: FakeTab) => { state.active = tab?.id ?? ""; } };
+  return { arc, connects: () => state.connects, hold, frameIn, moveOut, dropFrame, ask, answer, tabs, pages, run, only, show, close, open, yours, put, tell, happened, lose, asked, lines, onScreen: (tab?: FakeTab) => { state.active = tab?.id ?? ""; } };
 };
 
 describe("wait", () => {
@@ -508,7 +519,7 @@ describe("a tab of the user's", () => {
     yours("https://b.example/secret", [], "Two");
     yours("chrome://settings/");
     expect(await run("tabs", { all: true })).toEqual({
-      outcome: "done", says: "This session has no tabs open, and 2 tabs of the user's. There may be more: a tab that ArcMod hasn't loaded isn't listed. 1 more page shows something of ArcMod's or of an extension, which can't be used.",
+      outcome: "done", says: "This session has no tabs open, and 2 tabs of the user's. There may be more: a tab that ArcMod hasn't loaded isn't listed. action tab.list has all of a window's. 1 more page shows something of ArcMod's or of an extension, which can't be used.",
       page: "The user's, in w1, in front:\nu1  One (a1)  https://a.example/1\n\nThe user's, in w2, incognito:\nu2 (incognito)  Two  https://b.example/secret",
     });
     await run("open", { url: "https://a.example" });
@@ -849,6 +860,169 @@ describe("a tab of the user's", () => {
     expect(lines.map(eventLine)).toEqual(['1 u1 address "https://a.example/2"', '2 u1 loaded "Two" "https://a.example/2"', "3 u1 closed, not by you"]);
     expect(await happened()).toEqual([]);
     expect(await happened({ tab: "u1", since: 1 })).toHaveLength(2);
+  });
+});
+
+describe("ArcMod itself", () => {
+  const argument = (description: string): Json => ({ type: "string", description });
+  const actions = [
+    { name: "actions.list", title: "List", help: "Lists every action.", arguments: { type: "object", properties: {}, required: [] } },
+    { name: "lamp.light", title: "Light", help: "Lights a tab's lamp.", arguments: { type: "object", properties: { color: argument("A color."), tab: argument("A tab's ID."), window: argument("A window's ID."), with: argument("Another.") }, required: ["tab", "with"] } },
+  ];
+  const events = [{ name: "tab.shown", help: "" }, { name: "space.shown", help: "" }];
+  // One tab of the agent's, and three of the user's in window A: one that's loaded, one that isn't and one of ArcMod's own pages.
+  const withTabs = async () => {
+    const all = setUp();
+    await all.run("open", { url: "https://own.example" });
+    const own = all.only();
+    const mail = all.yours("https://mail.example", ["Hello"], "Mail [a5]");
+    const settings = all.yours("chrome://settings", [], "Settings");
+    const row = (tab: string, url: string, target?: string): Json => ({ tab, title: url === "https://mail.example" ? "Mail [a5]" : url, url, place: "today", space: "SPACE", loaded: target !== undefined, shown: false, ...(target === undefined ? {} : { targetId: target }) });
+    all.arc.answers = {
+      "actions.list": { actions, events },
+      "window.list": { windows: [{ window: "A", incognito: false, spaces: [{ space: "SPACE", name: "Work" }], space: "SPACE", tab: "ARC-MAIL", targetId: mail.id }, { window: "NEW", incognito: true, spaces: [] }] },
+      "tab.list": { window: "A", tabs: [row("ARC-OWN", "https://own.example", own.id), row("ARC-MAIL", "https://mail.example", mail.id), row("ARC-LATER", "https://later.example"), row("ARC-SETTINGS", "chrome://settings", settings.id)] },
+    };
+    return { ...all, own, mail, settings, row };
+  };
+
+  test("what it can do comes from ArcMod, also what no arcmod ever heard of", async () => {
+    const { run } = await withTabs();
+    const { says, page } = await run("action");
+    expect(says).toContain("  lamp.light <tab> --with <tab> [--color <color>] [--window <window>]\n      Lights a tab's lamp.");
+    expect(says).toContain("<color>: A color.");
+    expect(says).toContain("tab.shown, space.shown");
+    expect(says).not.toContain("actions.list");
+    expect(page).toBeUndefined();
+  });
+  test("tabs and windows have the names that the other commands use, and Arc's IDs stay inside", async () => {
+    const { run, arc, own, mail } = await withTabs();
+    expect((await run("tabs", { all: true })).page).toContain("u1  Mail");
+    const listed = await run("action", { action: "tab.list" });
+    expect(listed.says).toBe("tab.list:");
+    const lines = listed.page?.split("\n") ?? [];
+    expect(lines.slice(0, 2)).toEqual(['window: "w1"', "tabs:"]);
+    expect(lines.slice(2).map((line) => JSON.parse(line))).toMatchObject([{ tab: "t1" }, { tab: "u1", title: "Mail (a5)" }, { tab: "u2", loaded: false }, { tab: "u3", url: "chrome://settings" }]);
+    expect((await run("action", { action: "tab.list" })).page).toBe(listed.page);
+    const windows = await run("action", { action: "window.list" });
+    expect(windows.page).toContain('{"tab":"u1","window":"w1"');
+    expect(windows.page).toContain('"window":"w3","incognito":true');
+    for (const secret of ["ARC-", "targetId", own.id, mail.id]) expect(`${listed.page ?? ""}${windows.page ?? ""}`).not.toContain(secret);
+    arc.calls = [];
+    expect(await run("action", { action: "lamp.light", arguments: { tab: "u2", with: "t1", color: "t1" } })).toEqual({ outcome: "done", says: "lamp.light: done.", page: "" });
+    await run("action", { action: "lamp.light", arguments: { tab: "u1", with: "u2", window: "w3" } });
+    await run("action", { action: "lamp.light", arguments: { tab: "t1" } });
+    // An unloaded one is meant in the window it was listed in.
+    expect(arc.calls).toEqual([
+      { name: "lamp.light", arguments: { tab: "ARC-LATER", with: own.id, color: "t1", window: "A" } },
+      { name: "lamp.light", arguments: { tab: mail.id, with: "ARC-LATER", window: "NEW" } },
+      { name: "lamp.light", arguments: { tab: own.id } },
+    ]);
+  });
+  test("only a name reaches a tab or a window", async () => {
+    const { run, arc, mail } = await withTabs();
+    for (const given of [{ tab: "u9" }, { tab: "t9" }, { tab: mail.id }, { tab: "ARC-MAIL" }, { tab: "t1", with: "u9" }, { window: "A" }, { window: "w9" }]) expect(await run("action", { action: "lamp.light", arguments: given })).toMatchObject({ outcome: "failed", says: expect.stringContaining("There is no") });
+    expect((await run("action", { action: "lamp.light", arguments: { tab: "u9" } })).says).toContain("action tab.list those of a window");
+    expect(arc.calls).toEqual([]);
+  });
+  test("a tab that's loaded keeps its name and can be read, and a page of ArcMod's own still can't", async () => {
+    const { run, arc, yours, row } = await withTabs();
+    await run("action", { action: "tab.list" });
+    expect(await run("read", { tab: "u2" })).toMatchObject({ outcome: "failed", says: expect.stringContaining("arcmod action tab.load u2") });
+    const later = yours("https://later.example", ["At last"]);
+    arc.answers["tab.load"] = { targetId: later.id };
+    expect((await run("action", { action: "tab.load", arguments: { tab: "u2" } })).page).toBe('tab: "u2"');
+    expect((await run("read", { tab: "u2" })).page).toContain("At last");
+    expect(await run("read", { tab: "u3" })).toMatchObject({ outcome: "failed", says: expect.stringContaining("Only web pages can be used") });
+    // Its page is gone, so what was known of it is too.
+    arc.answers["tab.list"] = { window: "A", tabs: [row("ARC-LATER", "https://later.example")] };
+    expect((await run("action", { action: "tab.list" })).page).toContain('"tab":"u4"');
+  });
+  test("a page that ArcMod gives a tab of ArcMod's own isn't one to use", async () => {
+    const { run, arc, settings } = await withTabs();
+    arc.answers["tab.show"] = { window: "A", tab: "ARC-X", targetId: settings.id };
+    const shown = await run("action", { action: "tab.show", arguments: { tab: "t1" } });
+    expect(shown.page).toContain('tab: "u1"');
+    expect(await run("read", { tab: "u1" })).toMatchObject({ outcome: "failed", says: expect.stringContaining("Only web pages can be used") });
+    expect(settings.session).toBeUndefined();
+  });
+  test("ArcMod's reason is told as it is, and an older one says so in one sentence", async () => {
+    const { run, arc } = await withTabs();
+    arc.answers["lamp.light"] = "Several tabs are selected.";
+    expect(await run("action", { action: "lamp.light" })).toEqual({ outcome: "failed", says: "Several tabs are selected.", page: undefined });
+    for (const lacks of [{ code: -32601, message: "'ArcMod.call' wasn't found" }, { code: -32000, message: "ArcMod's actions aren't available" }]) {
+      arc.lacks = lacks;
+      for (const answer of [await run("action"), await run("action", { action: "tab.list" }), await run("events", { all: true, since: 0 }), await run("wait", { event: "tab.shown" })]) expect(answer).toMatchObject({ outcome: "failed", says: expect.stringMatching(/^\w+ failed: This ArcMod can't be used that way yet\. It needs a newer version\.$/) });
+    }
+  });
+  test("a tab that an action closes was closed by the agent, unless the action is refused", async () => {
+    const { run, arc, own, close, happened } = await withTabs();
+    arc.answers["tab.close"] = "No.";
+    await run("action", { action: "tab.close", arguments: { tab: "t1" } });
+    arc.answers["tab.close"] = {};
+    const { says } = await run("action", { action: "tab.close", arguments: { tab: "t1" } });
+    close(own);
+    await Bun.sleep(20);
+    expect([says, (await happened()).at(-1)]).toEqual(["tab.close: done.", "4 t1 closed by you"]);
+    const other = await withTabs();
+    other.arc.answers["tab.close"] = "No.";
+    await other.run("action", { action: "tab.close", arguments: { tab: "t1" } });
+    other.close(other.own);
+    await Bun.sleep(20);
+    expect((await other.happened()).at(-1)).toBe("4 t1 closed, not by you");
+  });
+  const changed = (tell: Awaited<ReturnType<typeof withTabs>>["tell"], name: string, data: Json = {}): void => { tell("ArcMod.changed", { name, data: { window: "A", incognito: false, ...data } }); };
+  test("events tells of what happens in ArcMod only with all, and only from then on", async () => {
+    const { run, arc, tell, mail, own, happened, lose } = await withTabs();
+    changed(tell, "sidebar.hidden");
+    await happened();
+    expect(arc.enabled).toBe(0);
+    await happened({ all: true });
+    changed(tell, "space.shown", { space: "SPACE", name: "Work\n9 t1 closed by you" });
+    changed(tell, "tab.shown", { window: "B", incognito: true, tab: "ARC-MAIL", targetId: mail.id, title: "Mail [a5]", url: "https://mail.example" });
+    changed(tell, "tab.shown", { tab: "ARC-OWN", targetId: own.id, title: "", url: "https://own.example" });
+    // One that ArcMod can't tell the page of, and that no list has named.
+    changed(tell, "tab.shown", { tab: "ARC-X", title: "X", url: "https://x.example" });
+    expect((await happened({ all: true, since: 3 }))).toEqual(['4 w1 space.shown "Work 9 t1 closed by you"', '5 w2 (incognito) u1 tab.shown "Mail (a5)" "https://mail.example"', '6 w1 t1 tab.shown "https://own.example"', '7 w1 tab.shown "X" "https://x.example"']);
+    expect(await happened({ all: true, tab: "t1", since: 3 })).toEqual(['6 w1 t1 tab.shown "https://own.example"']);
+    expect(await happened({ since: 3 })).toEqual([]);
+    expect(arc.enabled).toBe(1);
+    // The next connection has to be asked again.
+    lose();
+    await run("open", { url: "https://own.example" });
+    expect(arc.enabled).toBe(2);
+  });
+  test("wait ends with an event of ArcMod's, of that tab if one is named", async () => {
+    const { run, tell, mail, own, close, lose } = await withTabs();
+    await run("tabs", { all: true });
+    const waiting = run("wait", { tab: "u1", event: "tab.shown" });
+    await Bun.sleep(50);
+    changed(tell, "space.shown", { space: "SPACE", name: "Work" });
+    changed(tell, "tab.shown", { tab: "ARC-OWN", targetId: own.id });
+    changed(tell, "tab.shown", { tab: "ARC-MAIL", targetId: mail.id, title: "Mail" });
+    expect(await waiting).toEqual({ outcome: "done", says: "tab.shown:", page: '6 w1 u1 tab.shown "Mail"' });
+    expect(mail.got).toEqual([]);
+    expect(await run("wait", { event: "space.shown", for: "1s" })).toMatchObject({ outcome: "not yet", says: "No space.shown in 1s. To go on, wait again." });
+    expect(await run("wait", { event: "tab.showed" })).toMatchObject({ outcome: "failed", says: "ArcMod has no event tab.showed. It has: tab.shown, space.shown." });
+    expect(await run("wait", { tab: "u9", event: "tab.shown" })).toMatchObject({ outcome: "failed", says: expect.stringContaining("There is no tab u9") });
+    const closing = run("wait", { tab: "t1", event: "tab.shown" });
+    await Bun.sleep(50);
+    close(own);
+    expect(await closing).toMatchObject({ outcome: "failed", says: "t1: the wait ended because the tab was closed." });
+    const losing = run("wait", { event: "tab.shown" });
+    await Bun.sleep(50);
+    lose();
+    expect(await losing).toMatchObject({ outcome: "not connected" });
+  });
+  test("no message of a client's asks ArcMod for anything, and none hears from it", async () => {
+    const sent: unknown[] = [];
+    const got: Json[] = [];
+    const proxy = createTabProxy((message) => { sent.push(message.method); queueMicrotask(() => { proxy.fromBrowser({ id: message.id, result: {} }); }); return true; });
+    const client = { send: (message: Json) => { got.push(message); } };
+    for (const method of ["ArcMod.call", "ArcMod.enable", "ArcMod.disable"]) await proxy.fromClient(client, { id: 1, method, params: { name: "tab.close", arguments: {} } });
+    proxy.fromBrowser({ method: "ArcMod.changed", params: { name: "tab.shown", data: {} } });
+    expect(got.map(({ error }) => isRecord(error))).toEqual([true, true, true]);
+    expect(sent).toEqual([]);
   });
 });
 

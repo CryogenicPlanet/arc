@@ -29,7 +29,7 @@ export const createPages = ({ connect, folder, upload, numbers }: PagesOptions):
         return { outcome: "not yet", says: `${ending} after ${operation.for ?? ""}` };
       }
       if (operation.name === "events") {
-        await follow(log, { tab: operation.tab, since: operation.since, limit: operation.for === undefined ? undefined : durationOf(operation.for) }, stop, send);
+        await follow(log, { tab: operation.tab, all: operation.all, since: operation.since, limit: operation.for === undefined ? undefined : durationOf(operation.for) }, stop, send);
         if (stop.aborted) writeFileSync(join(folder, "stopped"), "events");
         return done("");
       }

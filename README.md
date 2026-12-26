@@ -277,6 +277,15 @@ $ arcmod wait t1 --url 'https://shop.example/orders*' --for 10m
 $ arcmod events --since 12
 ```
 
+`arcmod action` uses ArcMod itself: Spaces, the sidebar, split views, and pinning, moving, showing or loading tabs. Without
+a name it lists what your ArcMod can do:
+
+```console
+$ arcmod action
+$ arcmod action space.show --space Work
+$ arcmod action tab.split u1 --with u2
+```
+
 By default an agent opens tabs of its own, in the background. If you say "this page" or "the tab with my inbox", it can
 use yours:
 
@@ -290,7 +299,7 @@ $ arcmod read u1
 > [!WARNING]
 > **Allow** gives an agent your whole browser through `arcmod`: the titles and addresses of all your open tabs, also the
 > incognito ones, and everything in them. It can read them, click and type in them, load another page there and close them,
-> signed in as you. Its instructions are to leave your tabs alone unless you mean one, but nothing enforces that.
+> signed in as you. It can also rearrange your tabs and Spaces, and see which tab you're looking at. Its instructions are to leave your tabs alone unless you mean one, but nothing enforces that.
 
 What ArcMod does enforce for your tabs:
 
@@ -298,7 +307,7 @@ What ArcMod does enforce for your tabs:
   own tabs close. One of yours closes, reloads or shows another page only through a command that names it and says so, or
   through something the agent clicks or runs in it.
 - Nobody is connected to a tab until a command names it, and the connection ends a minute after the last one. Your tab
-  doesn't come to the front, and its size, zoom and pop-ups stay as they are.
+  only comes to the front if the agent asks for that with `arcmod action`, and its size, zoom and pop-ups stay as they are.
 - Questions from a page of yours are yours to answer. If you've typed something in a page and it asks before closing, it also
   asks you when an agent closes it. The agent only hears that you're being asked, and what became of the tab.
 - While an agent clicks, types or takes a picture in a tab of yours, the page believes that you're looking at it. A chat

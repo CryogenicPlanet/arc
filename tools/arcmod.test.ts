@@ -32,17 +32,31 @@ describe("commands", () => {
     expect(await read(["script", "t1", "-"], "return 1")).toEqual({ name: "script", tab: "t1", code: "return 1" });
     expect(await read(["close", "t1", "t2"])).toEqual({ name: "close", tabs: ["t1", "t2"] });
     expect(await read(["shot", "--on", "a3"])).toEqual({ name: "shot", tab: undefined, full: false, on: "a3" });
-    expect(toolDefinitions.map(({ name }) => name)).toEqual(["open", "read", "do", "script", "wait", "tabs", "here", "windows", "close", "shot"]);
-    expect(await read(["wait", "t2", "Saved", "--gone", "Loading", "--for=10m"])).toEqual({ name: "wait", tab: "t2", text: "Saved", gone: "Loading", url: undefined, closed: false, for: "10m" });
+    expect(toolDefinitions.map(({ name }) => name)).toEqual(["open", "read", "do", "script", "wait", "tabs", "here", "windows", "action", "close", "shot"]);
+    expect(await read(["wait", "t2", "Saved", "--gone", "Loading", "--for=10m"])).toEqual({ name: "wait", tab: "t2", text: "Saved", gone: "Loading", url: undefined, closed: false, event: undefined, for: "10m" });
     expect(await read(["tabs", "--all"])).toEqual({ name: "tabs", all: true });
     expect(await read(["tabs"])).toEqual({ name: "tabs", all: false });
     expect(await read(["here"])).toEqual({ name: "here" });
     expect(await read(["do", "u3", "click a7"])).toEqual({ name: "do", tab: "u3", steps: ["click a7"] });
     expect(await read(["wait", "--closed"])).toMatchObject({ name: "wait", tab: undefined, closed: true });
-    expect(await read(["events", "t2", "--since", "0", "--json"])).toEqual({ name: "events", tab: "t2", since: 0, for: undefined, json: true });
+    expect(await read(["events", "t2", "--since", "0", "--json"])).toEqual({ name: "events", tab: "t2", all: false, since: 0, for: undefined, json: true });
     expect(decode("open", { url: "example.com", incognito: true, profile: "Work" })).toContain("none of a profile's logins");
     expect(decode("open", { url: "example.com", headless: true })).toContain("only goes with incognito");
     expect(decode("open", { url: "example.com", incognito: true, headless: true, window: "w1" })).toContain("no window");
+  });
+  test("an action's arguments are words or JSON, and both come to the same", async () => {
+    const split = { name: "action", action: "tab.split", arguments: { tab: "u1", with: "t2" } } as const;
+    expect(await read(["action", "tab.split", "u1", "--with", "t2"])).toEqual(split);
+    expect(await read(["action", "tab.split", '{"tab":"u1","with":"t2"}'])).toEqual(split);
+    expect(decode("action", { action: "tab.split", arguments: { tab: "u1", with: "t2" } })).toEqual(split);
+    expect(await read(["action"])).toEqual({ name: "action", action: undefined, arguments: {} });
+    expect(await read(["action", "space.show", "--space=u1", "--window", "w2"])).toEqual({ name: "action", action: "space.show", arguments: { space: "u1", window: "w2" } });
+    for (const [words, says] of [[["tab.pin", "Mail"], "doesn't take \"Mail\" there"], [["tab.pin", "u1", "u2"], "doesn't take \"u2\""], [["tab.pin", "u1", "--tab", "u2"], "doesn't take \"u1\""], [["tab.pin", '{"tab":"u1"}', "--window", "w1"], "doesn't take"],
+      [["tab.pin", "{tab:u1}"], "isn't JSON"], [["tab.pin", "--window"], "--window needs a value"], [["--tab", "u1"], "Say which action"]] as const) expect(await read(["action", ...words])).toContain(says);
+    expect(decode("action", { action: "tab.pin", arguments: "u1" })).toContain("an object with the arguments");
+    expect(await read(["wait", "u1", "--event", "tab.shown"])).toMatchObject({ name: "wait", tab: "u1", event: "tab.shown" });
+    expect(await read(["wait", "Saved", "--event", "tab.shown"])).toContain("can't go with a text");
+    expect(await read(["events", "--all"])).toMatchObject({ name: "events", all: true });
   });
   test("a mistake gets an answer that helps", async () => {
     expect(await read(["wait"])).toContain("Say what to wait for");

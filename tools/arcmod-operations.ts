@@ -1,21 +1,22 @@
 // What the arcmod command can do. The command line and the MCP server are both made from this list, so they can't differ.
 import { durationOf } from "./arcmod-watch";
-import { isRecord } from "./tab-proxy";
+import { isRecord, type Json } from "./tab-proxy";
 
 export type Operation =
   | { readonly name: "open"; readonly url: string; readonly read: boolean; readonly incognito: boolean; readonly headless: boolean; readonly profile: string | undefined; readonly window: string | undefined }
   | { readonly name: "read"; readonly tab: string | undefined; readonly text: boolean; readonly find: string | undefined; readonly within: string | undefined; readonly max: number }
   | { readonly name: "do"; readonly tab: string | undefined; readonly steps: readonly string[] }
   | { readonly name: "script"; readonly tab: string | undefined; readonly code: string }
-  | { readonly name: "wait"; readonly tab: string | undefined; readonly text: string | undefined; readonly gone: string | undefined; readonly url: string | undefined; readonly closed: boolean; readonly for: string | undefined }
-  | { readonly name: "events"; readonly tab: string | undefined; readonly since: number | undefined; readonly for: string | undefined; readonly json: boolean }
+  | { readonly name: "wait"; readonly tab: string | undefined; readonly text: string | undefined; readonly gone: string | undefined; readonly url: string | undefined; readonly closed: boolean; readonly event: string | undefined; readonly for: string | undefined }
+  | { readonly name: "events"; readonly tab: string | undefined; readonly all: boolean; readonly since: number | undefined; readonly for: string | undefined; readonly json: boolean }
   | { readonly name: "tabs"; readonly all: boolean }
   | { readonly name: "here" }
   | { readonly name: "windows" }
+  | { readonly name: "action"; readonly action: string | undefined; readonly arguments: Json }
   | { readonly name: "close"; readonly tabs: readonly string[] }
   | { readonly name: "shot"; readonly tab: string | undefined; readonly full: boolean; readonly on: string | undefined };
 
-type Field = { readonly type: "string" | "boolean" | "integer" | "strings"; readonly about: string; readonly required?: true };
+type Field = { readonly type: "string" | "boolean" | "integer" | "strings" | "object"; readonly about: string; readonly required?: true };
 interface Description {
   readonly usage: string;
   readonly about: string;
@@ -64,20 +65,21 @@ export const operations: Readonly<Record<Operation["name"], Description>> = {
     fields: { tab, code: { type: "string", about: "The JavaScript", required: true } },
   },
   wait: {
-    usage: "wait [tab] ['<text>'] [--gone '<text>'] [--url '<address with *>'] [--closed] [--for 10m]", readOnly: true,
-    about: "Wait until something is so in a tab: a text shows, a text is gone, the address fits or the tab is closed. What's already so ends it at once, and the first of several does. It goes on through page loads and other sites, so use it while the user signs in. Other commands on the tab work meanwhile. If the user closes the tab, it fails, unless closed was asked for. It waits 1m, or as long as for says, up to 24h. When the time is up, it says what the tab shows now (exit code 3)",
+    usage: "wait [tab] ['<text>'] [--gone '<text>'] [--url '<address with *>'] [--closed] [--event <name>] [--for 10m]", readOnly: true,
+    about: "Wait until something is so in a tab: a text shows, a text is gone, the address fits or the tab is closed. What's already so ends it at once, and the first of several does. It goes on through page loads and other sites, so use it while the user signs in. Other commands on the tab work meanwhile. If the user closes the tab, it fails, unless closed was asked for. It waits 1m, or as long as for says, up to 24h. When the time is up, it says what the tab shows now (exit code 3). With event, wait for something in ArcMod itself instead, such as space.shown. action lists the events. With a tab, only one about that tab counts, such as tab.shown once the user looks at it",
     mcp: `Over MCP it waits ${mostOverMcp} at most. For longer, run the command arcmod wait in the background, if you have a shell`,
     fields: {
       tab, text: { type: "string", about: "This text shows, anywhere on the page" }, gone: { type: "string", about: "This text doesn't show any more" },
       url: { type: "string", about: "The whole address fits this. * stands for anything: https://example.com/orders*" }, closed: { type: "boolean", about: "The tab is closed" },
+      event: { type: "string", about: "ArcMod tells of this event from now on, such as tab.shown. Goes with nothing but a tab and for" },
       for: { type: "string", about: "How long at most, such as 30s" },
     },
   },
   events: {
-    usage: "events [tab] [--since <number>] [--for 10m] [--json]", readOnly: true, mcp: false,
-    about: "Print what happens to this session's tabs, one line each as it happens: opened, address, loaded, dialog, closed. Each has a number. With since, print what happened after that number and stop, or go on for a time with for. Without it, print from now on until it's stopped. The last 500 are kept",
+    usage: "events [tab] [--all] [--since <number>] [--for 10m] [--json]", readOnly: true, mcp: false,
+    about: "Print what happens to this session's tabs, one line each as it happens: opened, address, loaded, dialog, closed. Each has a number. With since, print what happened after that number and stop, or go on for a time with for. Without it, print from now on until it's stopped. The last 500 are kept. With all, also what happens to the user's tabs that you use, and in ArcMod itself: windows, Spaces, the sidebar, and which tab is on screen. ArcMod only tells of those once you've asked with all",
     fields: {
-      tab, since: { type: "integer", about: "Those after this number. 0 for all" }, for: { type: "string", about: "How long, such as 10m" }, json: { type: "boolean", about: "One JSON object for each line" },
+      tab, all: { type: "boolean", about: "Also the user's tabs, and ArcMod itself" }, since: { type: "integer", about: "Those after this number. 0 for all" }, for: { type: "string", about: "How long, such as 10m" }, json: { type: "boolean", about: "One JSON object for each line" },
     },
   },
   tabs: {
@@ -87,6 +89,11 @@ export const operations: Readonly<Record<Operation["name"], Description>> = {
   },
   here: { usage: "here", about: "Name the tab the user is looking at, such as u1, for when they say this page or this tab", readOnly: true, fields: {} },
   windows: { usage: "windows", about: "List the ArcMod windows and profiles a new tab can go to, for open. What's in the windows isn't shown", readOnly: true, fields: {} },
+  action: {
+    usage: "action [<name> [tab] [--<argument> <text> …] | <name> '<JSON object>']", readOnly: false,
+    about: "Use ArcMod itself: Spaces, the sidebar, split views, and pinning, moving, showing or loading tabs. Without a name, list what this ArcMod can do and with which arguments. The user sees most of these happen, so do only what they asked for. Tabs are called t1 or u1 and windows w1, as in the other commands. A tab that isn't loaded gets a name too, and can be read once it's loaded",
+    fields: { action: { type: "string", about: "The action's name, such as tab.list. Leave it out for the list" }, arguments: { type: "object", about: 'Its arguments by name, such as {"tab": "u1"}' } },
+  },
   close: {
     usage: "close <tab> [<tab> …] | close all", readOnly: false, about: "Close tabs of this session",
     fields: { tabs: { type: "strings", about: "Their names, or all", required: true } },
@@ -107,8 +114,8 @@ export const decode = (name: unknown, given: unknown): Operation | string => {
   for (const [key, value] of Object.entries(input)) {
     const field = Object.hasOwn(fields, key) ? fields[key] : undefined;
     if (field === undefined) return `${name} has no ${key}. It takes: ${Object.keys(fields).join(", ") || "nothing"}.`;
-    const fits = field.type === "strings" ? Array.isArray(value) && value.every((item) => typeof item === "string") : field.type === "integer" ? Number.isInteger(value) : typeof value === field.type;
-    if (!fits) return `${key} should be ${{ string: "text", boolean: "true or false", integer: "a whole number", strings: "a list of texts" }[field.type]}.`;
+    const fits = field.type === "strings" ? Array.isArray(value) && value.every((item) => typeof item === "string") : field.type === "object" ? isRecord(value) : field.type === "integer" ? Number.isInteger(value) : typeof value === field.type;
+    if (!fits) return `${key} should be ${{ string: "text", boolean: "true or false", integer: "a whole number", strings: "a list of texts", object: "an object with the arguments" }[field.type]}.`;
   }
   const string = (key: string): string | undefined => { const value = input[key]; return typeof value === "string" && value.trim() !== "" ? value : undefined; };
   const strings = (key: string): readonly string[] => { const value = input[key]; return Array.isArray(value) ? value.map(String).filter((item) => item.trim() !== "") : []; };
@@ -132,15 +139,21 @@ export const decode = (name: unknown, given: unknown): Operation | string => {
       if (limit !== undefined && durationOf(limit) === undefined) return `for should be a time up to 24h, such as 90s, 10m or 2h. It's ${limit}.`;
       if (name === "events") {
         const since = typeof input.since === "number" ? input.since : undefined;
-        return since !== undefined && since < 0 ? "since should be the number of an event, or 0." : { name, tab, since, for: limit, json: input.json === true };
+        return since !== undefined && since < 0 ? "since should be the number of an event, or 0." : { name, tab, all: input.all === true, since, for: limit, json: input.json === true };
       }
-      const wait = { name, tab, text: string("text"), gone: string("gone"), url: string("url"), closed: input.closed === true, for: limit };
-      if (wait.text === undefined && wait.gone === undefined && wait.url === undefined && !wait.closed) return `Say what to wait for: a text, gone, url or closed. Usage: arcmod ${operations.wait.usage}`;
+      const wait = { name, tab, text: string("text"), gone: string("gone"), url: string("url"), closed: input.closed === true, event: string("event"), for: limit };
+      const isForPage = wait.text !== undefined || wait.gone !== undefined || wait.url !== undefined || wait.closed;
+      if (wait.event !== undefined && isForPage) return "event is about ArcMod itself, so it can't go with a text, gone, url or closed. Use two waits.";
+      if (wait.event === undefined && !isForPage) return `Say what to wait for: a text, gone, url, closed or event. Usage: arcmod ${operations.wait.usage}`;
       return wait;
     }
     case "tabs": return { name, all: input.all === true };
     case "here":
     case "windows": return { name };
+    case "action": {
+      const [action, given] = [string("action"), isRecord(input.arguments) ? input.arguments : {}];
+      return action === undefined && Object.keys(given).length > 0 ? `Say which action. Usage: arcmod ${operations.action.usage}` : { name, action, arguments: given };
+    }
     case "close": return { name, tabs: strings("tabs") };
     case "shot": return { name, tab: string("tab"), full: input.full === true, on: string("on") };
   }
@@ -221,9 +234,10 @@ const readWords = async ([name = "", ...words]: readonly string[], input: () => 
     const word = queue.shift() ?? "";
     // After --, and in a step or a script, two dashes are only text.
     if (word === "--") { plain.push(...queue.splice(0)); break; }
-    const [, key, inline] = /^--([a-z]+)(?:=(.*))?$/s.exec(word) ?? [];
+    const [, key, inline] = /^--([a-zA-Z]+)(?:=(.*))?$/s.exec(word) ?? [];
     if (key === undefined) { plain.push(word); continue; }
-    const field = Object.hasOwn(fields, key) ? fields[key] : undefined;
+    // Only ArcMod knows what an action takes.
+    const field: Field | undefined = name === "action" ? { type: "string", about: "" } : Object.hasOwn(fields, key) ? fields[key] : undefined;
     if (field === undefined) return `${name} has no --${key}. Usage: arcmod ${usage}`;
     if (field.type === "boolean") { options[key] = true; continue; }
     const value = inline ?? queue.shift();
@@ -233,6 +247,13 @@ const readWords = async ([name = "", ...words]: readonly string[], input: () => 
   if (name === "tabs" || name === "windows") return plain.length === 0 ? decode(name, options) : `${name} takes nothing else.`;
   if (name === "close") return decode(name, { tabs: plain });
   if (name === "open") return plain.length > 1 ? `open takes one address. Usage: arcmod ${usage}` : decode(name, { ...options, ...(plain[0] === undefined ? {} : { url: plain[0] }) });
+  if (name === "action") {
+    const [action, first, another] = [plain[0], plain[1], plain[2]];
+    const wrong = another ?? (first === undefined || (/^[tu]\d+$/.test(first) && options.tab === undefined) || (first.startsWith("{") && Object.keys(options).length === 0) ? undefined : first);
+    if (wrong !== undefined) return `action doesn't take "${wrong}" there. Usage: arcmod ${usage}`;
+    if (first?.startsWith("{") !== true) return decode(name, { ...(action === undefined ? {} : { action }), arguments: { ...options, ...(first === undefined ? {} : { tab: first }) } });
+    try { return decode(name, { action, arguments: JSON.parse(first) }); } catch { return `This isn't JSON: ${first}`; }
+  }
   if (/^[tu]\d+$/.test(plain[0] ?? "")) options.tab ??= plain.shift();
   if (name === "wait") {
     const [text, another] = plain;
