@@ -67,25 +67,29 @@ const hold = async (owner: Owner, { identity, version, lock, newPeers, toolsEnab
     pages.lost();
     link.close();
   };
-  // One from before an update makes room for the new one, but not in the middle of its work. A no from the person stays.
+  const commands = { running: 0 };
+  // One from before an update makes room for the new one, but not while it has tabs or work. A no from the person stays.
   const isOutdated = (wanted: unknown): boolean => {
-    if (wanted === version || !link.idle()) return false;
+    const isFree = commands.running === 0 && (link.idle() || (link.current() !== undefined && !pages.hasTabs()));
+    if (wanted === version || !isFree) return false;
     // Once this answer is sent.
     setTimeout(() => { server.stop(); void end(); }, 50);
     return true;
   };
-  const server = listen(owner, { newPeers, isOutdated }, async (name, given, stop) => {
-    const operation = decode(name, given);
-    if (typeof operation === "string") return failed(operation);
+  const server = listen(owner, { newPeers, isOutdated }, async (request, stop) => {
+    const operation = decode(request.name, request.given);
+    // A newer command line can ask for what this one doesn't know.
+    if (typeof operation === "string") return failed(request.version === version ? operation : `ArcMod was updated, and this session still uses the arcmod from before, which doesn't know this: ${operation} ${pages.hasTabs() ? "Close the session's tabs with close all, then try again. ArcMod may ask the user again" : "Start a new agent session to use the new one"}.`);
     if (!enabled()) return { outcome: "not connected", says: turnedOff };
     // The setting counts in the middle of a command too.
     const off = Promise.withResolvers<Answer>();
     const watching = setInterval(() => { if (!enabled()) off.resolve({ outcome: "not connected", says: turnedOff }); }, 500);
+    commands.running += 1;
     try {
       const answer = await Promise.race([pages.run(operation, stop), off.promise]);
       // A command can notice that its tabs are closing before this does.
       return answer.outcome !== "done" && !enabled() ? { outcome: "not connected", says: turnedOff } : answer;
-    } finally { clearInterval(watching); }
+    } finally { clearInterval(watching); commands.running -= 1; }
   });
   const end = async (): Promise<never> => {
     state.ending ??= disconnect();
@@ -157,9 +161,10 @@ export const main = async (system: System): Promise<void> => {
   const [name] = words;
   // How this program starts itself. Someone else gains nothing by it: the holder only answers the agent it names.
   if (name === "--hold") {
+    // The version is that of who started it. An MCP server from before an update starts the program from after it.
     const owner: unknown = JSON.parse(words[1] ?? "null");
-    if (!isRecord(owner) || typeof owner.id !== "number" || typeof owner.started !== "string" || typeof owner.conversation !== "string" || typeof owner.app !== "string" || typeof owner.isServer !== "boolean") process.exit(1);
-    await hold({ id: owner.id, started: owner.started, conversation: owner.conversation, app: owner.app, isServer: owner.isServer }, system);
+    if (!isRecord(owner) || typeof owner.id !== "number" || typeof owner.started !== "string" || typeof owner.conversation !== "string" || typeof owner.app !== "string" || typeof owner.isServer !== "boolean" || typeof owner.version !== "string") process.exit(1);
+    await hold({ id: owner.id, started: owner.started, conversation: owner.conversation, app: owner.app, isServer: owner.isServer }, { ...system, version: owner.version });
     return;
   }
   if (name === undefined || name === "help" || name === "--help" || words.includes("--help")) {
@@ -174,15 +179,16 @@ export const main = async (system: System): Promise<void> => {
   const owner: Owner = { id: agent.id, started: agent.started, conversation: agent.name === "codex" ? process.env.CODEX_THREAD_ID ?? "" : "", app: identity.bundleId, isServer };
   const call = createCaller(owner, system.version, () => {
     const [program = "", ...before] = again.command;
-    spawn(program, [...before, "--hold", JSON.stringify(owner)], { cwd: again.folder, detached: true, stdio: "ignore" }).unref();
+    spawn(program, [...before, "--hold", JSON.stringify({ ...owner, version: system.version })], { cwd: again.folder, detached: true, stdio: "ignore" }).unref();
   });
   if (name === "mcp") {
     await serveMcp(call);
     process.exit(0);
   }
   const operation = await fromCommandLine(words, readInput);
+  // Only what was asked for: a holder from before an update may not know the rest.
   const given: unknown = JSON.parse(JSON.stringify(operation));
-  const answer = typeof operation === "string" ? failed(operation) : await call(operation.name, isRecord(given) ? Object.fromEntries(Object.entries(given).filter(([key]) => key !== "name")) : {});
+  const answer = typeof operation === "string" ? failed(operation) : await call(operation.name, isRecord(given) ? Object.fromEntries(Object.entries(given).filter(([key, value]) => key !== "name" && value !== false)) : {});
   await print(render(answer));
   process.exit({ done: 0, failed: 1, "not connected": 2 }[answer.outcome]);
 };

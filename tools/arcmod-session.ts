@@ -71,7 +71,7 @@ export const socketFolder = (): string => {
 };
 export const socketPath = (owner: Owner): string => join(socketFolder(), `${sessionKey(owner)}.sock`);
 
-export type Handle = (name: unknown, given: unknown, stop: AbortSignal) => Promise<Answer>;
+export type Handle = (request: Json, stop: AbortSignal) => Promise<Answer>;
 const longestRequest = 4 * 1024 * 1024;
 
 // Listens for the agent's commands: one line with a request, and one with the answer.
@@ -95,7 +95,7 @@ export const listen = (owner: Owner, { newPeers, isOutdated }: { readonly newPee
     const request = ((): unknown => { try { return JSON.parse(line); } catch { return undefined; } })();
     if (!isRecord(request)) { reply(socket, failed("The request can't be read.")); return; }
     if (isOutdated(request.version)) { socket.end(`${JSON.stringify({ outdated: true })}\n`); return; }
-    reply(socket, await handle(request.name, request.given, stop).catch((error: unknown) => failed(`The command failed: ${error instanceof Error ? error.message : String(error)}`)));
+    reply(socket, await handle(request, stop).catch((error: unknown) => failed(`The command failed: ${error instanceof Error ? error.message : String(error)}`)));
   };
   // The caller waits for the answer with its own end still open, so an end from there means that it's gone.
   const server = createServer((socket) => {

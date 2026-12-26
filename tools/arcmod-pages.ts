@@ -10,6 +10,7 @@ import { ordinaryPage, type OpenProfile, type OpenWindow, type Place, type TabPr
 
 export interface Pages {
   readonly run: (operation: Operation, stop: AbortSignal) => Promise<Answer>;
+  readonly hasTabs: () => boolean;
   // The connection to the browser is gone, and the tabs with it.
   readonly lost: () => void;
   // Closes the tabs.
@@ -427,6 +428,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
   };
 
   return {
+    hasTabs: () => tabs.size > 0,
     run: async (operation, stop) => {
       const { times } = gone;
       try {

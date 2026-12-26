@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { createConnection } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { startAgent, type TestAgent } from "./arcmod-fixture";
@@ -212,6 +212,19 @@ describe.each(["repository", "program"])("a session, %s", (kind) => {
   };
   const holders = (id: number): readonly string[] => Bun.spawnSync(["/bin/ps", "-axww", "-o", "pid=,command="]).stdout.toString().split("\n").filter((line) => line.includes("--hold") && line.includes(`"id":${id},`)).map((line) => line.trim().split(" ")[0] ?? "");
 
+  const socketOf = (holder: string): string => Bun.spawnSync(["/usr/sbin/lsof", "-a", "-U", "-p", holder, "-Fn"]).stdout.toString().split("\n").find((line) => line.endsWith(".sock"))?.slice(1) ?? "";
+  const mcpServer = (home: string) => {
+    const child = Bun.spawn([...command, "mcp"], { cwd: scratch, stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env, ARCMOD_TEST_HOME: join(scratch, home) } });
+    running.push(child);
+    const answers = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
+    const ask = async (method: string, params: Json = {}): Promise<unknown> => {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })}\n`);
+      child.stdin.flush();
+      return JSON.parse((await answers.read()).value ?? "null");
+    };
+    return { child, ask };
+  };
+
   test("one connection for all commands, none before it's needed, and two agents stay apart", async () => {
     await browser("on");
     const [one, two] = [agent("on"), agent("on")];
@@ -239,7 +252,7 @@ describe.each(["repository", "program"])("a session, %s", (kind) => {
     const one = agent("stranger");
     await one.run(["open", "https://a.example"]);
     const [holder = ""] = holders(one.child.pid);
-    const socket = Bun.spawnSync(["/usr/sbin/lsof", "-a", "-U", "-p", holder, "-Fn"]).stdout.toString().split("\n").find((line) => line.endsWith(".sock"))?.slice(1) ?? "";
+    const socket = socketOf(holder);
     for (const path of [socket, dirname(socket)]) expect(statSync(path).mode & 0o077).toBe(0);
     // This test isn't one of the agent's processes, although it's the same user.
     const answer = await new Promise<string>((resolve) => {
@@ -302,14 +315,7 @@ describe.each(["repository", "program"])("a session, %s", (kind) => {
 
   test("the same over MCP, in a session of its own", async () => {
     await browser("mcp");
-    const child = Bun.spawn([...command, "mcp"], { cwd: scratch, stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...process.env, ARCMOD_TEST_HOME: join(scratch, "mcp") } });
-    running.push(child);
-    const answers = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
-    const ask = async (method: string, params: Json = {}): Promise<unknown> => {
-      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })}\n`);
-      child.stdin.flush();
-      return JSON.parse((await answers.read()).value ?? "null");
-    };
+    const { child, ask } = mcpServer("mcp");
     expect(await ask("initialize", { protocolVersion: "2025-06-18" })).toMatchObject({ result: { serverInfo: { name: "arcmod" } } });
     expect(await ask("tools/list")).toMatchObject({ result: { tools: toolDefinitions } });
     expect(seen("mcp")).toMatchObject({ connections: 0 });
@@ -401,6 +407,58 @@ describe.each(["repository", "program"])("a session, %s", (kind) => {
     const after = holders(one.child.pid);
     expect(after).toHaveLength(1);
     expect(after).not.toEqual(before);
+  }, 30_000);
+
+  test("a holder of another version says what it doesn't know, and makes room once its tabs are closed", async () => {
+    await browser("older");
+    const one = agent("older");
+    await one.run(["open", "https://a.example"]);
+    const [holder = ""] = holders(one.child.pid);
+    // From the agent, as a command line of another version would.
+    const say = async (request: Json): Promise<string> => (await one.run([], { command: ["/bin/sh", "-c", '(printf "%s\\n" "$1"; sleep 1) | /usr/bin/nc -U "$2"', "sh", JSON.stringify(request), socketOf(holder)] })).said;
+    const newer = { name: "open", given: { url: "https://b.example", hologram: true }, version: "newer" };
+    const answer = await say(newer);
+    expect(answer).toContain("ArcMod was updated");
+    expect(answer).toContain("open has no hologram");
+    expect(answer).toContain("close all, then try again");
+    // A mistake of the agent's own says nothing of an update.
+    expect((await one.run(["open", "https://a.example", "--hologram"])).said).not.toContain("updated");
+    expect(holders(one.child.pid)).toEqual([holder]);
+    expect((await one.run(["close", "all"])).code).toBe(0);
+    expect(await say(newer)).toContain('"outdated":true');
+    expect(await until(() => holders(one.child.pid).length === 0)).toBe(true);
+    expect((await one.run(["open", "https://a.example"])).said).toContain("tab");
+  }, 30_000);
+
+  test("a command line sends only what was asked for", async () => {
+    await browser("fields");
+    const one = agent("fields");
+    await one.run(["open", "https://a.example"]);
+    const [holder = ""] = holders(one.child.pid);
+    const socket = socketOf(holder);
+    process.kill(Number(holder), "SIGKILL");
+    await until(() => holders(one.child.pid).length === 0);
+    rmSync(socket, { force: true });
+    // In the holder's place, to see the request.
+    const requests: string[] = [];
+    const place = createServer((connection) => { connection.on("data", (part: Buffer) => { requests.push(part.toString()); connection.end('{"outcome":"done","says":"seen"}\n'); }); });
+    await new Promise<void>((resolve) => { place.listen(socket, resolve); });
+    expect((await one.run(["open", "https://a.example", "--read"])).said).toContain("seen");
+    place.close();
+    const [sent] = requests.map((line): unknown => JSON.parse(line));
+    expect(isRecord(sent) ? sent.given : undefined).toEqual({ url: "https://a.example", read: true });
+  }, 30_000);
+
+  if (kind === "program") test("an MCP server from before an update starts a holder that stays", async () => {
+    const [program = ""] = command;
+    await browser("mcp-updated");
+    const { child, ask } = mcpServer("mcp-updated");
+    await ask("initialize", { protocolVersion: "2025-06-18" });
+    cpSync(program, `${program}.new`);
+    renameSync(`${program}.new`, program);
+    for (const [name, given] of [["open", { url: "https://a.example" }], ["tabs", {}]] as const) expect(await ask("tools/call", { name, arguments: given })).toMatchObject({ result: { content: [{ text: expect.stringContaining("tab1") }] } });
+    expect(seen("mcp-updated")).toMatchObject({ connections: 1 });
+    child.kill("SIGKILL");
   }, 30_000);
 
   if (kind === "repository") test("without the shell script it does nothing", () => {

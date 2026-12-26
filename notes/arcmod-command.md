@@ -85,8 +85,9 @@ in `ArcMod.app/Contents/Helpers/arcmod` has 5 MB, or 2 MB in the download, and n
   inside an ArcMod, and only with that one: a test build's command can't reach the everyday ArcMod.
 - **It's signed with the hardened runtime,** without exceptions, so that macOS doesn't load another program's library into
   it. Arc Engine can then recognize it.
-- **After an update of ArcMod** an older holder keeps working while it's connected. Once it isn't, the next command
-  replaces it.
+- **After an update of ArcMod** an older holder keeps working while it has tabs. Once it has none, or its connection is
+  gone, the next command replaces it. Until then, a command it doesn't know gets an answer that says so. The command line
+  only sends what was asked for, so most commands still fit an older one.
 - **The links** are made by ArcMod itself (`mods/local/CommandLinks.m`). It replaces only links to an ArcMod's command, and
   the script that README.md had people make by hand before.
 

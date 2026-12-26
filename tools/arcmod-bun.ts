@@ -1,7 +1,7 @@
 // The arcmod command of this repository, on Bun. Start it with tools/arcmod.sh. ArcMod has the same command as a program
 // of its own (tools/arcmod-native/main.ts).
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { acquireLease } from "./agent-lease";
@@ -49,7 +49,7 @@ if (import.meta.main) {
   }
   const testing = settings.includes("--validation");
   await main({
-    newPeers, words, toolsEnabled: agentToolsEnabled, identity: sessionIdentity(testing), version: "",
+    newPeers, words, toolsEnabled: agentToolsEnabled, identity: sessionIdentity(testing), version: String(statSync(join(import.meta.dir, "arcmod-operations.ts")).mtimeMs),
     lock: (file) => { try { acquireLease(basename(file, ".lock"), dirname(file)); return true; } catch { return false; } },
     createPages: testing && settings.includes("--stand-in") ? createStandIn : (options) => createPages(options, { ...readPlaywrightParts(), kit: readFileSync(join(import.meta.dir, "page-kit.js"), "utf8") }),
     again: { command: [process.execPath, ...isolated, import.meta.path, ...settings], folder: repo },
