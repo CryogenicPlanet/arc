@@ -496,6 +496,7 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
         const page = await driver.newPage(place).catch((error: unknown) => { throw error instanceof Problem ? error : new Problem(error instanceof Error ? error.message : String(error)); });
         const tab = adopt(page);
         tab.incognito = operation.incognito;
+        if (stop.aborted) { await page.close().catch(() => undefined); throw new Problem("the command was stopped"); }
         const { times } = gone;
         return await inTurn(tab, stop, async () => {
           try { await load(page, address); } catch (error) {

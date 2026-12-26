@@ -82,6 +82,7 @@ const setUp = ({ knowsActive = true, keepFor = 60_000, numbers = createNumbers()
     switch (method) {
       case "Input.dispatchKeyEvent": return Bun.sleep(20).then(() => ({}));
       case "Page.close": if (tab.asksToLeave === true) setTimeout(() => { ask(tab, "", "beforeunload"); }, 20); else close(tab); return {};
+      case "DOM.getContentQuads": return { quads: [[0, 0, 10, 0, 10, 10, 0, 10]] };
       case "DOM.getFrameOwner": return { backendNodeId: 5 };
       case "DOM.resolveNode": return { object: { objectId: `1.${1000 + tab.loads}.9` } };
       case "Page.getFrameTree": return { frameTree: { frame: { id: tab.id, url: tab.url } } };
@@ -161,11 +162,11 @@ const setUp = ({ knowsActive = true, keepFor = 60_000, numbers = createNumbers()
     const { held } = state;
     if (held?.what === "connect") await held.until;
     if (state.proxy !== undefined) return state.proxy;
-    state.proxy = createTabProxy((message) => { void fromProxy(message); return true; }, { isWholeScript: () => true });
+    state.proxy = createTabProxy((message) => { void fromProxy(message); return true; }, { isWholeScript: () => true, uploadable: (path) => path });
     await state.proxy.start(state.kept);
     return state.proxy;
   };
-  const pages: Pages = createPages({ connect, folder: mkdtempSync(join(tmpdir(), "arcmod-pages-")), upload: () => "no", keepFor, numbers }, { injected: "", prepare: "", kit: "", keys: '{"KeyA":{"key":"a","keyCode":65},"Tab":{"key":"Tab","keyCode":9},"Enter":{"key":"Enter","keyCode":13}}', commands: "{}" });
+  const pages: Pages = createPages({ connect, folder: mkdtempSync(join(tmpdir(), "arcmod-pages-")), upload: () => ({ copy: "/tmp/note.txt" }), keepFor, numbers }, { injected: "", prepare: "", kit: "", keys: '{"KeyA":{"key":"a","keyCode":65},"Tab":{"key":"Tab","keyCode":9},"Enter":{"key":"Enter","keyCode":13}}', commands: "{}" });
   // The connection breaks off, as when ArcMod quits.
   const lose = (): void => {
     state.kept = state.proxy?.browserGone();
@@ -717,6 +718,18 @@ describe("a tab of the user's", () => {
     await Bun.sleep(300);
     expect(tab.got).not.toContain("Input.dispatchKeyEvent");
   }, 60_000);
+  test("one can be read whichever it answers first, its frames or its script contexts", async () => {
+    const { run, yours, hold } = setUp();
+    yours("https://a.example/1", ["Hello"]);
+    await names(run);
+    const release = hold("Page.getFrameTree");
+    const began = performance.now();
+    const reading = run("read", { tab: "u1" });
+    await Bun.sleep(100);
+    await release();
+    expect(await reading).toMatchObject({ outcome: "done", page: expect.stringContaining("Hello") });
+    expect(performance.now() - began).toBeLessThan(1500);
+  }, 40_000);
   test("one that the browser is slow to find isn't attached once the command has given up", async () => {
     const { run, yours, hold, asked } = setUp();
     const tab = yours("https://a.example/1", ["Hello"]);
@@ -901,7 +914,7 @@ describe("a command that's stopped while the page or ArcMod takes its time does 
   });
   test("a step that has just found its element", async () => {
     for (const [step, does] of [['fill textbox "Name" Ada', "kit fill"], ['type textbox "Name" Ada', "kit focus"], ['select combobox "Color" Blue', "kit choose"], ['click button "Save"', "kit state"]] as const) expect(await stopped({ steps: [step] }, "kit only")).not.toContain(does);
-    expect(await stopped({ steps: ['scroll button "Save"'] }, "kit state")).not.toContain("DOM.scrollIntoViewIfNeeded");
+    for (const verb of ["scroll", "click", "hover"]) expect(await stopped({ steps: [`${verb} button "Save"`] }, "kit state")).not.toContain("DOM.scrollIntoViewIfNeeded");
   });
   test("a step in a frame of another site, while the page says whether that frame shows", async () => {
     for (const [verb, does] of [["fill", "kit fill"], ["select", "kit choose"]] as const) {
@@ -922,6 +935,27 @@ describe("a command that's stopped while the page or ArcMod takes its time does 
       expect(frame.got).not.toContain(does);
     }
   });
+  test("an upload that still waits for its file chooser doesn't take the next one's", async () => {
+    const { run, only, tell } = setUp();
+    await run("open", { url: "https://a.example" });
+    const tab = only();
+    const clicked = async (): Promise<void> => { while (!tab.got.includes("Input.dispatchMouseEvent")) await Bun.sleep(10); tab.got.splice(0); };
+    const stop = new AbortController();
+    const first = run("do", { steps: ['upload button "File" note.txt'] }, stop.signal);
+    await clicked();
+    await Bun.sleep(100);
+    stop.abort();
+    expect(await first).toMatchObject({ outcome: "failed" });
+    await Bun.sleep(1500);
+    tab.got.splice(0);
+    const second = run("do", { steps: ['upload button "File" note.txt'] });
+    await clicked();
+    // The first has waited for five seconds then, and the second hasn't yet.
+    await Bun.sleep(4000);
+    tell("Page.fileChooserOpened", { frameId: tab.id, backendNodeId: 7, mode: "selectSingle" }, tab);
+    expect(await second).toMatchObject({ outcome: "done" });
+    expect(tab.got).toContain("DOM.setFileInputFiles");
+  }, 20_000);
   test("a script, before the page can run it", async () => {
     const { run, only, show, tell } = setUp();
     await run("open", { url: "https://a.example" });
@@ -935,6 +969,17 @@ describe("a command that's stopped while the page or ArcMod takes its time does 
     show(only(), "https://b.example");
     await Bun.sleep(100);
     expect(only().got.filter((one) => one.includes("send()"))).toEqual([]);
+  });
+  test("open, while the browser makes the tab", async () => {
+    const { run, hold, tabs } = setUp();
+    const stop = new AbortController();
+    const release = hold("Target.createTarget");
+    const opening = run("open", { url: "https://a.example" }, stop.signal);
+    await Bun.sleep(100);
+    stop.abort();
+    await release();
+    expect(await opening).toMatchObject({ outcome: "failed", says: "open failed: the command was stopped." });
+    expect(tabs.size).toBe(0);
   });
   test("open, during the user's answer", async () => {
     const { run, hold, asked, tabs } = setUp();

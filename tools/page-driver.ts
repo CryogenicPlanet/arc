@@ -662,6 +662,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         if (element.frame.id !== id) await scrollNear(element, turn).catch(() => undefined);
         const states = action === "mouse" ? ["visible", "enabled", "stable", "non-inert"] : ["visible", "stable"];
         const waited = notReady(await inTime(about(element, "state", states, true), left()));
+        stopIf(stop);
         if (waited !== undefined) return waited;
         const unscrolled = await scrollNear(element, turn);
         if (unscrolled !== undefined) return unscrolled;
@@ -774,7 +775,8 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       });
       if (direct.done) return;
       const asked = Promise.withResolvers<{ readonly params: Json; readonly session: string }>();
-      status.chooser = (params, session) => { asked.resolve({ params, session }); };
+      const hear = (params: Json, session: string): void => { asked.resolve({ params, session }); };
+      status.chooser = hear;
       try {
         await click(find, stop);
         const answer = await Promise.race([asked.promise, sleep(actWithin).then(() => undefined)]);
@@ -784,7 +786,10 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         const { object } = await ask("DOM.resolveNode", { backendNodeId: answer.params.backendNodeId, executionContextId: frame.world }, answer.session);
         stopIf(stop);
         await attachFile(answer.session, text(record(object).objectId), file);
-      } finally { status.chooser = undefined; }
+      } finally {
+        // One that was stopped still waits for its own, and by then the next can be there.
+        if (status.chooser === hear) status.chooser = undefined;
+      }
     };
 
     const settled = async (work: () => Promise<void>, stop: AbortSignal): Promise<void> => {
@@ -987,6 +992,9 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       if (!isBorrowed) return;
       await Promise.all([...frames.values()].filter((frame) => frame.kit !== undefined).map(async (frame) => { await inTime(kit(frame, "leave"), 2000).catch(() => undefined); }));
     };
+    // Known before the browser says where its scripts run, whatever is answered first. A frame of another site is made when
+    // it gets its session, and one of the same site when its page answers, which does that in the order it was asked.
+    mainFrame();
     return { page, ready: begin(top), cleanUp };
   };
 
