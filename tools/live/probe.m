@@ -9,6 +9,13 @@
 #import <objc/runtime.h>
 #import "entry-probe.h"
 
+@protocol TestBoosts
+- (void)registerStylesheet:(NSString *)source withIdentifier:(NSString *)identifier forHostPattern:(NSString *)host;
+- (void)registerScript:(NSString *)source withIdentifier:(NSString *)identifier forHostPattern:(NSString *)host;
+- (void)unregisterStylesheet:(NSString *)identifier;
+- (void)unregisterScript:(NSString *)identifier;
+@end
+
 // The probe's execute javascript command, and the answer Arc gave it.
 static NSScriptCommand *javascriptCommand;
 static NSDictionary *javascriptAnswer;
@@ -437,12 +444,35 @@ static NSView *navigationButton(NSString *name) {
   return ivar ? object_getIvar(bar, ivar) : nil;
 }
 
+// Observe only the kind of offer and accept the synthetic login through Arc's usual request.
+// Like Arc Engine's save-offers-accept-driver, this never reads a username or password.
+static id loginOffer;
+static void (*submitLogin)(id, SEL, id, id);
+static void rememberLogin(id self, SEL command, id contents, id offer) {
+  submitLogin(self, command, contents, offer);
+  loginOffer = offer;
+}
+
 static NSDictionary *answer(NSDictionary *request) {
   NSString *action = request[@"do"];
   NSDictionary *fromEngineProbe = engineAnswer(request);
   if (fromEngineProbe) return fromEngineProbe;
   NSDictionary *entry = entryAnswer(request);
   if (entry) return entry;
+  if ([action isEqual:@"loginOffer"]) {
+    if (!submitLogin) {
+      Method method = class_getInstanceMethod(NSClassFromString(@"_TtC3ADK18WebContentChromium"), NSSelectorFromString(@"webContents:didSubmitCredentials:"));
+      if (!method) return @{};
+      submitLogin = (void (*)(id, SEL, id, id))method_setImplementation(method, (IMP)rememberLogin);
+    }
+    if (!loginOffer) return @{};
+    BOOL update = ((BOOL (*)(id, SEL))objc_msgSend)(loginOffer, NSSelectorFromString(@"isUpdate"));
+    if ([request[@"save"] boolValue] && !update) {
+      ((void (*)(id, SEL))objc_msgSend)(loginOffer, NSSelectorFromString(@"save"));
+      loginOffer = nil;
+    }
+    return @{@"kind": update ? @"update" : @"save"};
+  }
   if ([action isEqual:@"windows"]) {
     NSMutableArray *windows = [NSMutableArray new];
     for (NSWindow *window in NSApp.windows) {
@@ -576,6 +606,43 @@ static NSDictionary *answer(NSDictionary *request) {
     for (id one in allPages.allObjects) if ([[[one valueForKey:@"url"] description] containsString:request[@"page"]]) page = one;
     if (request[@"muted"]) [page setValue:request[@"muted"] forKey:@"muted"];
     return page ? @{@"audible": [page valueForKey:@"audible"], @"muted": [page valueForKey:@"muted"]} : @{};
+  }
+  // Use the same profile service as the app. Only the two fixed loopback fixtures can be registered.
+  if ([action isEqual:@"boosts"]) {
+    for (id page in allPages.allObjects) {
+      if (![[[page valueForKey:@"url"] description] isEqual:request[@"page"]]) continue;
+      if (![page respondsToSelector:NSSelectorFromString(@"arcmodBrowserContext")]) return @{};
+      id<TestBoosts> effects = [[page valueForKey:@"arcmodBrowserContext"] valueForKey:@"effects"];
+      if (!effects) return @{};
+      for (NSString *host in @[@"127.0.0.1", @"localhost"]) {
+        NSString *marker = [host isEqual:@"localhost"] ? @"B" : @"A";
+        NSString *identifier = [@"arcmod-test-" stringByAppendingString:marker];
+        if ([request[@"edit"] boolValue]) {
+          if (![marker isEqual:@"A"]) continue;
+          marker = @"C"; // Replace both sources under A's existing identifier.
+        }
+        if ([request[@"enable"] boolValue]) {
+          [effects registerStylesheet:[NSString stringWithFormat:@":root{--test-boost:%@!important}", marker]
+                       withIdentifier:identifier forHostPattern:host];
+          [effects registerScript:[NSString stringWithFormat:@"document.documentElement.dataset.testBoost=(document.documentElement.dataset.testBoost||'')+'%@'", marker]
+                   withIdentifier:identifier forHostPattern:host];
+        } else {
+          [effects unregisterScript:identifier];
+          [effects unregisterStylesheet:identifier];
+        }
+      }
+      return @{@"done": @YES};
+    }
+    return @{};
+  }
+  // What the engine last told the app about typing or clicking on a page.
+  if ([action isEqual:@"inputEvent"]) {
+    for (id page in allPages.allObjects) {
+      if ([[[page valueForKey:@"url"] description] isEqual:request[@"page"]]) {
+        return @{@"event": [page valueForKey:@"inputEvent"] ?: @""};
+      }
+    }
+    return @{};
   }
   // What this app itself tells macOS is playing.
   if ([action isEqual:@"now playing"]) {

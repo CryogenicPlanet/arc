@@ -380,6 +380,11 @@ bun run test:live   # drives a test build on screen; needs an unlocked Mac
 release, only after it passes them on your Mac; `build-mod.ts` enforces this, also for unreleased commits on `master`. A
 release has passed them, so its checkout builds right away. `--untested` skips the check.
 
+Run `bun tools/live/run.ts forms Boosts` on a validation build with the matching Arc Engine to check clicks,
+edits and Boosts on two local hosts. After Quit, the login check counts saved entries for the test site in the
+validation profile. It checks that accepting the offer saves a login and leaving it unanswered saves none.
+The edit check expects an empty value in Arc's event format. Older engines that send the entered text fail it.
+
 For FairPlay, `bun tools/live/fairplay/fetch.ts` downloads public test streams and `bun tools/live/fairplay/run.ts` plays
 them in the test build.
 
