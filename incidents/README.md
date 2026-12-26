@@ -8,7 +8,8 @@ Every time ArcMod crashes, or something in it turns out to be broken, we write d
 
 | Found | What happened | Severity | Fixed in |
 |---|---|---|---|
-| 12-25 | [Some questions opened half off the screen](2026-12-25-questions-half-off-screen.md) | SEV-3 | Next version |
+| 12-25 | [Agents were turned away when only an incognito window was open](2026-12-25-agents-refused-incognito-only.md) | SEV-3 | v0.4.0 |
+| 12-25 | [Some questions opened half off the screen](2026-12-25-questions-half-off-screen.md) | SEV-3 | v0.4.0 |
 | 12-23 | [Deleting cookies or a profile made ArcMod quit](2026-12-23-deleting-browsing-data-quits-arcmod.md) | SEV-2 | v0.3.0 |
 | 12-23 | [A closed Netflix or Spotify tab could keep playing](2026-12-23-closed-tab-kept-playing.md) | SEV-3 | v0.3.0 |
 | 12-23 | [Stopping an update at the wrong moment broke ArcMod](2026-12-23-stopped-update-breaks-app.md) | SEV-2 | v0.3.0 |
