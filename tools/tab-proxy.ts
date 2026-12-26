@@ -172,12 +172,30 @@ interface Work { readonly resolve: (result: Json) => void; readonly reject: (err
 // What a session keeps when its connection to the browser is lost: the tabs left open, and the profile they're in.
 export interface Kept { readonly tabs: readonly string[]; readonly profile: string | undefined }
 
+// Where a tab goes. Without anything, it's an ordinary tab in the window the person used last.
+export interface Place {
+  // A private session of the client's own, without a window. With one, that incognito window of the person's.
+  readonly incognito?: boolean;
+  // Another profile, by the browser's ID for it, or exactly this window.
+  readonly profile?: string;
+  readonly window?: number;
+}
+// The windows an agent's tab can go to, the last used first, and the profiles in use. One Arc window with Spaces of two
+// profiles is in here twice, with the same `shared`.
+export interface OpenProfile { readonly id: string; readonly folder: string; readonly name: string }
+export interface OpenWindow { readonly id: number; readonly shared: string; readonly profile: string; readonly isIncognito: boolean; readonly isFront: boolean; readonly size: string }
+
+const isWindowless = (place: Place | undefined): boolean => place?.incognito === true && place.window === undefined;
+
 export interface TabProxy {
   // Call first: the browser starts to report new tabs, which is how a pop-up of an agent's tab is noticed. Closes the
   // tabs that a lost connection left behind.
   readonly start: (kept?: Kept) => Promise<void>;
   readonly fromBrowser: (message: Json) => void;
   readonly fromClient: (client: Client, message: Json) => Promise<void>;
+  // Where the client's next tab goes. No page and no message of the client's can say this.
+  readonly placeNext: (client: Client, place: Place) => void;
+  readonly windows: () => Promise<{ readonly windows: readonly OpenWindow[]; readonly profiles: readonly OpenProfile[] }>;
   // Closes the client's tabs.
   readonly leave: (client: Client) => Promise<void>;
   // The connection to the browser is gone.
@@ -207,6 +225,13 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
   // Clients that did something since the last pop-up. As in a browser, one click opens one pop-up.
   const acted = new WeakSet<Client>();
 
+  const places = new Map<Client, Place>();
+  // Where the tabs went, for the pop-ups they open.
+  const placed = new Map<string, Place>();
+  // A client's own private session. It has nothing of the person's, also not of their incognito windows. Its tabs have no
+  // window: Chromium would draw a bare one of its own.
+  const privateSessions = new Map<Client, Promise<string>>();
+
   const ask = (method: string, params: Json = {}, sessionId?: string): Promise<Json> => new Promise((resolve, reject) => {
     const id = ids.next += 1;
     waiting.set(id, { resolve, reject });
@@ -232,7 +257,11 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       if (session.parent !== undefined) quietly("Target.detachFromTarget", { sessionId: id }, session.parent);
       session.client.send(detachedEvent(id, session));
     }
-    if (tabs.delete(target)) quietly("Target.closeTarget", { targetId: target });
+    const client = tabs.get(target);
+    if (client === undefined) return;
+    tabs.delete(target);
+    quietly("Target.closeTarget", { targetId: target });
+    void endPrivate(client);
   };
   // Returns the session, unless the client has left.
   const adopt = async (client: Client, target: string): Promise<string | undefined> => {
@@ -241,23 +270,56 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
     return text((await ask("Target.attachToTarget", { targetId: target, flatten: true })).sessionId);
   };
 
-  const openTab = async (client: Client, params: Json, popup?: { readonly opener: string; readonly url: string }): Promise<Json> => {
-    if (params.browserContextId !== undefined) throw refusal("Target.createTarget in another profile");
-    const address = text(params.url) || "about:blank";
-    if (!ordinaryPage(address)) throw new Refusal(`${address} was refused: an agent's tab can only open web pages`);
+  const startPrivate = async (): Promise<string> => {
+    const { browserContextId } = await ask("Target.createBrowserContext", { disposeOnDetach: true });
+    if (typeof browserContextId !== "string") throw new Refusal("the browser didn't start a private session");
+    return browserContextId;
+  };
+  // Ends a private session without tabs, and with it its cookies and everything else it kept.
+  const endPrivate = async (client: Client): Promise<void> => {
+    const isUsed = [...placed].some(([target, place]) => isWindowless(place) && tabs.get(target) === client) || [...opening.values()].includes(client);
+    const session = privateSessions.get(client);
+    if (session === undefined || isUsed) return;
+    privateSessions.delete(client);
+    await session.then(async (browserContextId) => await ask("Target.disposeBrowserContext", { browserContextId })).catch(() => undefined);
+  };
+  const createTarget = async (client: Client, url: string, place: Place): Promise<string> => {
+    if (isWindowless(place)) {
+      const session = privateSessions.get(client) ?? startPrivate();
+      privateSessions.set(client, session);
+      const browserContextId = await session.catch((error: unknown) => { privateSessions.delete(client); throw error; });
+      const { targetId } = await ask("Target.createTarget", { url, browserContextId, hidden: true });
+      if (typeof targetId !== "string") throw new Refusal("the browser didn't open a tab");
+      return targetId;
+    }
+    if (place.window !== undefined || place.profile !== undefined) {
+      const where = { ...(place.profile === undefined ? {} : { browserContextId: place.profile }), ...(place.window === undefined ? {} : { windowId: place.window }), ...(place.incognito === true ? { incognito: true } : {}) };
+      const { targetId } = await ask("Target.createTarget", { url, background: true, newWindow: false, ...where });
+      if (typeof targetId !== "string") throw new Refusal("the browser didn't open a tab");
+      return targetId;
+    }
     if (profile.id === undefined) {
       const { defaultBrowserContextId } = await ask("Target.getBrowserContexts");
       if (typeof defaultBrowserContextId !== "string") throw new Refusal("the browser didn't say which profile is in use");
       profile.id ??= defaultBrowserContextId;
     }
     // newWindow: without a window, ArcMod would come to the front with a bare Chrome one.
-    const { targetId } = await ask("Target.createTarget", { url: address, background: true, newWindow: false, browserContextId: profile.id }).catch((error: unknown) => {
+    const { targetId } = await ask("Target.createTarget", { url, background: true, newWindow: false, browserContextId: profile.id }).catch((error: unknown) => {
       const reason = error instanceof Error ? error.message : "";
       if (/no browser is open/i.test(reason)) throw new Refusal(noWindow);
       if (/browser context/i.test(reason)) throw new Refusal("The user switched to another ArcMod profile, with other logins. This session only opens tabs in the profile it started in. Ask the user to go back to it, then try again");
       throw error;
     });
     if (typeof targetId !== "string") throw new Refusal("the browser didn't open a tab");
+    return targetId;
+  };
+
+  const openTab = async (client: Client, params: Json, place: Place, popup?: { readonly opener: string; readonly url: string }): Promise<Json> => {
+    if (params.browserContextId !== undefined) throw refusal("Target.createTarget in another profile");
+    const address = text(params.url) || "about:blank";
+    if (!ordinaryPage(address)) throw new Refusal(`${address} was refused: an agent's tab can only open web pages`);
+    const targetId = await createTarget(client, address, place);
+    placed.set(targetId, place);
     if (popup !== undefined) openers.set(targetId, popup.opener);
     const sessionId = await adopt(client, targetId);
     if (popup === undefined || sessionId === undefined) return { targetId };
@@ -267,9 +329,16 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
     return { targetId };
   };
   const newTab = async (client: Client, params: Json, popup?: { readonly opener: string; readonly url: string }): Promise<Json> => {
-    const work = openTab(client, params, popup);
+    const place = popup === undefined ? places.get(client) ?? {} : placed.get(popup.opener);
+    // Without its opener, it's unknown which logins it may have.
+    if (place === undefined) return {};
+    if (popup === undefined) places.delete(client);
+    const work = openTab(client, params, place, popup);
     opening.set(work, client);
-    try { return await work; } finally { opening.delete(work); }
+    try { return await work; } finally {
+      opening.delete(work);
+      void endPrivate(client);
+    }
   };
   // ArcMod drops the pop-ups of a tab that isn't on screen, so the proxy opens them, in the background. If the person is
   // looking at the agent's tab, ArcMod opens the pop-up itself.
@@ -297,6 +366,7 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
     const found = [...popups].find((popup) => !popup.opened && popup.opener === opener);
     if (found !== undefined) found.opened = true;
     openers.set(target, opener);
+    placed.set(target, placed.get(opener) ?? {});
     adopt(client, target).catch(() => { tabs.delete(target); });
   };
 
@@ -457,8 +527,11 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
   });
 
   const attached = (params: Json, parent: string | undefined): void => {
-    const info = isRecord(params.targetInfo) ? params.targetInfo : {};
-    const target = text(info.targetId);
+    const given = isRecord(params.targetInfo) ? params.targetInfo : {};
+    const target = text(given.targetId);
+    // The browser says "other" for a page without a window, and Playwright leaves those alone.
+    const isBare = parent === undefined && isWindowless(placed.get(target));
+    const info = isBare ? { ...given, type: "page" } : given;
     const sessionId = text(params.sessionId);
     const client = parent === undefined ? tabs.get(target) : sessions.get(parent)?.client;
     // Service workers and shared workers belong to every tab of their site, also the person's.
@@ -469,6 +542,8 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       return;
     }
     sessions.set(sessionId, { client, target, parent, contexts: new Map(), guards: new Map(), paused: new Set(), nodes: new Set(), streams: new Set(), scripts: new Set(), isWorker: info.type === "worker", lookup: {} });
+    // Without a window it has no size either, and nothing on it could be clicked.
+    if (isBare) quietly("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 0, mobile: false }, sessionId);
     if (info.type !== "worker") {
       quietly("Page.enable", {}, sessionId);
       quietly("Page.addScriptToEvaluateOnNewDocument", { source: onOrdinaryPages(answerDialogs), runImmediately: true }, sessionId);
@@ -478,7 +553,7 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
     }
     const openerId = openers.get(target);
     client.send({
-      method: "Target.attachedToTarget", params: openerId === undefined ? params : { ...params, targetInfo: { ...info, openerId } },
+      method: "Target.attachedToTarget", params: { ...params, targetInfo: { ...info, ...(openerId === undefined ? {} : { openerId }) } },
       ...(parent === undefined ? {} : { sessionId: parent }),
     });
   };
@@ -493,8 +568,12 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       adoptPopup(info);
       if (!ordinaryPage(text(info.url))) takeAway(target);
     } else if (method === "Target.targetDestroyed") {
-      tabs.delete(text(params.targetId));
-      openers.delete(text(params.targetId));
+      const closed = text(params.targetId);
+      const client = tabs.get(closed);
+      tabs.delete(closed);
+      openers.delete(closed);
+      placed.delete(closed);
+      if (client !== undefined) void endPrivate(client);
     }
     else if (method === "Target.detachedFromTarget") {
       const session = sessions.get(text(params.sessionId));
@@ -608,9 +687,27 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       const close = (): Promise<unknown> => Promise.all([...tabs].filter(([, owner]) => owner === client).map(([targetId]) => ask("Target.closeTarget", { targetId }).catch(() => undefined)));
       await close();
       const late = [...opening].filter(([, owner]) => owner === client).map(([work]) => work);
-      if (late.length === 0) return;
-      await Promise.allSettled(late);
-      await close();
+      if (late.length > 0) {
+        await Promise.allSettled(late);
+        await close();
+      }
+      places.delete(client);
+      for (const target of placed.keys()) if (tabs.get(target) === client) placed.delete(target);
+      await endPrivate(client);
+    },
+    placeNext: (client, place) => { places.set(client, place); },
+    windows: async () => {
+      const found = await ask("Target.getArcModWindows").catch((error: unknown) => {
+        throw error instanceof Refusal && error.code === -32601 ? new Refusal("This ArcMod can't choose a window or a profile yet. It needs a newer version") : error;
+      });
+      const listed = (list: unknown): readonly Json[] => Array.isArray(list) ? list.filter(isRecord) : [];
+      const profiles = listed(found.profiles).map((item) => ({ id: text(item.browserContextId), folder: text(item.profileFolder), name: text(item.name) || text(item.profileFolder) }));
+      const windows = await Promise.all(listed(found.windows).filter((item) => typeof item.windowId === "number").map(async (item) => {
+        const { bounds } = await ask("Browser.getWindowBounds", { windowId: item.windowId }).catch((): Json => ({}));
+        const size = isRecord(bounds) ? `${String(bounds.width)} by ${String(bounds.height)} at ${String(bounds.left)}, ${String(bounds.top)}` : "";
+        return { id: Number(item.windowId), shared: text(item.arcWindowId) || String(item.windowId), profile: text(item.browserContextId), isIncognito: item.incognito !== false, isFront: item.front === true, size };
+      }));
+      return { windows, profiles };
     },
     browserGone: () => {
       const kept = { tabs: [...tabs.keys()], profile: profile.id };
@@ -619,6 +716,9 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, uploadable
       tabs.clear();
       sessions.clear();
       openers.clear();
+      places.clear();
+      privateSessions.clear();
+      placed.clear();
       for (const timer of sweeps.values()) clearInterval(timer);
       sweeps.clear();
       return kept;

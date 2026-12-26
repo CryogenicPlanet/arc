@@ -13,6 +13,7 @@ export const createFakeBrowser = (send: (message: Json) => void) => {
   const targets = new Map<string, Json>([["yours", { targetId: "yours", type: "page", url: "https://mail.example/", browserContextId: "default" }]]);
   const received: Json[] = [];
   const counter = { next: 0 };
+  const privateSessions = new Set<string>();
   // The profile the person used last.
   const profile = { id: "default" };
   // What a test wants a command to answer, and what happens before that.
@@ -25,10 +26,11 @@ export const createFakeBrowser = (send: (message: Json) => void) => {
     const id = String(params.targetId ?? "");
     switch (method) {
       case "Target.createTarget": {
-        if (params.browserContextId !== undefined && params.browserContextId !== profile.id) throw new Error(`Failed to find browser context with id ${String(params.browserContextId)}`);
+        const isPrivate = privateSessions.has(String(params.browserContextId));
+        if (params.browserContextId !== undefined && params.browserContextId !== profile.id && !isPrivate) throw new Error(`Failed to find browser context with id ${String(params.browserContextId)}`);
         if (params.newWindow === false && ![...targets.values()].some((target) => target.browserContextId === profile.id)) throw new Error("Failed to open new tab - no browser is open");
         const targetId = `tab${counter.next += 1}`;
-        targets.set(targetId, { targetId, type: "page", url: params.url, browserContextId: profile.id });
+        targets.set(targetId, { targetId, type: params.hidden === true ? "other" : "page", url: params.url, browserContextId: isPrivate ? params.browserContextId : profile.id });
         send({ method: "Target.targetCreated", params: { targetInfo: targets.get(targetId) } });
         return { targetId };
       }
@@ -40,6 +42,11 @@ export const createFakeBrowser = (send: (message: Json) => void) => {
         send({ method: "Target.detachedFromTarget", params: { sessionId: `session-${id}`, targetId: id } });
         send({ method: "Target.targetDestroyed", params: { targetId: id } });
         return { success: true };
+      case "Target.createBrowserContext": {
+        const browserContextId = `private${privateSessions.size + 1}`;
+        privateSessions.add(browserContextId);
+        return { browserContextId };
+      }
       case "Target.getTargets": return { targetInfos: [...targets.values()] };
       case "Target.getBrowserContexts": return { browserContextIds: ["incognito"], defaultBrowserContextId: profile.id };
       case "Target.getTargetInfo": return { targetInfo: targets.get(id) ?? { targetId: "browser", type: "browser" } };

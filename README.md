@@ -257,13 +257,18 @@ A few things work differently from a browser of Claude's own:
 
 ### The `arcmod` command, in the ArcMod you already have open
 
-`arcmod` does the same as Playwright's tools above with seven short commands. It works for any agent with a shell, and
+`arcmod` does the same as Playwright's tools above with eight short commands. It works for any agent with a shell, and
 over MCP. A page comes back as an outline, and an action tells what changed on the page:
 
 ```console
 $ arcmod open example.com/orders --read
 $ arcmod do 'fill a5 Ada Lovelace' 'click a7'
 ```
+
+A tab opens in the window you used last. `arcmod windows` lists the others, for `open --window w2` and
+`open --profile Work`. `open --incognito` opens a page signed out, in a private session of the agent's own. That tab has
+no window, so you don't see it. To let the agent work in an incognito window of yours, with what you're signed in to
+there, tell it to use that window: `open --incognito --window w3`. It can't see the tabs you already have in it.
 
 1. Turn on remote debugging and run `bun install`, as in steps 1 and 2 above.
 2. Put the command on your `PATH`, for example in `~/.local/bin`:

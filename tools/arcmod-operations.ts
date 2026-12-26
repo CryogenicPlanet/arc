@@ -2,11 +2,12 @@
 import { isRecord } from "./tab-proxy";
 
 export type Operation =
-  | { readonly name: "open"; readonly url: string; readonly read: boolean }
+  | { readonly name: "open"; readonly url: string; readonly read: boolean; readonly incognito: boolean; readonly profile: string | undefined; readonly window: string | undefined }
   | { readonly name: "read"; readonly tab: string | undefined; readonly text: boolean; readonly find: string | undefined; readonly within: string | undefined; readonly max: number }
   | { readonly name: "do"; readonly tab: string | undefined; readonly steps: readonly string[] }
   | { readonly name: "script"; readonly tab: string | undefined; readonly code: string }
   | { readonly name: "tabs" }
+  | { readonly name: "windows" }
   | { readonly name: "close"; readonly tabs: readonly string[] }
   | { readonly name: "shot"; readonly tab: string | undefined; readonly full: boolean; readonly on: string | undefined };
 
@@ -32,9 +33,9 @@ In place of a reference: button "Save", link "Next", textbox "Email" (a role and
 
 export const operations: Readonly<Record<Operation["name"], Description>> = {
   open: {
-    usage: "open <address> [--read]", readOnly: false,
-    about: "Open a web page in a new background tab and get the tab's name. With read, get the page too, as read gives it",
-    fields: { url: { type: "string", about: "The address", required: true }, read: { type: "boolean", about: "Also read the page" } },
+    usage: "open <address> [--read] [--profile <name>] [--window <name>] [--incognito]", readOnly: false,
+    about: "Open a web page in a new background tab and get the tab's name. With read, get the page too, as read gives it. With incognito, the tab has none of the user's logins, and no window, so the user can't see it or sign in there. With incognito and a window, the tab goes to that incognito window of the user's instead, with what they're signed in to there. Only do that if they asked for it. Incognito tabs share cookies with each other until the last one closes. Without a profile or a window, the tab goes to the window the user used last",
+    fields: { url: { type: "string", about: "The address", required: true }, read: { type: "boolean", about: "Also read the page" }, incognito: { type: "boolean", about: "Open it signed out, in a private session of your own" }, profile: { type: "string", about: "In this profile, with its logins. windows lists them" }, window: { type: "string", about: "In this window, such as w2. windows lists them. One marked incognito also needs incognito" } },
   },
   read: {
     usage: "read [tab] [--find <text>] [--within <reference>] [--text] [--max <characters>]", readOnly: true,
@@ -55,6 +56,7 @@ export const operations: Readonly<Record<Operation["name"], Description>> = {
     fields: { tab, code: { type: "string", about: "The JavaScript", required: true } },
   },
   tabs: { usage: "tabs", about: "List this session's tabs. The user's own tabs are never in it", readOnly: true, fields: {} },
+  windows: { usage: "windows", about: "List the ArcMod windows and profiles a new tab can go to, for open. What's in the windows isn't shown", readOnly: true, fields: {} },
   close: {
     usage: "close <tab> [<tab> …] | close all", readOnly: false, about: "Close tabs of this session",
     fields: { tabs: { type: "strings", about: "Their names, or all", required: true } },
@@ -83,11 +85,16 @@ export const decode = (name: unknown, given: unknown): Operation | string => {
   const missing = Object.entries(fields).find(([key, field]) => field.required === true && (field.type === "strings" ? strings(key).length === 0 : string(key) === undefined));
   if (missing !== undefined) return `${name} needs ${missing[0]}. Usage: arcmod ${operations[name].usage}`;
   switch (name) {
-    case "open": return { name, url: string("url") ?? "", read: input.read === true };
+    case "open": {
+      const [profile, window, incognito] = [string("profile"), string("window"), input.incognito === true];
+      if (incognito && profile !== undefined) return "An incognito tab has none of a profile's logins, so it can't go to a profile.";
+      return { name, url: string("url") ?? "", read: input.read === true, incognito, profile, window };
+    }
     case "read": return { name, tab: string("tab"), text: input.text === true, find: string("find"), within: string("within"), max: typeof input.max === "number" && input.max > 0 ? input.max : longest };
     case "do": return { name, tab: string("tab"), steps: strings("steps") };
     case "script": return { name, tab: string("tab"), code: string("code") ?? "" };
-    case "tabs": return { name };
+    case "tabs":
+    case "windows": return { name };
     case "close": return { name, tabs: strings("tabs") };
     case "shot": return { name, tab: string("tab"), full: input.full === true, on: string("on") };
   }
@@ -177,7 +184,7 @@ const readWords = async ([name = "", ...words]: readonly string[], input: () => 
     if (value === undefined) return `--${key} needs a value. Usage: arcmod ${usage}`;
     options[key] = field.type === "integer" ? Number(value) : value;
   }
-  if (name === "tabs") return plain.length === 0 ? decode(name, options) : `tabs takes nothing else.`;
+  if (name === "tabs" || name === "windows") return plain.length === 0 ? decode(name, options) : `${name} takes nothing else.`;
   if (name === "close") return decode(name, { tabs: plain });
   if (name === "open") return plain.length > 1 ? `open takes one address. Usage: arcmod ${usage}` : decode(name, { ...options, ...(plain[0] === undefined ? {} : { url: plain[0] }) });
   if (/^t\d+$/.test(plain[0] ?? "")) options.tab ??= plain.shift();
