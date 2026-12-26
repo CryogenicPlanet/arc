@@ -105,12 +105,19 @@ static void replace(Class owner, SEL selector, IMP implementation) {
   method_setImplementation(class_getInstanceMethod(owner, selector), implementation);
 }
 // A new browser window comes to the front of an app that is active. In the background macOS sometimes leaves it behind the
-// others, and then AppleScript's "front window" is another one.
+// others, and then AppleScript's "front window" is another one. A window that's put behind another on purpose stays there.
 static void (*showInFront[2])(NSWindow *, SEL, id);
+static void (*orderWindow)(NSWindow *, SEL, NSWindowOrderingMode, NSInteger);
+static BOOL putBehind;
+static void noteOrder(NSWindow *self, SEL command, NSWindowOrderingMode place, NSInteger other) {
+  if (place == NSWindowBelow && other > 0) putBehind = YES;
+  orderWindow(self, command, place, other);
+}
 static void showAsActive(NSWindow *self, SEL command, id sender) {
   BOOL shown = self.visible;
+  putBehind = NO;
   showInFront[command == @selector(orderFront:)](self, command, sender);
-  if (!shown && self.visible && [NSStringFromClass(self.class) isEqual:@"Arc.BrowserWindow"]) [self orderFrontRegardless];
+  if (!shown && self.visible && !putBehind && [NSStringFromClass(self.class) isEqual:@"Arc.BrowserWindow"]) [self orderFrontRegardless];
 }
 // The first view of this kind on screen, in or under this one.
 static id shownView(NSView *view, BOOL (^wanted)(NSView *)) {
@@ -146,6 +153,7 @@ static BOOL focusWindow(NSString *wanted) {
     replace(NSApplication.class, @selector(isActive), (IMP)isActive);
     replace(NSApplication.class, @selector(keyWindow), (IMP)focused);
     replace(NSApplication.class, @selector(mainWindow), (IMP)mainOne);
+    orderWindow = (void (*)(NSWindow *, SEL, NSWindowOrderingMode, NSInteger))method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(orderWindow:relativeTo:)), (IMP)noteOrder);
     showInFront[0] = (void (*)(NSWindow *, SEL, id))method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(makeKeyAndOrderFront:)), (IMP)showAsActive);
     showInFront[1] = (void (*)(NSWindow *, SEL, id))method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(orderFront:)), (IMP)showAsActive);
   });
