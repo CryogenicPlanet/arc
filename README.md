@@ -123,6 +123,7 @@ ArcMod's own settings are in **Settings → ArcMod**:
 | **Netflix**, **Spotify** and sites you added | How each one plays: Automatic, Normal Tab, Normal Tab, as Safari, or Safari's Engine. |
 | **Other sites** | Adds a site, or removes the choices you made. |
 | **Agent browser tools** | Lets coding agents use [ArcMod's agent tools](#agent-browser-tools). |
+| **arcmod command** | Keeps [the `arcmod` command](#the-arcmod-command-in-the-arcmod-you-already-have-open) where Terminal finds it. On by default. Turn it off to remove it. |
 | **Claude Code is always allowed** | Shown for each agent you chose [Always Allow](#always-allow-an-agent) for. **Remove** makes ArcMod ask again, and disconnects it. |
 
 ## Netflix and Spotify
@@ -265,25 +266,26 @@ $ arcmod open example.com/orders --read
 $ arcmod do 'fill a5 Ada Lovelace' 'click a7'
 ```
 
-1. Turn on remote debugging and run `bun install`, as in steps 1 and 2 above.
-2. Put the command on your `PATH`, for example in `~/.local/bin`:
+ArcMod brings the command along. At each launch it makes sure that `arcmod` is in a folder of commands that your login
+shell uses: `/usr/local/bin`, `/opt/homebrew/bin` or `~/.local/bin`, the first that it can change. If there's none,
+**Settings → ArcMod** has a button that asks for your password and uses `/usr/local/bin`. `arc` is a shorter name for the
+same command, unless another program has it. ArcMod never replaces another program or edits your shell's start files. It
+needs macOS 14.
+
+1. Open `chrome://inspect/#remote-debugging` in ArcMod and turn on **Allow remote debugging for this browser instance**.
+2. Give your agent the skill file, for example to Claude Code:
 
    ```sh
-   printf '#!/bin/sh\nexec /absolute/path/to/arc/tools/arcmod.sh %s "$@"\n' "$(which bun)" > ~/.local/bin/arcmod
-   chmod +x ~/.local/bin/arcmod
+   ln -s /Applications/ArcMod.app/Contents/Resources/skills/arcmod ~/.claude/skills/arcmod
    ```
 
-3. Give your agent the skill file, for example to Claude Code:
-
-   ```sh
-   ln -s /absolute/path/to/arc/skills/arcmod ~/.claude/skills/arcmod
-   ```
-
-For Codex, or if you prefer MCP, register the same commands as a server in place of steps 2 and 3:
+For Codex, or if you prefer MCP, register the same commands as a server in place of step 2:
 
 ```sh
-codex mcp add arcmod -- /absolute/path/to/arc/tools/arcmod.sh "$(which bun)" mcp
+codex mcp add arcmod -- arcmod mcp
 ```
+
+From this repository, `tools/arcmod.sh "$(which bun)"` is the same command on Bun.
 
 ArcMod asks **Allow remote debugging?** the first time an agent opens a page, once per agent session. A small process
 holds that connection until the agent ends, then closes its tabs. Only programs that the agent itself started can use it, which includes scripts of a project that it runs.

@@ -9,8 +9,10 @@
 #import <mach-o/loader.h>
 #import <sys/xattr.h>
 #import <libproc.h>
+#import <pwd.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import "../local/CommandLinks.h"
 #import "../local/Launch.h"
 #import "../local/ServicePolicy.h"
 #import "../local/ShortcutPolicy.h"
@@ -151,6 +153,7 @@ static NSString *const ArcModHideIconBadgeKey = @"ArcModHideIconBadge";
 static NSString *const ArcModAppNameKey = @"ArcModAppName";
 static NSString *const ArcModLittleArcPerLinkKey = @"ArcModLittleArcPerLink";
 static NSString *const ArcModAgentToolsKey = @"ArcModAgentToolsEnabled";
+static NSString *const ArcModCommandKey = @"ArcModCommand";
 static NSString *const ArcModAppleScriptJavaScriptKey = @"ArcModAppleScriptJavaScript";
 
 // Off unless someone turns it on in Settings: it looked out of place in a fresh install. Agent tools find an agent
@@ -421,6 +424,58 @@ static void ArcModSetAgentToolsOn(BOOL on) {
 	[NSUserDefaults.standardUserDefaults setBool:on forKey:ArcModAgentToolsKey];
 }
 
+// The arcmod command as a link in a folder of commands (mods/local/CommandLinks.m). On until someone turns it off.
+static BOOL ArcModCommandOn(void) {
+	id value = [NSUserDefaults.standardUserDefaults objectForKey:ArcModCommandKey];
+	return !value || [value boolValue];
+}
+static NSString *ArcModCommandProgram(void) { return [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/arcmod"]; }
+// The program needs macOS 14; ArcMod itself runs on 13.
+static BOOL ArcModCommandRuns(void) { if (@available(macOS 14, *)) return YES; return NO; }
+// Only the everyday ArcMod links its command, and only from where it stays: not from the disk image, or the copy in a
+// place of macOS's choosing that a download can run from.
+static BOOL ArcModMayLinkCommand(void) {
+	NSString *path = NSBundle.mainBundle.bundlePath;
+	NSNumber *readOnly = nil;
+	[NSBundle.mainBundle.bundleURL getResourceValue:&readOnly forKey:NSURLVolumeIsReadOnlyKey error:NULL];
+	return ArcModIsEverydayBuild() && ArcModCommandRuns() && !ArcModAgentSession().length && !readOnly.boolValue && ![path hasPrefix:@"/Volumes/"] && ![path containsString:@"/AppTranslocation/"];
+}
+static void ArcModRefreshSettingsPane(void);
+static ArcModCommandLinks gCommandLinks; // for the settings pane, on the main thread
+// Makes or removes the links, off the main thread: a shell's start files can take a while. `ask` puts up macOS's own
+// question for a password if there's no other way, so only a click may set it.
+static void ArcModUpdateCommand(BOOL ask) {
+	static dispatch_queue_t queue;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ queue = dispatch_queue_create("arcmod.command", DISPATCH_QUEUE_SERIAL_WITH_AUTORELEASE_POOL); });
+	if (!ArcModMayLinkCommand()) return;
+	struct passwd *account = getpwuid(getuid());
+	NSString *shell = account && account->pw_shell && account->pw_shell[0] ? @(account->pw_shell) : @"/bin/zsh";
+	dispatch_async(queue, ^{
+		NSString *program = ArcModCommandProgram();
+		NSArray<NSString *> *folders = ArcModCommandFolders();
+		BOOL on = ArcModCommandOn();
+		NSArray<NSString *> *shellFolders = on ? ArcModShellFolders(shell) : nil;
+		ArcModCommandLinks (^update)(void) = ^{ return on ? ArcModLinkCommand(program, folders, shellFolders) : ArcModUnlinkCommand(folders); };
+		ArcModCommandLinks links = update();
+		NSString *script = ask && links.state == ArcModCommandNeedsPassword ? ArcModCommandScript(on, program, folders, shellFolders) : nil;
+		if (script) {
+			NSTask *task = [NSTask new];
+			task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+			task.arguments = @[@"-e", @"on run given", @"-e", @"do shell script (item 1 of given) with prompt (item 2 of given) with administrator privileges", @"-e", @"end run", script,
+				on ? @"ArcMod wants to put the arcmod command in /usr/local/bin." : @"ArcMod wants to remove the arcmod command."];
+			task.standardError = NSFileHandle.fileHandleWithNullDevice;
+			if ([task launchAndReturnError:NULL]) [task waitUntilExit];
+			links = update();
+		}
+		ArcModLog(@"arcmod command: %ld %@", (long)links.state, links.place ?: @"");
+		dispatch_async(dispatch_get_main_queue(), ^{
+			gCommandLinks = links;
+			ArcModRefreshSettingsPane();
+		});
+	});
+}
+
 // AppleScript's execute javascript reads and changes your signed-in pages, so, as in Chrome, it's off until you turn it
 // on. Agent builds, which hold no real sessions, have it on.
 static BOOL ArcModAppleScriptJavaScriptOn(void) {
@@ -471,7 +526,6 @@ static void ArcModRename(NSString *name) {
 }
 
 static void ArcModOpenSettingsPane(void);
-static void ArcModRefreshSettingsPane(void);
 
 #pragma mark - UI proof
 
@@ -1565,11 +1619,29 @@ static NSView *ArcModStreamingRows(void) {
 	return ArcModSettingsGroup(rows);
 }
 
+static NSView *ArcModCommandRow(void) {
+	NSString *place = gCommandLinks.place.stringByAbbreviatingWithTildeInPath;
+	NSString *detail = @"Lets Claude, Codex and you use this browser from Terminal, as arcmod or arc.";
+	BOOL needsPassword = gCommandLinks.state == ArcModCommandNeedsPassword;
+	if (gCommandLinks.state == ArcModCommandLinked) detail = [NSString stringWithFormat:@"Lets Claude, Codex and you use this browser from Terminal, as arcmod or arc. It's in %@.", place];
+	else if (gCommandLinks.state == ArcModCommandLinkedOnce) detail = place ? [NSString stringWithFormat:@"Lets Claude, Codex and you use this browser from Terminal, as arcmod. The short name arc is taken by %@.", place] : @"Lets Claude, Codex and you use this browser from Terminal, as arcmod.";
+	else if (gCommandLinks.state == ArcModCommandTaken) detail = [NSString stringWithFormat:@"Another program at %@ has this name already. ArcMod left it alone.", place];
+	else if (!ArcModCommandRuns()) detail = @"Needs macOS 14.";
+	else if (needsPassword) detail = ArcModCommandOn() ? @"ArcMod needs your password to put it where Terminal looks for commands." : @"ArcMod needs your password to remove it.";
+	else if (gCommandLinks.state == ArcModCommandUnknown && ArcModCommandOn() && ArcModMayLinkCommand()) detail = @"Lets Claude, Codex and you use this browser from Terminal. Your shell hasn't said where it looks for commands.";
+	NSSwitch *toggle = ArcModSettingsSwitch(ArcModCommandOn(), @selector(setCommand:), ArcModMayLinkCommand());
+	if (!needsPassword) return ArcModSettingsRow(@"arcmod command", detail, toggle);
+	NSStackView *controls = [NSStackView stackViewWithViews:@[ArcModSettingsButton(ArcModCommandOn() ? @"Install…" : @"Remove…", @selector(changeCommand:), ArcModMayLinkCommand()), toggle]];
+	controls.spacing = 6;
+	return ArcModSettingsRow(@"arcmod command", detail, controls);
+}
+
 // The apps chosen with Always Allow in "Allow remote debugging?". The engine keeps the list, and only that question adds to it.
 static NSView *ArcModAgentRows(void) {
 	NSMutableArray<NSView *> *rows = [NSMutableArray arrayWithObject:
 		ArcModSettingsRow(@"Agent browser tools", @"Lets coding agents such as Claude work in tabs of their own here, after you choose Allow, or in a separate ArcMod in the background. They can't see your tabs. Turning this off closes theirs.",
 			ArcModSettingsSwitch(ArcModAgentToolsOn(), @selector(setAgentTools:), ArcModIsEverydayBuild()))];
+	[rows addObject:ArcModCommandRow()];
 	Class engine = NSClassFromString(@"ArcWebContents");
 	SEL allowed = NSSelectorFromString(@"arcmodAllowedAgents");
 	NSArray<NSDictionary<NSString *, NSString *> *> *agents = [engine respondsToSelector:allowed] ? ((id (*)(id, SEL))objc_msgSend)(engine, allowed) : @[];
@@ -1761,6 +1833,11 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 }
 - (void)setTidyTitles:(NSSwitch *)sender { ArcModSetTidyTitlesOn(sender.state == NSControlStateValueOn); }
 - (void)setAgentTools:(NSSwitch *)sender { ArcModSetAgentToolsOn(sender.state == NSControlStateValueOn); }
+- (void)setCommand:(NSSwitch *)sender {
+	[NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:ArcModCommandKey];
+	ArcModUpdateCommand(NO);
+}
+- (void)changeCommand:(id)sender { ArcModUpdateCommand(YES); }
 - (void)removeAgent:(NSButton *)sender {
 	Class engine = NSClassFromString(@"ArcWebContents");
 	SEL remove = NSSelectorFromString(@"arcmodRemoveAllowedAgent:");
@@ -2227,6 +2304,7 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		ArcModInstallSheetQuitFix();
 		ArcModRefreshAppIcon(NO);
 		ArcModApplyAppName();
+		ArcModUpdateCommand(NO);
 		// At most one release check a day: 15 s after launch, then whenever the hourly timer finds the last one stale.
 		void (^checkIfDue)(void) = ^{
 			NSDate *checked = [NSUserDefaults.standardUserDefaults objectForKey:ArcModLastUpdateCheckKey];
