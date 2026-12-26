@@ -67,6 +67,18 @@ export const serve = () => Bun.serve({
     const safari = /^[0-9a-f]{6}$/.exec(new URL(request.url).searchParams.get("safari") ?? "")?.[0];
     const color = safari !== undefined && !(request.headers.get("user-agent") ?? "").includes("Chrome/") ? safari : /^\/color\/([0-9a-f]{6})$/.exec(path)?.[1];
     if (color !== undefined) return html(color, `<style>html{background:#${color}}a{position:fixed;inset:0 50% 50% 0;display:block}</style><a id=a></a><script>const q=new URLSearchParams(location.search);a.href=q.get('to')??'';a.target=q.get('target')??''</script>`);
+    if (path === "/boost") {
+      const { port, searchParams } = new URL(request.url);
+      const child = searchParams.has("child");
+      const page = html("boost", `<script>
+        const root=document.documentElement, early=root.dataset.testBoost||'';
+        const marker=()=>[early,root.dataset.testBoost||'',getComputedStyle(root).getPropertyValue('--test-boost').trim()].join('/');
+        if(parent!==window) addEventListener('load',()=>parent.postMessage(marker(),'*'));
+        else addEventListener('message',e=>{if(e.source===document.querySelector('iframe')?.contentWindow)window.childMarker=e.data});
+        </script>${child ? "" : `<iframe src="http://localhost:${port}/boost?child"></iframe>`}`);
+      if (searchParams.has("opaque")) page.headers.set("Content-Security-Policy", "sandbox allow-scripts");
+      return page;
+    }
     if (path === "/drm") {
       if ((request.headers.get("user-agent") ?? "").includes("Chrome/")) {
         const page = html("drm", drmPage);
@@ -377,6 +389,61 @@ const forms: Group = { name: "forms", run: async (site, report) => {
       } finally { page.close(); }
     };
     return await check(false) ?? await check(true);
+  }));
+} };
+
+// A real registered script and stylesheet. Check both what the first page script saw and what survived load.
+const boosts: Group = { name: "Boosts", run: async (site, report) => {
+  await start();
+  report(await watch("Boosts follow the committed host even on sandboxed pages and stay out of child frames", async () => {
+    const owner = await openTab(`${site.url}/next`);
+    const configure = async (enable: boolean): Promise<void> => {
+      if (!(await probe({ do: "boosts", page: owner.target.url, enable }))?.done) throw new Error("could not configure the profile's Boosts");
+    };
+    await configure(true);
+    const page = await openTab(`${site.url}/boost`);
+    const other = site.url.replace("127.0.0.1", "localhost");
+    const check = async (url: string, marker: string, navigate = true): Promise<string | undefined> => {
+      if (navigate) await page.send("Page.navigate", { url });
+      const seen = await waitFor(async () => {
+        const value = await page.evaluate(`location.href===${JSON.stringify(url)} && document.readyState==='complete' && typeof window.childMarker==='string' && marker()+'|'+window.childMarker`).catch(() => undefined);
+        return typeof value === "string" ? value : undefined;
+      }, 8);
+      return seen === `${marker}/${marker}/${marker}|//` ? undefined : `${url} saw ${seen ?? "no complete parent and child"}`;
+    };
+    try {
+      const wrong = [await check(page.target.url, "A", false)];
+      const popup = await page.evaluate(`(() => {
+        const child = window.open('', '_blank');
+        if (!child) return 'blocked';
+        try {
+          const doc = child.document;
+          doc.open(); doc.write('<html><body>popup</body></html>'); doc.close();
+          const root = doc.documentElement;
+          return [root.dataset.testBoost||'',child.getComputedStyle(root).getPropertyValue('--test-boost').trim()].join('/');
+        } finally { child.close(); }
+      })()`);
+      if (popup !== "A/A") wrong.push(`opener-written popup saw ${String(popup)}`);
+      // Blink inserts a new root without a browser commit in both cases.
+      const replacement = async (label: string): Promise<string | undefined> => {
+        const seen = await waitFor(async () => {
+          const value = await page.evaluate(`document.readyState==='complete' && document.body?.id===${JSON.stringify(label)} &&
+            [document.documentElement.dataset.testBoost||'',getComputedStyle(document.documentElement).getPropertyValue('--test-boost').trim()].join('/')`).catch(() => undefined);
+          return typeof value === "string" ? value : undefined;
+        }, 8);
+        return seen === "A/A" ? undefined : `${label} saw ${seen ?? "no replacement document"}`;
+      };
+      await page.evaluate("document.open(); document.write('<html><body id=rewrite>x</body></html>'); document.close(); true");
+      wrong.push(await replacement("rewrite"));
+      await page.evaluate(`location.href="javascript:'<html><body id=javascript>x</body></html>'"; true`);
+      wrong.push(await replacement("javascript"));
+      const redirected = `${other}/boost?redirected`;
+      await page.send("Page.navigate", { url: `${site.url}/go?to=${encodeURIComponent(redirected)}` });
+      wrong.push(await check(redirected, "B", false), await check(`${site.url}/boost?opaque`, "A"), await check(`${site.url}/boost?again`, "A"));
+      await configure(false);
+      wrong.push(await check(`${site.url}/boost?again`, "A", false), await check(`${site.url}/boost?removed`, ""));
+      return wrong.filter(Boolean).join("; ") || undefined;
+    } finally { page.close(); owner.close(); }
   }));
 } };
 
@@ -3001,7 +3068,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, playwrightTools, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
+export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, agentPages, developerTools, playwrightTools, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, pageRequests, forms, boosts, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {
