@@ -52,10 +52,10 @@ describe("a client's own tabs", () => {
     expect(sent("Target.setAutoAttach")).toEqual([]);
   });
 
-  test("incognito tabs share a session of the client's own, which ends with the last of them", async () => {
+  test("headless incognito tabs share a session of the client's own, which ends with the last of them", async () => {
     const { proxy, client, sent } = setUp();
     const [agent, other] = [client(), client()];
-    const openPrivate = async (asker: Asker): Promise<string> => { proxy.placeNext(asker, { incognito: true }); return await open(asker); };
+    const openPrivate = async (asker: Asker): Promise<string> => { proxy.placeNext(asker, { incognito: true, headless: true }); return await open(asker); };
     const [first, second] = [await openPrivate(agent), await openPrivate(agent)];
     expect(sent("Emulation.setDeviceMetricsOverride").map(({ sessionId }) => sessionId)).toEqual([`session-${first}`, `session-${second}`]);
     // Playwright only takes pages.
@@ -105,7 +105,7 @@ describe("a client's own tabs", () => {
   test("a pop-up of a private tab that's gone opens nowhere, and least of all in the profile", async () => {
     const { proxy, client, sent } = setUp();
     const agent = client();
-    proxy.placeNext(agent, { incognito: true });
+    proxy.placeNext(agent, { incognito: true, headless: true });
     const tab = await open(agent);
     await agent.ask("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, `session-${tab}`);
     proxy.fromBrowser({ method: "Page.windowOpen", params: { url: "https://example.com/", userGesture: true }, sessionId: `session-${tab}` });
@@ -117,7 +117,7 @@ describe("a client's own tabs", () => {
   test("a private session ends with its last tab, also when that one is taken away or another is just opening", async () => {
     const { browser, proxy, client, sent } = setUp();
     const agent = client();
-    const openPrivate = async (): Promise<string> => { proxy.placeNext(agent, { incognito: true }); return await open(agent); };
+    const openPrivate = async (): Promise<string> => { proxy.placeNext(agent, { incognito: true, headless: true }); return await open(agent); };
     const taken = await openPrivate();
     proxy.fromBrowser({ method: "Target.targetInfoChanged", params: { targetInfo: { targetId: taken, type: "other", url: "chrome://settings/" } } });
     await Bun.sleep(10);
@@ -127,6 +127,48 @@ describe("a client's own tabs", () => {
     await open(agent);
     await Bun.sleep(10);
     expect(sent("Target.disposeBrowserContext").map(({ params }) => params)).toEqual([{ browserContextId: "private1" }, { browserContextId: "private2" }]);
+  });
+
+  test("incognito opens one window for the client, and its tabs and pop-ups stay in it until the last one closes", async () => {
+    const { browser, proxy, client, sent } = setUp();
+    const agent = client();
+    browser.results["Browser.getWindowForTarget"] = { windowId: 12 };
+    proxy.placeNext(agent, { incognito: true });
+    const tab = await open(agent);
+    await agent.ask("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 }, `session-${tab}`);
+    proxy.fromBrowser({ method: "Page.windowOpen", params: { url: "https://example.com/", userGesture: true }, sessionId: `session-${tab}` });
+    await Bun.sleep(1000);
+    proxy.placeNext(agent, { incognito: true });
+    await open(agent);
+    const incognito = { url: "about:blank", background: true, incognito: true };
+    const inWindow = { ...incognito, newWindow: false, windowId: 12 };
+    expect(sent("Target.createTarget").map(({ params }) => params)).toEqual([{ ...incognito, newWindow: true }, inWindow, inWindow]);
+    for (const targetId of [...browser.targets.keys()].filter((id) => id !== "yours")) await agent.ask("Target.closeTarget", { targetId });
+    proxy.placeNext(agent, { incognito: true });
+    await open(agent);
+    expect(sent("Target.createTarget").at(-1)?.params).toEqual({ ...incognito, newWindow: true });
+    expect(sent("Target.createBrowserContext")).toEqual([]);
+  });
+
+  test("an engine that would leave out incognito isn't asked for a window, and one that refuses it says what helps", async () => {
+    const openOn = async (refuses: string): Promise<{ readonly said: string; readonly received: readonly string[] }> => {
+      const received: string[] = [];
+      const old = createTabProxy((message) => {
+        const method = String(message.method);
+        received.push(method);
+        old.fromBrowser(method === refuses ? { id: message.id, error: method === "Target.createTarget" ? { code: -32602, message: "incognito needs a windowId" } : { code: -32601, message: "wasn't found" } } : { id: message.id, result: {} });
+        return true;
+      });
+      const answers: Json[] = [];
+      const agent: Client = { send: (message) => { answers.push(message); } };
+      old.placeNext(agent, { incognito: true });
+      await old.fromClient(agent, { id: 1, method: "Target.createTarget", params: { url: "about:blank" } });
+      return { said: refused(answers[0] ?? {}), received };
+    };
+    const without = await openOn("Target.getArcModWindows");
+    expect(without.said).toContain("Add headless");
+    expect(without.received).not.toContain("Target.createTarget");
+    expect((await openOn("Target.createTarget")).said).toContain("Add headless");
   });
 
   test("an ArcMod that can't list windows says so", async () => {

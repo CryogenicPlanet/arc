@@ -50,8 +50,10 @@ arcmod mcp      ─┘                       └ tools/tab-proxy.ts    ┘
   incognito windows are on the list, marked, because the user wanted to be able to use one. It takes `--incognito` and
   `--window` together, so that nobody ends up in one by its name alone. A tab there shares that
   window's logins, but the tabs already in it can't be seen. An allowed agent can use every profile that's in use, with its logins.
-- **Incognito** is a session of the agent's own (`Target.createBrowserContext`), not an incognito window of ArcMod's. Its
-  tabs are hidden targets without a window, because Chromium would draw a bare window for them. It ends with its last tab.
+- **Incognito** opens a window of ArcMod's for the agent, because the user wants to see it. Chromium keeps one incognito
+  session for each profile, so the window shares the logins of the person's own ones. With `--headless` it's a session of
+  the agent's own (`Target.createBrowserContext`) that ends with its last tab. Those tabs are hidden targets, because
+  Chromium would draw a bare window for them.
 - **Uploads** come from the folder the agent's process is in, which macOS tells, not from the folder of the command, which
   the agent could change.
 - **When ArcMod quits or a tab is closed** in the middle of a command, the command ends within a few seconds, says which
