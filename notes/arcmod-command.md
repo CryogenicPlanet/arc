@@ -152,6 +152,8 @@ in `ArcMod.app/Contents/Helpers/arcmod` has 5 MB, or 2 MB in the download, and n
   reads a page, finds an element and checks that a click would arrive, is a script that runs in the page. The build takes
   that script out of `playwright-core` unchanged and fails if it isn't where it was. Our driver finds the frames, waits,
   and sends mouse and key events over the tab proxy.
+- **scriptc would leave two helpers running** for ten minutes after a build, with sockets in `/tmp/scriptc-501`. The build
+  switches both off. That takes no longer, and the program is the same to the byte.
 - **scriptc is young.** In the whole program, `const [only, another] = map.values()` threw when the map had one entry,
   and the same code in a smaller program didn't. So the live checks run the program that's in the app. A build with
   `--optimization dev` in place of `--strip`, started with `SCRIPTC_CONVERSION_TRACE=1`, names the line.

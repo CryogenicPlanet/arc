@@ -218,6 +218,12 @@ describe("a session", () => {
   cpSync(process.execPath, app);
   afterAll(async () => { for (const child of running) child.kill("SIGKILL"); await Bun.sleep(600); rmSync(scratch, { recursive: true, force: true }); });
 
+  // An update from source builds it too, and has to leave nothing behind.
+  test("its compiler leaves nothing running", () => {
+    const helpers = join(import.meta.dir, "../node_modules/@scriptc/");
+    expect(Bun.spawnSync(["ps", "-axo", "command="]).stdout.toString().split("\n").filter((line) => line.startsWith(helpers))).toEqual([]);
+  });
+
   const support = (home: string): string => join(scratch, home, "Library/Application Support/ArcModValidation");
   const browser = async (home: string): Promise<void> => {
     const kind = /-(?:off|cancels|windowless)$/.exec(home)?.[0] ?? "";

@@ -23,8 +23,10 @@ const importedBy = (files: readonly string[], from: string, seen: ReadonlySet<st
 };
 export const arcmodSources = (from = root): readonly string[] => [...importedBy([join(native, "main.ts")], from), system, manifest, join(native, "parts.d.ts"), "tools/page-kit.js"];
 
+// Unless told otherwise, scriptc leaves two helpers running for ten minutes, to be faster the next time.
+const noHelpers = { SCRIPTC_CHECKER_SERVER: "0", SCRIPTC_CODEGEN_SERVER: "0" };
 const run = (command: readonly string[], cwd: string): string => {
-  const result = Bun.spawnSync([...command], { cwd, env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: process.env.HOME, TMPDIR: tmpdir() }, stdout: "pipe", stderr: "pipe" });
+  const result = Bun.spawnSync([...command], { cwd, env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: process.env.HOME, TMPDIR: tmpdir(), ...noHelpers }, stdout: "pipe", stderr: "pipe" });
   if (!result.success) throw new Error(`${command.join(" ")}\n${result.stdout.toString()}${result.stderr.toString()}`);
   return `${result.stdout.toString()}${result.stderr.toString()}`;
 };
