@@ -181,16 +181,15 @@ test("which agent a command belongs to", () => {
   expect(new Set([owner, { ...owner, conversation: "x" }, { ...owner, id: 13 }, { ...owner, app: "test" }, { ...owner, isServer: true }].map(sessionKey)).size).toBe(5);
 });
 
-// The command of this repository, and the program that ArcMod has in it, with the same stand-in browser and pages.
-describe.each(["repository", "program"])("a session, %s", (kind) => {
+// The program that ArcMod has in it, with a stand-in browser and pages.
+describe("a session", () => {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "arcmod-command-test-")));
-  const start = join(import.meta.dir, "arcmod.sh");
   const bundle = join(scratch, "ArcMod for tests.app");
-  const command = kind === "program" ? [join(bundle, "Contents/Helpers/arcmod")] : [start, process.execPath, "--validation", "--stand-in"];
+  const program = join(bundle, "Contents/Helpers/arcmod");
+  const command = [program];
   const identify = (folder: string, bundleId: string): void => { writeFileSync(join(folder, "Contents/Info.plist"), `<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${bundleId}</string></dict></plist>`); };
   beforeAll(() => {
-    if (kind !== "program") return;
-    buildArcmod(command[0] ?? "", { withStandIn: true });
+    buildArcmod(program, { withStandIn: true });
     identify(bundle, sessionIdentity(true).bundleId);
   }, 60_000);
   const running: Bun.Subprocess[] = [];
@@ -368,8 +367,7 @@ describe.each(["repository", "program"])("a session, %s", (kind) => {
     expect(seen("linked")).toMatchObject({ connections: 0 });
   }, 30_000);
 
-  if (kind === "program") test("the program in ArcMod takes no other home folder, and works only inside an ArcMod", async () => {
-    const [program = ""] = command;
+  test("the program in ArcMod takes no other home folder, and works only inside an ArcMod", async () => {
     await browser("elsewhere");
     symlinkSync(support("elsewhere"), join(dirname(support("elsewhere")), "ArcModAgent-unit"));
     const env = { ...process.env, HOME: join(scratch, "elsewhere"), ARCMOD_TEST_HOME: join(scratch, "elsewhere") };
@@ -398,8 +396,7 @@ describe.each(["repository", "program"])("a session, %s", (kind) => {
     }
   }, 60_000);
 
-  if (kind === "program") test("an update of ArcMod replaces the holder, but not while it's connected", async () => {
-    const [program = ""] = command;
+  test("an update of ArcMod replaces the holder, but not while it's connected", async () => {
     const update = (): void => { cpSync(program, `${program}.new`); renameSync(`${program}.new`, program); };
     await browser("updated");
     const shown = running.at(-1);
@@ -458,8 +455,7 @@ describe.each(["repository", "program"])("a session, %s", (kind) => {
     expect(isRecord(sent) ? sent.given : undefined).toEqual({ url: "https://a.example", read: true });
   }, 30_000);
 
-  if (kind === "program") test("an MCP server from before an update starts a holder that stays", async () => {
-    const [program = ""] = command;
+  test("an MCP server from before an update starts a holder that stays", async () => {
     await browser("mcp-updated");
     const { child, ask } = mcpServer("mcp-updated");
     await ask("initialize", { protocolVersion: "2025-06-18" });
@@ -469,10 +465,4 @@ describe.each(["repository", "program"])("a session, %s", (kind) => {
     expect(seen("mcp-updated")).toMatchObject({ connections: 1 });
     child.kill("SIGKILL");
   }, 30_000);
-
-  if (kind === "repository") test("without the shell script it does nothing", () => {
-    const plain = Bun.spawnSync([process.execPath, join(import.meta.dir, "arcmod-bun.ts"), "tabs"], { cwd: scratch });
-    expect(plain.exitCode).toBe(1);
-    expect(plain.stderr.toString()).toContain("arcmod.sh");
-  });
 });

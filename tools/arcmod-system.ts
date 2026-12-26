@@ -1,5 +1,4 @@
-// What the arcmod command needs from outside its own code. Two programs supply it: the one inside ArcMod
-// (tools/arcmod-native/main.ts) and this repository's, on Bun (tools/arcmod-bun.ts).
+// What the arcmod command needs from outside its own code. tools/arcmod-native/main.ts supplies it.
 import type { SessionIdentity } from "./agent-session";
 import type { Pages, PagesOptions } from "./arcmod-pages";
 

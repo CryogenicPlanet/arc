@@ -120,8 +120,8 @@ int main(int argc, char **argv) {
 		[Files() createDirectoryAtPath:at(copy, @"skills/arcmod") withIntermediateDirectories:YES attributes:nil error:NULL];
 		symlink(at(copy, @"skills/arcmod").fileSystemRepresentation, placed.fileSystemRepresentation);
 		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillTaken && ArcModUnlinkSkill(@[agent], @[placed]) == ArcModSkillRemoved && [Link(placed) isEqualToString:at(copy, @"skills/arcmod")], "another skill called arcmod was touched");
-		[Files() createDirectoryAtPath:at(copy, @"tools") withIntermediateDirectories:YES attributes:nil error:NULL];
-		Write(at(copy, @"tools/arcmod.sh"), @"");
+		[Files() createDirectoryAtPath:at(copy, @"mods/hello") withIntermediateDirectories:YES attributes:nil error:NULL];
+		Write(at(copy, @"mods/hello/ArcMod.m"), @"");
 		Require(ArcModLinkSkill(skill, @[agent], @[placed]) == ArcModSkillLinked && [Link(placed) isEqualToString:skill], "the skill linked by hand isn't replaced");
 		unlink(placed.fileSystemRepresentation);
 		[Files() createDirectoryAtPath:placed withIntermediateDirectories:NO attributes:nil error:NULL];

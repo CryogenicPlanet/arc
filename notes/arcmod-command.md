@@ -74,7 +74,6 @@ in `ArcMod.app/Contents/Helpers/arcmod` has 5 MB, or 2 MB in the download, and n
 - **[scriptc](https://scriptc.dev) compiles it** from the same TypeScript. There's no JavaScript engine in it, so
   nothing it reads can become code of its own. What scriptc has no functions for is in `tools/arcmod-native/system.c`:
   who's at the other end of a socket, a lock, ArcMod's setting, and the user's folders as the account has them.
-  `tools/arcmod-bun.ts` does the same on Bun, for this repository's `tools/arcmod.sh`.
 - **`tools/page-driver.ts` replaces Playwright.** scriptc can't compile Playwright. But the hard part of Playwright, how it
   reads a page, finds an element and checks that a click would arrive, is a script that runs in the page. The build takes
   that script out of `playwright-core` unchanged and fails if it isn't where it was. Our driver finds the frames, waits,
@@ -129,7 +128,6 @@ moving and disabled elements, slow pages, dialogs, uploads):
   those that say they're for one while the page shows it. A script can still read them, and a page can write a password
   somewhere else.
 - Codex's sandbox may stop commands from reaching the socket. Not tried. The MCP server runs outside the sandbox.
-- After `git pull`, a holder that `tools/arcmod.sh` started keeps the old code until its session ends.
 - A program that runs detached (`nohup … &`, then the shell ends) has no agent above it, and is refused.
 
 ## Tested

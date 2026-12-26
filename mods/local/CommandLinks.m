@@ -138,7 +138,7 @@ static BOOL IsOurSkill(NSString *path) {
 	NSString *link = LinkAt(path);
 	if ([link hasSuffix:@".app/Contents/Resources/skills/arcmod"]) return YES;
 	return link.isAbsolutePath && [link hasSuffix:@"/skills/arcmod"]
-		&& IsThere([link.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"tools/arcmod.sh"]);
+		&& IsThere([link.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"mods/hello/ArcMod.m"]);
 }
 
 BOOL ArcModHasAgent(NSArray<NSString *> *signs) {

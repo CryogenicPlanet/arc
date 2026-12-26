@@ -303,8 +303,6 @@ If you prefer MCP, register the same commands as a server and turn the skill off
 codex mcp add arcmod -- arcmod mcp
 ```
 
-From this repository, `tools/arcmod.sh "$(which bun)"` is the same command on Bun.
-
 ArcMod asks **Allow remote debugging?** the first time an agent opens a page, once per agent session. A small process
 holds that connection until the agent ends, then closes its tabs. Only programs that the agent itself started can use it, which includes scripts of a project that it runs.
 Everything [above](#playwright-in-the-arcmod-you-already-have-open) about what an agent can and can't reach, and the

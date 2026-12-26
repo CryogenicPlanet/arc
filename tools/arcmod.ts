@@ -2,8 +2,7 @@
 //   arcmod open example.com --read
 //   arcmod do 'fill a5 Ada' 'click a7'
 //   arcmod mcp                             the same over MCP, on stdin and stdout
-// ArcMod has it as a program of its own (tools/arcmod-native/main.ts), and tools/arcmod.sh starts the one in this
-// repository. notes/arcmod-command.md explains the design.
+// ArcMod has it as a program of its own (tools/arcmod-native/main.ts). notes/arcmod-command.md explains the design.
 import { spawn, spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";

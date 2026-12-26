@@ -26,7 +26,7 @@ const repo = join(import.meta.dir, "..");
 // The version in bun.lock, by its own path: a project's node_modules or .npmrc can't put another one in its place.
 const playwright = join(repo, "node_modules/@playwright/mcp/cli.js");
 // Keeps Bun from reading bunfig.toml, .env and tsconfig.json in the folder it starts in.
-export const isolated = ["--config=/dev/null", "--no-env-file", `--tsconfig-override=${join(repo, "tsconfig.json")}`];
+const isolated = ["--config=/dev/null", "--no-env-file", `--tsconfig-override=${join(repo, "tsconfig.json")}`];
 const answerWithin = 120_000;
 
 // Lines of a stream, whole ones only.
