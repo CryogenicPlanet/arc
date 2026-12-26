@@ -2728,23 +2728,25 @@ type Area = { readonly x: number; readonly y: number; readonly width: number; re
 const middle = (area: Area): readonly [number, number] => [area.x + area.width / 2, area.y + area.height / 2];
 const described = (area: Area): string => `${area.width}x${area.height} at ${area.x},${area.y}`;
 const holds = (outer: Area, inner: Area): boolean => inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height;
-const windowDialogs: Group = { name: "window dialogs", run: async (_site, report) => {
-  const begun = await startWithRemoteDebugging().catch((error: unknown) => String(error));
+const windowDialogs: Group = { name: "window dialogs", run: async (site, report) => {
+  const begin = async (): Promise<readonly string[] | string | undefined> => await startWithRemoteDebugging().catch((error: unknown) => String(error));
+  const session = { begun: await begin() };
   const screens = ((await probe({ do: "screens" }))?.screens ?? []) as readonly Area[];
   const dialog = async (): Promise<Window | undefined> => (await windows()).find((window) => window.title === remoteDebuggingTitle);
-  const browser = async (): Promise<Window | undefined> => (await windows()).find((window) => window.class === "Arc.BrowserWindow");
+  const browser = async (kind = "Arc.BrowserWindow"): Promise<Window | undefined> => (await windows()).find((window) => window.class === kind);
   const place = async (area: Area): Promise<unknown> => await probe({ do: "place", window: "Arc.BrowserWindow", ...area });
   // Asks to connect, and waits for the question to appear.
   const ask = async (): Promise<WebSocket | string> => {
-    if (!Array.isArray(begun)) return typeof begun === "string" ? begun : "no DevToolsActivePort was written";
+    const { begun } = session;
+    if (begun === undefined || typeof begun === "string") return begun ?? "no DevToolsActivePort was written";
     const socket = new WebSocket(`ws://127.0.0.1:${begun[0]}${begun[1]}`);
     if (await waitFor(dialog, 8) !== undefined) { await Bun.sleep(500); return socket; }
     socket.close();
     return "the question never appeared";
   };
   // What's wrong with where the dialog is now. `apart`: how far its middle may be from the window's.
-  const misplaced = async (apart: number | undefined): Promise<string | undefined> => {
-    const [shown, owner] = [await dialog(), await browser()];
+  const misplaced = async (apart: number | undefined, kind?: string): Promise<string | undefined> => {
+    const [shown, owner] = [await dialog(), await browser(kind)];
     if (shown === undefined) return "the question is gone";
     const at = `the dialog is ${described(shown)}, the window ${owner === undefined ? "gone" : described(owner)}`;
     if (!screens.some((screen) => holds(screen, shown))) return `not whole on a screen: ${at}`;
@@ -2752,7 +2754,7 @@ const windowDialogs: Group = { name: "window dialogs", run: async (_site, report
     const [dialogMiddle, ownerMiddle] = [middle(shown), middle(owner)];
     return Math.hypot(dialogMiddle[0] - ownerMiddle[0], dialogMiddle[1] - ownerMiddle[1]) <= apart ? undefined : `not over its window: ${at}`;
   };
-  const settled = async (apart: number | undefined): Promise<string | undefined> => await waitFor(async () => await misplaced(apart) === undefined ? true : undefined, 3) === undefined ? await misplaced(apart) : undefined;
+  const settled = async (apart: number | undefined, kind?: string): Promise<string | undefined> => await waitFor(async () => await misplaced(apart, kind) === undefined ? true : undefined, 3) === undefined ? await misplaced(apart, kind) : undefined;
   const close = async (socket: WebSocket | string): Promise<void> => { if (typeof socket !== "string") { await answerRemoteDebugging("Cancel"); socket.close(); } };
   const screen = screens[0] ?? { x: 0, y: 0, width: 1440, height: 800 };
   const [large, moved] = [{ x: screen.x + 300, y: screen.y + 60, width: 1000, height: 700 }, { x: screen.x + 120, y: screen.y + 20, width: 1000, height: 700 }];
@@ -2834,6 +2836,43 @@ const windowDialogs: Group = { name: "window dialogs", run: async (_site, report
     const kept = await dialog() !== undefined;
     socket.close();
     return kept ? "the dialog is still there: it stayed after its window closed, or belongs to the other one" : first === "refused" ? undefined : `the dialog is gone, and the connection got ${first}`;
+  }));
+
+  // Chrome only looks for an ordinary window to ask in, and takes having none for a no. In Arc that's nothing unusual.
+  session.begun = await begin();
+  const shown = async (): Promise<string> => (await windows()).map((window) => window.class).filter((kind) => kind.startsWith("Arc.")).join(", ");
+  const closeEvery = async (): Promise<boolean> => await waitFor(async () => {
+    for (const kind of ["Arc.BrowserWindow", "Arc.LittleBrowserWindow"]) if (await browser(kind) !== undefined) await probe({ do: "send", window: kind, command: "performClose:" });
+    await Bun.sleep(500);
+    return await shown() === "" ? true : undefined;
+  }, 12) === true;
+  const only: readonly (readonly [string, string, () => Promise<unknown>])[] = [
+    ["only an incognito window", "Arc.BrowserWindow", async () => { await tell("make new window with properties {incognito:true}"); }],
+    ["only a Little Arc", "Arc.LittleBrowserWindow", async () => { openFromOutside(`${site.url}/next?little`); }],
+    ["no window at all", "", async () => undefined],
+  ];
+  for (const [what, kind, open] of only) report(await watch(`with ${what} open, an agent is asked about, and only Allow lets it in`, async () => {
+    if (!await closeEvery()) return `these windows didn't close: ${await shown()}`;
+    await open();
+    await Bun.sleep(1500);
+    if (await shown() !== kind) return `these windows are open: ${await shown() || "none"}`;
+    if (what.includes("incognito") && await tell("tell front window to get incognito") !== "true") return "the window isn't incognito";
+    for (const button of ["Cancel", "Allow"] as const) {
+      const socket = await ask();
+      if (typeof socket === "string") return `${button}: ${socket}`;
+      const answer = new Promise<string>((resolve) => {
+        socket.onmessage = (message) => { resolve(String(message.data).includes("targetInfos") ? "Allow" : `an answer without tabs: ${String(message.data).slice(0, 120)}`); };
+        socket.onclose = () => { resolve("Cancel"); };
+        socket.onopen = () => { socket.send(JSON.stringify({ id: 1, method: "Target.getTargets" })); };
+      });
+      // Over a Little Arc it stands by itself, as it does without a window.
+      const wrong = await settled(kind === "Arc.BrowserWindow" ? 2 : undefined, kind) ?? await answerRemoteDebugging(button);
+      const got = await Promise.race([answer, Bun.sleep(5000).then(() => "nothing")]);
+      socket.close();
+      if (wrong !== undefined) { await answerRemoteDebugging("Cancel", 0.5); return wrong; }
+      if (got !== button) return `after ${button}, the agent got ${got === "Cancel" ? "refused" : got}`;
+    }
+    return undefined;
   }));
   await start();
 } };
