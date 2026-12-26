@@ -10,6 +10,8 @@ typedef NS_ENUM(NSInteger, ArcModCommandState) {
 	ArcModCommandOther,         // `place` is another ArcMod, which has the links
 	ArcModCommandNeedsPassword, // to put it in `place` or, with the switch off, to remove it from there
 	ArcModCommandTaken,         // `place` is another program called arcmod
+	ArcModCommandStuck,         // `place` is an ArcMod's command in a folder that ArcMod can't change. It leads
+	                            // to something else or, with the switch off, is still there
 	ArcModCommandRemoved,
 };
 typedef struct {

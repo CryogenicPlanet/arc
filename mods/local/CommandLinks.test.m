@@ -48,7 +48,7 @@ static NSString *Runs(NSString *name, NSArray<NSString *> *shellFolders, NSStrin
 }
 
 typedef NS_ENUM(NSInteger, Before) { BeforeNothing, BeforeRight, BeforeRightAlone, BeforeDead, BeforeByHand, BeforeOtherArcMod, BeforeOtherArcmod, BeforeOtherArc, BeforeCount };
-// Every combination of what's in three folders, which of the first two can be changed, where the shell looks, and which
+// Every combination of what's in three folders, which of them can be changed, where the shell looks, and which
 // ArcMod it is. In each: a launch, another one, the password, off, a launch with it off, and the password again.
 static void TryAll(NSString *root, NSString *living) {
 	NSString *byHand = @"#!/bin/sh\nexec /Users/someone/arc/tools/arcmod.sh /Users/someone/.bun/bin/bun \"$@\"\n";
@@ -58,11 +58,11 @@ static void TryAll(NSString *root, NSString *living) {
 		NSString *base = [root stringByAppendingPathComponent:[NSString stringWithFormat:@"all %zu", kinds]];
 		NSArray<NSString *> *folders = [base stringsByAppendingPaths:@[@"0", @"1", @"2"]];
 		const Before three[] = { kinds % BeforeCount, kinds / BeforeCount % BeforeCount, kinds / BeforeCount / BeforeCount }, *before = three;
-		for (NSUInteger rest = 0; rest < 4 * programs.count * shells.count; rest++) {
-			NSString *program = programs[rest / 4 % programs.count], *own = @"-";
+		for (NSUInteger rest = 0; rest < 8 * programs.count * shells.count; rest++) {
+			NSString *program = programs[rest / 8 % programs.count], *own = @"-";
 			NSArray<NSString *> *shell = @[];
-			for (NSNumber *index in shells[rest / 4 / programs.count]) shell = [shell arrayByAddingObject:[base stringByAppendingPathComponent:index.stringValue]];
-			BOOL mayTake = program == programs[1], open[] = { !(rest & 1), !(rest & 2), YES }, *canChange = open;
+			for (NSNumber *index in shells[rest / 8 / programs.count]) shell = [shell arrayByAddingObject:[base stringByAppendingPathComponent:index.stringValue]];
+			BOOL mayTake = program == programs[1], open[] = { !(rest & 1), !(rest & 2), !(rest & 4) }, *canChange = open;
 			[Files() removeItemAtPath:base error:NULL];
 			for (int i = 0; i < 3; i++) {
 				[Files() createDirectoryAtPath:folders[i] withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -73,13 +73,13 @@ static void TryAll(NSString *root, NSString *living) {
 				if (before[i] == BeforeOtherArc) Write(Arc(folders[i]), @"theirs");
 				else if (before[i] != BeforeNothing && before[i] != BeforeRightAlone) symlink("arcmod", Arc(folders[i]).fileSystemRepresentation);
 			}
-			void (^lock)(BOOL) = ^(BOOL locked) { for (int i = 0; i < 2; i++) chmod(folders[i].fileSystemRepresentation, locked && !canChange[i] ? 0555 : 0755); };
+			void (^lock)(BOOL) = ^(BOOL locked) { for (int i = 0; i < 3; i++) chmod(folders[i].fileSystemRepresentation, locked && !canChange[i] ? 0555 : 0755); };
 			NSString *start = All(folders);
 			__block int asked = 0;
 			__block NSArray<NSString *> *said = nil;
 			ArcModCommandLinks (^update)(BOOL, BOOL) = ^(BOOL on, BOOL isClick) { asked = 0; return ArcModUpdateLinks(on, isClick, program, folders, said, ^{ asked++; return said = shell; }); };
 			void (^must)(BOOL, NSString *, ArcModCommandLinks) = ^(BOOL good, NSString *what, ArcModCommandLinks links) {
-				if (!good) Require(NO, [NSString stringWithFormat:@"%@\n  before: %@\n  now: %@\n  can change: %d %d, the shell looks in %@, %@\n  state %ld %@", what, start, All(folders), canChange[0], canChange[1], shell, program, (long)links.state, links.place].UTF8String);
+				if (!good) Require(NO, [NSString stringWithFormat:@"%@\n  before: %@\n  now: %@\n  can change: %d %d %d, the shell looks in %@, %@\n  state %ld %@", what, start, All(folders), canChange[0], canChange[1], canChange[2], shell, program, (long)links.state, links.place].UTF8String);
 			};
 			// What's never ArcMod's to touch.
 			void (^stays)(ArcModCommandLinks) = ^(ArcModCommandLinks links) {
@@ -88,6 +88,22 @@ static void TryAll(NSString *root, NSString *living) {
 					if (before[i] == BeforeOtherArc) must([At(Arc(folders[i])) isEqualToString:@"theirs"], @"another arc was touched", links);
 					if (!shell.count && (before[i] == BeforeNothing || before[i] == BeforeRightAlone)) must(!Link(Arc(folders[i])), @"it makes arc without knowing whether another program has the name", links);
 				}
+			};
+			BOOL (^isStuck)(ArcModCommandLinks) = ^(ArcModCommandLinks links) {
+				for (int i = 1; i < 3; i++) if ([links.place isEqualToString:Arcmod(folders[i])]) return (BOOL)!canChange[i];
+				return NO;
+			};
+			// With the switch off: what's still a command of ours in a folder that can't be changed.
+			void (^isOff)(ArcModCommandLinks) = ^(ArcModCommandLinks links) {
+				ArcModCommandState state = ArcModCommandRemoved;
+				NSString *place = nil;
+				for (int i = 2; i >= 0; i--) {
+					NSString *there = At(Arcmod(folders[i]));
+					if (canChange[i] || !([there isEqualToString:program] || [there isEqualToString:byHand] || (mayTake && [there isEqualToString:living]))) continue;
+					state = i ? ArcModCommandStuck : ArcModCommandNeedsPassword;
+					place = i ? Arcmod(folders[i]) : folders[i];
+				}
+				must(links.state == state && (links.place == place || [links.place isEqualToString:place]), @"with the switch off, it doesn't say what's left", links);
 			};
 			void (^isTrue)(ArcModCommandLinks) = ^(ArcModCommandLinks links) {
 				BOOL runs = [Runs(@"arcmod", shell, program) isEqualToString:program], other = NO, elsewhere = NO;
@@ -101,7 +117,7 @@ static void TryAll(NSString *root, NSString *living) {
 				if (state == ArcModCommandLinked) return must(runs && [Runs(@"arc", shell, program) isEqualToString:program], @"it says that both names work", links);
 				if (state == ArcModCommandLinkedOnce) return must(runs && !(shell.count && [Runs(@"arc", shell, program) isEqualToString:program] && !links.place), @"it says that arcmod works and arc doesn't", links);
 				if (state == ArcModCommandHidden) return must(!runs && [Link(Arcmod(links.place)) isEqualToString:program] && ![shell containsObject:links.place] && ![shell containsObject:folders[0]], @"it says that it's where the shell doesn't look", links);
-				if (state == ArcModCommandTaken) return must(elsewhere && !canChange[1] && [links.place isEqualToString:Arcmod(folders[1])], @"it says that another program has the name", links);
+				if (state == ArcModCommandStuck) return must(isStuck(links) && ![Link(links.place) isEqualToString:program] && access(links.place.fileSystemRepresentation, F_OK) == 0, @"it says that one is in the way that only the person can change", links);
 				must(state == ArcModCommandNeedsPassword && [links.place isEqualToString:folders[0]] && !canChange[0] && (!runs || elsewhere), @"it wants a password for nothing, or doesn't know", links);
 			};
 			ArcModCommandLinks (^password)(BOOL, ArcModCommandLinks) = ^(BOOL on, ArcModCommandLinks links) {
@@ -125,9 +141,8 @@ static void TryAll(NSString *root, NSString *living) {
 			lock(YES);
 			// With the switch off, a launch touches nothing, and only asks for the password if a command of ours works there.
 			ArcModCommandLinks links = update(NO, NO);
-			BOOL isLeft = before[0] == BeforeRight || before[0] == BeforeRightAlone || before[0] == BeforeByHand || (before[0] == BeforeOtherArcMod && mayTake);
 			must([All(folders) isEqualToString:start] && !asked, @"a launch with the switch off changes something", links);
-			must(links.state == (isLeft && !canChange[0] ? ArcModCommandNeedsPassword : ArcModCommandRemoved), @"with the switch off, it doesn't say what's left", links);
+			isOff(links);
 			links = update(YES, NO);
 			stays(links); isTrue(links); again(YES, links);
 			if (links.state == ArcModCommandNeedsPassword) { links = password(YES, links); stays(links); isTrue(links); again(YES, links); }
@@ -135,9 +150,9 @@ static void TryAll(NSString *root, NSString *living) {
 			links = update(NO, YES);
 			stays(links);
 			for (int i = 0; i < 3; i++) if (canChange[i] && before[i] != BeforeOtherArcmod) must([At(Arcmod(folders[i])) isEqualToString:own], @"off leaves the command", links);
-			again(NO, links);
-			if (links.state == ArcModCommandNeedsPassword) { links = password(NO, links); stays(links); }
-			must(links.state == ArcModCommandRemoved && ![Link(Arcmod(folders[0])) isEqualToString:program], @"it's off, and still there", links);
+			isOff(links); again(NO, links);
+			if (links.state == ArcModCommandNeedsPassword) { links = password(NO, links); stays(links); isOff(links); }
+			must(links.state != ArcModCommandNeedsPassword && ![Link(Arcmod(folders[0])) isEqualToString:program], @"it's off, and still there", links);
 			lock(NO);
 			[Files() removeItemAtPath:base error:NULL];
 		}
@@ -389,7 +404,7 @@ int main(int argc, char **argv) {
 		Require(ArcModLinkSkill(skill, @[home], @[claude]) == ArcModSkillLinked && [Link(claude) isEqualToString:skills], "another ArcMod takes over the skill");
 		[Files() removeItemAtPath:at(root, @"Fourth.app") error:NULL];
 		Require(ArcModLinkSkill(skill, @[home], @[claude]) == ArcModSkillLinked && [Link(claude) isEqualToString:skill], "a skill of an ArcMod that's gone stays");
-		for (NSNumber *state in @[@(ArcModCommandUnknown), @(ArcModCommandNeedsPassword), @(ArcModCommandTaken), @(ArcModCommandRemoved)])
+		for (NSNumber *state in @[@(ArcModCommandUnknown), @(ArcModCommandNeedsPassword), @(ArcModCommandTaken), @(ArcModCommandStuck), @(ArcModCommandRemoved)])
 			Require(!ArcModCommandWorks((ArcModCommandLinks){ state.integerValue, nil }), "a command that isn't there counts as one");
 		Require(ArcModCommandWorks((ArcModCommandLinks){ ArcModCommandLinked, nil }) && ArcModCommandWorks((ArcModCommandLinks){ ArcModCommandLinkedOnce, nil }), "a command that's there doesn't count");
 		puts("Command links: made, moved and removed, also for the skill, and nothing else touched.");

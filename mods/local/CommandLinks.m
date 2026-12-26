@@ -118,16 +118,21 @@ static BOOL LeadsElsewhere(NSString *folder, NSString *program) {
 	return IsOurs(Command(folder)) && !Leads(folder, program) && access(Command(folder).fileSystemRepresentation, F_OK) == 0;
 }
 
+// Whether, with the switch off, one that this ArcMod would have removed still works.
+static BOOL IsLeft(NSString *folder, NSString *program) {
+	return !CanChange(folder) && (Leads(folder, program) || LeadsElsewhere(folder, program)) && !OtherArcMod(Command(folder), program);
+}
 static ArcModCommandLinks Look(BOOL on, NSString *program, NSArray<NSString *> *folders, NSArray<NSString *> *shellFolders) {
 	NSString *first = folders[0], *seen = nil, *hidden = nil;
 	if (!on) {
-		BOOL isLeft = !CanChange(first) && (Leads(first, program) || LeadsElsewhere(first, program)) && !OtherArcMod(Command(first), program);
-		return isLeft ? (ArcModCommandLinks){ ArcModCommandNeedsPassword, first } : (ArcModCommandLinks){ ArcModCommandRemoved, nil };
+		for (NSString *folder in folders) if (IsLeft(folder, program))
+			return folder == first ? (ArcModCommandLinks){ ArcModCommandNeedsPassword, first } : (ArcModCommandLinks){ ArcModCommandStuck, Command(folder) };
+		return (ArcModCommandLinks){ ArcModCommandRemoved, nil };
 	}
 	ArcModCommandLinks kept = Kept(program, folders, shellFolders);
 	if (kept.state != ArcModCommandUnknown) return kept;
 	for (NSString *folder in folders) if (LeadsElsewhere(folder, program))
-		return CanChange(folder) || folder == first ? (ArcModCommandLinks){ ArcModCommandNeedsPassword, first } : (ArcModCommandLinks){ ArcModCommandTaken, Command(folder) };
+		return CanChange(folder) || folder == first ? (ArcModCommandLinks){ ArcModCommandNeedsPassword, first } : (ArcModCommandLinks){ ArcModCommandStuck, Command(folder) };
 	NSString *otherShort = OtherShort(folders, shellFolders);
 	for (NSString *folder in folders) {
 		if (!Leads(folder, program)) continue;

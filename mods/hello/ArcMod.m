@@ -1700,6 +1700,7 @@ static NSView *ArcModCommandRow(void) {
 	else if (gCommandLinks.state == ArcModCommandHidden) detail = [NSString stringWithFormat:@"It's in %@, but Terminal may not find it there. If so, add that folder to your shell's PATH and check again.", place];
 	else if (gCommandLinks.state == ArcModCommandOther) detail = [NSString stringWithFormat:@"It opens the ArcMod at %@, which was here first.", place];
 	else if (gCommandLinks.state == ArcModCommandTaken) detail = [NSString stringWithFormat:@"Another program at %@ has this name already. ArcMod left it alone.", place];
+	else if (gCommandLinks.state == ArcModCommandStuck) detail = [NSString stringWithFormat:isOn ? @"%@ leads to something else, and ArcMod can't change that folder. Remove it there yourself." : @"It's still at %@, a folder that ArcMod can't change. Remove it there yourself.", place];
 	else if (needsPassword) detail = isOn ? [NSString stringWithFormat:@"ArcMod needs your password to put it in %@.", place] : @"ArcMod needs your password to remove it.";
 	NSSwitch *toggle = ArcModSettingsSwitch(isOn, @selector(setCommand:), !whyNot);
 	toggle.accessibilityLabel = @"arcmod command";
@@ -1939,7 +1940,8 @@ static void ArcModShowSettingsPaneIn(NSToolbar *toolbar) {
 	[NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:ArcModCommandKey];
 	ArcModUpdateCommand(YES, NO);
 }
-- (void)changeCommand:(id)sender { ArcModUpdateCommand(YES, YES); }
+// Check Again never asks for the password. If it's needed, the button becomes Install….
+- (void)changeCommand:(id)sender { ArcModUpdateCommand(YES, gCommandLinks.state == ArcModCommandNeedsPassword); }
 - (void)setSkill:(NSSwitch *)sender {
 	[NSUserDefaults.standardUserDefaults setBool:sender.state == NSControlStateValueOn forKey:sender.identifier];
 	if (ArcModWhyNoLinks()) return;

@@ -169,12 +169,15 @@ in `ArcMod.app/Contents/Helpers/arcmod` has 5 MB, or 2 MB in the download, and n
   in Applications takes it over.
 - **What Settings says comes from three things:** what's in the folders, where the shell last said that it looks, and
   the switch. `ArcModUpdateLinks` first does what needs no password and then only looks, so a restart can't change the
-  answer. The test goes through every combination of what can be in the three folders, whether the first two can be
-  changed and where the shell looks, about 25,000, and compares each answer with what a shell would run.
+  answer. The test goes through every combination of what can be in the three folders, whether each can be changed and
+  where the shell looks, about 50,000, and compares each answer with what a shell would run.
 - **Asking the shell runs the user's start files,** so it's only done the first time, after a click, or if something has
   to be put in place. It's asked as an interactive login shell, as Terminal starts it, because many people set `PATH` in
   `.zshrc`. If that gives no answer in five seconds, it's asked as a login shell alone. tcsh answers neither. ArcMod
-  then uses `/usr/local/bin`, says that Terminal may not find it there, and has a button to check again.
+  then uses `/usr/local/bin`, says that Terminal may not find it there, and has a button to check again. That one never asks for the
+  password.
+- **In the other two folders ArcMod changes only what the user may.** If a command of an ArcMod is stuck there, such as in
+  a Homebrew that belongs to another account, Settings names it and says to remove it by hand, also with the switch off.
 - **Off removes links only on the click.** Later launches leave these places alone, because the person can have put
   something of their own there. A link to the skill in a copy of this repository only goes with that skill's own switch.
 - **The password** is asked by macOS, through `osascript`. Cancel says nothing. Any other error goes to the log, and
@@ -210,6 +213,9 @@ moving and disabled elements, slow pages, dialogs, uploads):
 
 ## Known limits
 
+- Settings can say that the command works although the shell runs an older `arcmod` first, if that one is in a folder
+  outside the three, such as `~/bin`. It can also call the command missing or stuck because of an older one that comes
+  after ours in `PATH`.
 - Programs that the agent starts, such as an install script, count as the agent and can use its tabs. The connection of
   Playwright's MCP server is kept from them. A command that any shell can run can't be.
 - The command doesn't check who answers at the socket. Another program of the same user could answer in the holder's
