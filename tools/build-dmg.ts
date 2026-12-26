@@ -2,13 +2,10 @@
 // Builds a distributable ArcMod DMG (Apple Silicon, ad-hoc signed) without touching /Applications/ArcMod.app.
 //   bun tools/build-dmg.ts [--version v0.1.0] [--engine release|<ArcCore.framework>]
 //                          [--source /Applications/Arc.app] [--out build/ArcMod-arm64.dmg]
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { stagedApp } from "./build-paths";
-import { chromiumBehind } from "./chromium-current";
-import { appChanges, testedTogether } from "./engine-gate";
-import { engineRelease as pinned } from "./fetch-engine";
-import { rehearsalMissing } from "./update-rehearsal/passed";
+import { distributionTag } from "./engine-gate";
 
 const root = join(import.meta.dir, "..");
 
@@ -57,25 +54,8 @@ const sha256File = async (path: string): Promise<string> => {
 const formatBytes = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
 const options = parseArgs(Bun.argv.slice(2));
-const exactTag = Bun.spawnSync(["git", "-C", root, "describe", "--tags", "--exact-match", "--match", "v[0-9]*"], { stderr: "pipe" }).stdout.toString().trim();
-const version = options.version ?? (exactTag || "dev");
-// A release of ArcMod ships the Arc Engine release of the same version, tagged with the Chromium it's built on
-// (ArcMod v0.2.3 ships Arc Engine v0.2.3@159.0.8154.113; resources/engine-release.json pins it), so the two never drift
-// and the tag says what's inside.
-if (options.engine === "release" && version !== "dev") {
-  const engineRelease = JSON.parse(readFileSync(join(root, "resources/engine-release.json"), "utf8")) as { readonly tag?: unknown; readonly chromium?: unknown };
-  // Arc's own layer is kept off the network, so ArcMod's security rests on Chromium updates: never ship an old one.
-  if (typeof engineRelease.chromium !== "string") throw new Error("resources/engine-release.json has no chromium version");
-  const engineTag = `${version}@${engineRelease.chromium}`;
-  if (engineRelease.tag !== engineTag) throw new Error(`ArcMod ${version} would ship Arc Engine ${String(engineRelease.tag)}; release Arc Engine ${engineTag} with it`);
-  // Building this release from source without test results only works if the recorded pair is the one in it.
-  const changes = appChanges(root);
-  if (!testedTogether(pinned, changes)) throw new Error(`resources/engine-release.json doesn't record this engine and these changes to Arc as tested together. Once the live tests have passed with them, set "tested" to ${JSON.stringify({ sha256: pinned.sha256, appChanges: changes })}, commit and tag again`);
-  const missing = rehearsalMissing(root);
-  if (missing !== undefined) throw new Error(missing);
-  const latest = await chromiumBehind(engineRelease.chromium);
-  if (latest) throw new Error(`Arc Engine ${String(engineRelease.tag)} is on Chromium ${engineRelease.chromium}, behind Google's stable ${latest}; bump it first (arc-engine ./sync-chromium.sh ${latest})`);
-}
+// build-mod.ts owns the distribution checks, including when invoked directly.
+const version = options.version ?? (distributionTag(root) || "dev");
 const outPath = options.out ?? join(root, "build/ArcMod-arm64.dmg");
 const dmgStage = join(root, "build/dmg-stage");
 

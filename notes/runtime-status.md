@@ -72,13 +72,13 @@ that fails without it.
   `arcmod-install.sh` or `curl` may still run, nothing named `.ArcMod-*` may be left, and Update has to work again.
 
 - **Building from source needed `--untested`.** The builder asked for live test results, which stay on the Mac that ran
-  them. A checkout of a release now builds without them: `tested` in `resources/engine-release.json` records which engine
-  (its SHA-256) and which app (a hash of everything of ArcMod's own that ends up in it, `appFiles` in
-  `tools/engine-gate.ts`) went through the live tests together, and both have to match. Everything else needs a passing
-  full run on that Mac or `--untested`, and the message says what's missing: another engine, one that was just pinned,
-  `--dist`, a partial run, and app changes that aren't the released ones, so also a checkout of `master` with unreleased
-  commits. A failed run of the released pair stops it too.
-  - Making a release: once the live tests have passed, put the pair in `tested`. `tools/build-dmg.ts` refuses to build a
+  them. A checkout of a release can build the everyday app from the tested pair in `resources/engine-release.json`.
+  Other local installs need a passing full run or `--untested`. A failed run of the released pair stops it too.
+  - Distributions always need local results for the current suite, engine and app, including the synthetic login.
+    The check inventory lives in `resources/live-checks.json`. Update it with any new, renamed or retired checks.
+    Register exceptions for unavailable checks by exact group, name and reason in `tools/live/exceptions.ts`.
+  - Making a release: once the live tests have passed, put the pair in `tested`. `build-mod.ts --dist` (also
+    called by `tools/build-dmg.ts`) requires the matching tag version and pinned engine. It refuses to build a
     versioned release while it's wrong, and prints the right one. It also refuses when an updater changed since both were
     last run for real: `bun tools/update-rehearsal/run.ts` does that in about 20 minutes, with a stand-in for GitHub, and
     records it in `resources/update-rehearsal.json`. An engine that isn't on GitHub yet goes in with `--engine`. So

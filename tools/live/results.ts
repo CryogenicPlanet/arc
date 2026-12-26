@@ -1,16 +1,18 @@
 // The live tests' results, one file for each engine they ran on: build/live-tests/<engine id>.json.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import inventory from "../../resources/live-checks.json";
 import { excuse } from "./known";
+import { exceptions, type Exception } from "./exceptions";
 
 // pass; crash (the browser quit); report (it kept running, but Chromium wrote a crash report); stuck (the app stopped
 // answering); wrong (the visible result isn't right); known (wrong, and listed in known.ts);
 // untested (macOS kept the check from starting, which says nothing about the app: it doesn't fail the run, but is listed).
 export type Outcome = "pass" | "crash" | "report" | "stuck" | "wrong" | "known" | "untested";
 // `answers`: how long the test extension took beyond the waits in its own code, in ms, for each thing it was asked.
-export type Result = { readonly name: string; readonly outcome: Outcome; readonly detail: string; readonly answers?: readonly number[] };
+export type Result = { readonly group?: string; readonly name: string; readonly outcome: Outcome; readonly detail: string; readonly answers?: readonly number[] };
 // `app`: ArcMod's own changes to Arc that the run was made with (ArcModAppChanges in the app).
-type Summary = { readonly complete: boolean; readonly app: string; readonly passed: number; readonly failed: readonly Result[]; readonly known: readonly Result[]; readonly untested: readonly Result[] };
+type Summary = { readonly engine: string; readonly suite: string; readonly passes: readonly Result[]; readonly complete: boolean; readonly app: string; readonly passed: number; readonly failed: readonly Result[]; readonly known: readonly Result[]; readonly untested: readonly Result[] };
 
 const folder = join(import.meta.dir, "../../build/live-tests");
 const fileFor = (place: string, engine: string, part = ""): string => join(place, `${engine}${part}.json`);
@@ -24,11 +26,34 @@ export const extensionAnswers = (results: readonly Result[]): string | undefined
   return `${answers.length} extension answers: median ${answers[Math.floor(answers.length / 2)] ?? 0} ms, slowest ${answers.at(-1) ?? 0} ms, ${answers.filter((ms) => ms > LATE).length} later than ${LATE / 1000} s${late.length === 0 ? "" : ` (${late.map((result) => result.name).join("; ")})`}`;
 };
 
-export const saveResults = (engine: string, app: string, part: string, results: readonly Result[], place = folder): Summary => {
+// Pin the checks separately from the shipped app. Adding a regression check must invalidate an older pass.
+export const liveSuite = (): string => {
+  const hash = new Bun.CryptoHasher("sha256");
+  const inputs = [
+    "../test-google-signin.ts", "../arcmod-fixture.ts", "../browser-connection.ts", "../tab-proxy-server.ts", "../tab-proxy.ts",
+    "../patient-websocket.ts", "../playwright-session.ts", "../running-browser.ts", "../agent-lease.ts", "../build-paths.ts",
+    "../../resources/shortcut-menu-routing.json", "../../resources/shortcut-menu-inventory.json",
+    "../../resources/shortcut-generated-inventory.json", "../../resources/local-shortcut-policy.json",
+  ];
+  for (const file of inputs) hash.update(file).update(readFileSync(join(import.meta.dir, file)));
+  for (const file of readdirSync(import.meta.dir).filter((name) => /\.(ts|m|h|c)$/.test(name) && !name.endsWith(".test.ts")).sort()) {
+    // The inventory, known failures and exceptions are policy applied to the
+    // saved observations at release time. None changes how a check runs.
+    if (file === "known.ts" || file === "exceptions.ts") continue;
+    hash.update(file).update(readFileSync(join(import.meta.dir, file)));
+  }
+  return hash.digest("hex");
+};
+
+// A stopped run cannot leave a previous success in place. Filtered runs have separate files.
+export const beginFullRun = (engine: string, place = folder): void => rmSync(fileFor(place, engine), { force: true });
+
+export const saveResults = (engine: string, app: string, part: string, results: readonly Result[], place = folder, suite = liveSuite()): Summary => {
+  const passes = results.filter((result) => result.outcome === "pass");
   const summary: Summary = {
     complete: part === "",
     app,
-    passed: results.filter((result) => result.outcome === "pass").length,
+    engine, suite, passes, passed: passes.length,
     failed: results.filter((result) => !["pass", "known", "untested"].includes(result.outcome)),
     known: results.filter((result) => result.outcome === "known"),
     untested: results.filter((result) => result.outcome === "untested"),
@@ -38,16 +63,75 @@ export const saveResults = (engine: string, app: string, part: string, results: 
   return summary;
 };
 
+export const missingCoverage = (results: readonly Result[], allowed: readonly Exception[] = exceptions): string | undefined => {
+  const key = (group: string, name: string): string => JSON.stringify([group, name]);
+  const pending = new Map<string, number>();
+  for (const [group, names] of Object.entries(inventory)) {
+    for (const name of names) {
+      const id = key(group, name);
+      pending.set(id, (pending.get(id) ?? 0) + 1);
+    }
+  }
+  const problems: string[] = [];
+  const skipped = new Set<string>();
+  for (const { group, name, reason } of allowed) {
+    const id = key(group, name);
+    if (!reason.trim() || pending.get(id) !== 1 || skipped.has(id)) {
+      problems.push(`invalid release exception for ${id}`);
+      continue;
+    }
+    skipped.add(id);
+  }
+  for (const result of results) {
+    if (!result || typeof result.group !== "string" || typeof result.name !== "string") {
+      problems.push("unnamed result");
+      continue;
+    }
+    const id = key(result.group, result.name);
+    const left = pending.get(id);
+    if (!left) {
+      problems.push(`unexpected or duplicate result ${id}`);
+      continue;
+    }
+    if (result.outcome === "untested" && !skipped.has(id)) problems.push(`untested ${id}`);
+    if (result.outcome === "known" && !excuse({ ...result, outcome: "wrong" })) problems.push(`unrecognized known issue ${id}`);
+    if (left === 1) pending.delete(id);
+    else pending.set(id, left - 1);
+  }
+  for (const [id, count] of pending) {
+    if (!skipped.has(id)) problems.push(`missing result ${id}${count > 1 ? ` (×${count})` : ""}`);
+  }
+  return problems.length ? problems.join("\n") : undefined;
+};
+
 // `failed`: tests failed with this engine and these changes to Arc. Otherwise this Mac has no full run of the two together.
 type LiveTestVerdict = { readonly failed: boolean; readonly why: string };
+
+const releaseVerdict = (engine: string, summary: Partial<Summary>): LiveTestVerdict | undefined => {
+  const refuse = (why: string, failed = false): LiveTestVerdict => ({ failed, why: `engine ${engine} cannot be released: ${why}` });
+  if (!engine || engine === "unknown" || summary.engine !== engine || summary.suite !== liveSuite()) return refuse("engine or live suite does not match");
+  const { passes, failed, known, untested } = summary;
+  if (!Array.isArray(passes) || !passes.length || summary.passed !== passes.length || passes.some((row) => row?.outcome !== "pass") ||
+      !Array.isArray(known) || known.some((row) => row?.outcome !== "known") ||
+      !Array.isArray(untested) || untested.some((row) => row?.outcome !== "untested") ||
+      !Array.isArray(failed) || failed.some((row) => !["crash", "report", "stuck", "wrong"].includes(row?.outcome))) return refuse("incomplete live results");
+  const coverage = missingCoverage([...passes, ...failed, ...known, ...untested]);
+  const failures = failed.filter((row) => !excuse(row)).map((row) => `failed ${JSON.stringify([row.group, row.name])}`);
+  const problems = [coverage, ...failures].filter(Boolean).join("\n");
+  return problems ? refuse(problems, failures.length > 0) : undefined;
+};
+
 // Why this engine, with these changes to Arc, may not go into the everyday ArcMod, or undefined when it passed everything.
 // A patch to Arc can break a tested engine: one kept the last open tab from coming back (2026-12-16).
-export const liveTestVerdict = (engine: string, app: string, place = folder): LiveTestVerdict | undefined => {
+export const liveTestVerdict = (engine: string, app: string, place = folder, dist = false): LiveTestVerdict | undefined => {
   const missing = (why: string): LiveTestVerdict => ({ failed: false, why });
   if (!existsSync(fileFor(place, engine))) return missing(`engine ${engine} hasn't been through all the live tests`);
-  const summary = JSON.parse(readFileSync(fileFor(place, engine), "utf8")) as Partial<Summary>;
-  if (summary.complete !== true || summary.failed === undefined) return missing(`engine ${engine} has no complete live test run`);
+  let summary: Partial<Summary>;
+  try { summary = JSON.parse(readFileSync(fileFor(place, engine), "utf8")); }
+  catch { return missing(`engine ${engine} has unreadable live results`); }
+  if (summary?.complete !== true || !Array.isArray(summary.failed)) return missing(`engine ${engine} has no complete live test run`);
   if (summary.app !== app) return missing(`engine ${engine} was tested with other changes to Arc`);
+  if (dist) return releaseVerdict(engine, summary);
   // Again here, for what was added to known.ts after the run.
   const failed = summary.failed.filter((result) => excuse(result) === undefined);
   return failed.length === 0 ? undefined : { failed: true, why: `engine ${engine} failed ${failed.length} live tests (${failed.slice(0, 3).map((result) => result.name).join("; ")})` };

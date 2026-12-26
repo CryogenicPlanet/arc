@@ -32,11 +32,12 @@ describe("agent build identity", () => {
     expect(parseBuildOptions([]).source).toBe("/Applications/Arc.app");
     expect(parseBuildOptions(["--engine", "/tmp/out/ArcCore.framework"]).engine).toBe("/tmp/out/ArcCore.framework");
     expect(parseBuildOptions([]).engine).toBeUndefined();
-    expect(parseBuildOptions(["--dist", "--version", "v0.1.0"])).toEqual({
+    expect(parseBuildOptions(["--dist", "--engine", "release", "--version", "v0.1.0"])).toEqual({
       source: "/Applications/Arc.app",
       session: sessionIdentity(),
       stageOnly: true,
       dist: true,
+      engine: "release",
       version: "v0.1.0",
     });
   });

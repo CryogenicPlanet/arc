@@ -69,7 +69,7 @@ export interface BuildOptions {
   readonly repository?: string;
 }
 
-export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
+export const parseBuildOptions = (args: readonly string[], releaseTag = ""): BuildOptions => {
   let source = "/Applications/Arc.app";
   let validation = false;
   let preview = false;
@@ -111,6 +111,13 @@ export const parseBuildOptions = (args: readonly string[]): BuildOptions => {
   }
   if (dist && (validation || agent !== undefined || debug)) {
     throw new Error("--dist cannot be combined with --validation, --agent, or --debug");
+  }
+  if (dist) {
+    if (untested) throw new Error("--untested cannot be used for distribution");
+    if (!engine || engine === "arc") throw new Error("--dist requires an explicit Arc Engine, normally --engine release");
+    if (releaseTag && version && version !== releaseTag) throw new Error(`build version ${version} disagrees with tag ${releaseTag}`);
+    version = version ?? (releaseTag || "dev");
+    if (version !== "dev" && engine !== "release") throw new Error("a versioned distribution requires --engine release");
   }
   if (preview && (validation || agent !== undefined || debug || dist)) {
     throw new Error("--preview cannot be combined with --validation, --agent, --debug or --dist");

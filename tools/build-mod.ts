@@ -25,13 +25,15 @@ import { writeAppIcon } from "./app-icon";
 import { verifyShippedShortcutCoverage } from "./shortcut-coverage";
 import { parseBuildOptions, previewIdentity } from "./agent-session";
 import { acquireLease } from "./agent-lease";
-import { appChanges, buildRefusal } from "./engine-gate";
+import { appChanges, buildRefusal, distributionTag, testedTogether } from "./engine-gate";
+import { chromiumBehind } from "./chromium-current";
+import { rehearsalMissing } from "./update-rehearsal/passed";
 
 // All bundles share generated headers/dylib, so serialize complete builds.
 const buildLease = acquireLease("global", join(homedir(), ".arcmod", "build-locks"));
 process.on("exit", () => buildLease.release());
 const root = join(import.meta.dir, "..");
-const options = parseBuildOptions(Bun.argv.slice(2));
+const options = parseBuildOptions(Bun.argv.slice(2), Bun.argv.includes("--dist") ? distributionTag(root) : "");
 const { session } = options;
 // The everyday ArcMod, installed or --debug: both open the user's own profile.
 const EVERYDAY = session.agent === undefined && session.appName === "ArcMod" && !options.dist;
@@ -145,6 +147,17 @@ if ((EVERYDAY || options.dist) && ENGINE !== undefined) {
     installed: { engine: existsSync(current) ? engineId(current) : undefined, app: installedChanges() },
   });
   if (refusal !== undefined) throw new Error(refusal);
+}
+
+// The DMG and a direct staged distribution must both pass the tagged release checks.
+if (options.dist && options.version !== "dev") {
+  const engineTag = `${options.version}@${engineRelease.chromium}`;
+  if (engineRelease.tag !== engineTag) throw new Error(`ArcMod ${options.version} would ship Arc Engine ${engineRelease.tag}. Release Arc Engine ${engineTag} with it`);
+  if (!testedTogether(engineRelease, APP_CHANGES)) throw new Error(`resources/engine-release.json must record this tested pair: ${JSON.stringify({ sha256: engineRelease.sha256, appChanges: APP_CHANGES })}`);
+  const missing = rehearsalMissing(root);
+  if (missing !== undefined) throw new Error(missing);
+  const latest = await chromiumBehind(engineRelease.chromium);
+  if (latest) throw new Error(`Arc Engine ${engineRelease.tag} is on Chromium ${engineRelease.chromium}, behind Google's stable ${latest}. Bump Chromium before release`);
 }
 
 step(`APFS-clone app → ${relative(root, OUT)}`);

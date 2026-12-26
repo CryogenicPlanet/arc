@@ -5,6 +5,15 @@ import { arcmodSources } from "./build-arcmod";
 import { engineRelease } from "./fetch-engine";
 import { liveTestVerdict } from "./live/results";
 
+// Tag discovery must distinguish an untagged development build from a failed Git command.
+export const distributionTag = (root: string): string => {
+  const tags = Bun.spawnSync(["git", "-C", root, "tag", "--points-at", "HEAD", "--list", "v[0-9]*"], { stderr: "pipe" });
+  if (!tags.success) throw new Error("cannot verify the release tag in this checkout");
+  const tag = tags.stdout.toString().trim();
+  if (tag.includes("\n")) throw new Error("more than one release tag points at this commit");
+  return tag;
+};
+
 // Files with a fixed name that end up in the app, or decide what does.
 export const namedAppFiles = [
   "tools/build-mod.ts", "tools/patch-local-mode.ts", "tools/insert-dylib.ts", "tools/service-policy.ts", "tools/shortcut-policy.ts", "tools/app-icon.ts",
@@ -59,8 +68,9 @@ type Build = {
 // about the two together.
 export const buildRefusal = (build: Build): string | undefined => {
   const release = build.release ?? engineRelease;
+  if (build.dist && build.untested) return "--untested cannot be used for distribution";
   if (build.untested || (!build.dist && build.installed.engine === build.engine.id && build.installed.app === build.app)) return undefined;
-  const verdict = liveTestVerdict(build.engine.id, build.app, build.results);
+  const verdict = liveTestVerdict(build.engine.id, build.app, build.results, build.dist);
   if (verdict === undefined || (build.engine.pinned && testedTogether(release, build.app) && !build.dist && !verdict.failed)) return undefined;
   const version = release.tag.split("@")[0] ?? release.tag;
   const reason = !build.engine.pinned || build.dist || verdict.failed ? []
@@ -71,6 +81,6 @@ export const buildRefusal = (build: Build): string | undefined => {
     `${verdict.why}.`,
     ...reason,
     `To test this one: bun tools/build-mod.ts --validation --engine ${build.engine.pinned ? "release" : build.engine.path}, then bun run test:live, then build again.`,
-    "To install it untested: add --untested.",
+    ...(build.dist ? [] : ["To install it untested: add --untested."]),
   ].join("\n");
 };

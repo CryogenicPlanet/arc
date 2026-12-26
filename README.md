@@ -534,9 +534,18 @@ bun run test        # unit and binary tests
 bun run test:live   # drives a test build on screen; needs an unlocked Mac
 ```
 
-`test:live` runs about 450 checks on a test build. A new engine or app change goes into the everyday ArcMod, or a
-release, only after it passes them on your Mac; `build-mod.ts` enforces this, also for unreleased commits on `master`. A
-release has passed them, so its checkout builds right away. `--untested` skips the check.
+`test:live` exercises a validation build. A checkout of an already tested release can build the everyday
+ArcMod from its recorded engine and app pair. `--untested` is only for local installs.
+
+Distributions need a full live run on this Mac with the same app, engine UUID and suite. Keep the group
+and check names in `resources/live-checks.json` current when changing live checks. Include each repeated
+name once per occurrence. A check that could not run blocks distribution unless its exact group and name
+have a reviewed reason in `tools/live/exceptions.ts`. Starting a full run invalidates the previous pass.
+The gate applies the current list, exceptions and `tools/live/known.ts` to the saved results. Correcting
+these files needs no rerun. Changing a check, the engine or the app does. A run that finishes after such
+a change still saves its observations with the original hashes.
+Tagged distributions must use `--engine release` and the version on the tag. The same rules apply to
+`build-dmg.ts` and `build-mod.ts --dist`.
 
 For FairPlay, `bun tools/live/fairplay/fetch.ts` downloads public test streams and `bun tools/live/fairplay/run.ts` plays
 them in the test build.
