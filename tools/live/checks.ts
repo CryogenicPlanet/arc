@@ -309,6 +309,75 @@ const forms: Group = { name: "forms", run: async (site, report) => {
     if (!offered) return "no save offer was showing";
     return quitInTime ? undefined : `ArcMod was still open ${Math.round(took / 1000)} s after Quit`;
   }));
+  // Only a fresh validation profile and this loopback origin. Chromium locks the database while running.
+  // Count saved entries after Quit without reading any credentials. A prompt alone proves no persistence.
+  report(await watch("a saved test login survives quitting", async () => {
+    const origin = new URL(site.url);
+    if (origin.hostname !== "127.0.0.1" || !origin.port) throw new Error("expected a loopback test site");
+    const saved = (): number => {
+      const files = readdirSync(userData).map((folder) => join(userData, folder, "Login Data")).filter(existsSync);
+      if (files.length === 0) throw new Error("no test login database");
+      return files.reduce((total, file) => {
+        const query = `SELECT count(*) FROM logins WHERE signon_realm = 'http://127.0.0.1:${origin.port}/' AND blacklisted_by_user = 0`;
+        const result = Bun.spawnSync(["/usr/bin/sqlite3", "-readonly", file, query], { stderr: "pipe" });
+        const count = result.stdout.toString().trim();
+        if (!result.success || !/^\d+$/.test(count)) throw new Error("could not count the test site's logins");
+        return total + Number(count);
+      }, 0);
+    };
+    for (const save of [false, true]) {
+      await start();
+      await probe({ do: "loginOffer" });
+      const login = await openTab(`${site.url}/login`);
+      try {
+        await login.send("Runtime.evaluate", { expression: typing({ user: "test-user", pass: "first test password" }), userGesture: true });
+        const offered = await waitFor(async () => (await probe({ do: "loginOffer" }))?.kind, 8);
+        if (offered !== "save") return "no initial save offer";
+        await Bun.sleep(500);
+        if (save && (await probe({ do: "loginOffer", save }))?.kind !== "save") return "the offer disappeared";
+        await Bun.sleep(1500);
+      } finally { login.close(); }
+      if (!await quit()) return "could not quit after the offer";
+      try {
+        if (saved() !== Number(save)) return save ? "accepting the offer did not save the login" : "the login was saved without acceptance";
+      } finally { await start({ keepData: true }); }
+    }
+    return undefined;
+  }));
+  await start();
+  // Alternate clicks and edits on the same node so a stale event cannot satisfy the next check.
+  report(await watch("clicks and edits reach the app without field values", async () => {
+    const check = async (shownFirst: boolean): Promise<string | undefined> => {
+      const page = await openTab(`${site.url}/login`);
+      const observe = async (kind: "input" | "click"): Promise<number | undefined> => await waitFor(async () => {
+        const raw = (await probe({ do: "inputEvent", page: page.target.url }))?.event;
+        if (typeof raw !== "string" || !raw) return undefined;
+        const event: unknown = JSON.parse(raw);
+        if (!isRecord(event) || Object.keys(event).length !== 1) return undefined;
+        const data = event[kind];
+        if (!isRecord(data) || typeof data.id !== "number" || !Number.isInteger(data.id) || data.id <= 0) return undefined;
+        if (kind === "input" && data.value !== "") throw new Error("edit did not have the required empty placeholder");
+        if (Object.keys(data).length !== (kind === "input" ? 2 : 1)) throw new Error("unexpected field in inputEvent");
+        return data.id;
+      }, 3);
+      try {
+        const nodes = new Map<string, number>();
+        for (const field of shownFirst ? ["revealed"] : ["user", "pass", "revealed"]) {
+          const name = field === "user" ? "user" : "pass";
+          await page.evaluate(`(p=>{if(${field === "revealed"}){p.type='text';p.removeAttribute('autocomplete')}p.focus();p.click()})(document.querySelector('[name=${name}]'))`);
+          const id = await observe("click");
+          if (id === undefined) return `missing click on ${field}`;
+          if (id === nodes.get("user")) return "two different fields had the same id";
+          if (field === "revealed" && !shownFirst && id !== nodes.get("pass")) return "revealing the same field changed its id";
+          nodes.set(field, id);
+          await page.send("Input.insertText", { text: "synthetic-edit" });
+          if (await observe("input") !== id) return `missing edit or wrong node for ${field}`;
+        }
+        return undefined;
+      } finally { page.close(); }
+    };
+    return await check(false) ?? await check(true);
+  }));
 } };
 
 // Arc's own menu bar. Left out: items that quit, change the Mac's settings or other apps, or leave the test app.

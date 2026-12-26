@@ -437,12 +437,35 @@ static NSView *navigationButton(NSString *name) {
   return ivar ? object_getIvar(bar, ivar) : nil;
 }
 
+// Observe only the kind of offer and accept the synthetic login through Arc's usual request.
+// Like Arc Engine's save-offers-accept-driver, this never reads a username or password.
+static id loginOffer;
+static void (*submitLogin)(id, SEL, id, id);
+static void rememberLogin(id self, SEL command, id contents, id offer) {
+  submitLogin(self, command, contents, offer);
+  loginOffer = offer;
+}
+
 static NSDictionary *answer(NSDictionary *request) {
   NSString *action = request[@"do"];
   NSDictionary *fromEngineProbe = engineAnswer(request);
   if (fromEngineProbe) return fromEngineProbe;
   NSDictionary *entry = entryAnswer(request);
   if (entry) return entry;
+  if ([action isEqual:@"loginOffer"]) {
+    if (!submitLogin) {
+      Method method = class_getInstanceMethod(NSClassFromString(@"_TtC3ADK18WebContentChromium"), NSSelectorFromString(@"webContents:didSubmitCredentials:"));
+      if (!method) return @{};
+      submitLogin = (void (*)(id, SEL, id, id))method_setImplementation(method, (IMP)rememberLogin);
+    }
+    if (!loginOffer) return @{};
+    BOOL update = ((BOOL (*)(id, SEL))objc_msgSend)(loginOffer, NSSelectorFromString(@"isUpdate"));
+    if ([request[@"save"] boolValue] && !update) {
+      ((void (*)(id, SEL))objc_msgSend)(loginOffer, NSSelectorFromString(@"save"));
+      loginOffer = nil;
+    }
+    return @{@"kind": update ? @"update" : @"save"};
+  }
   if ([action isEqual:@"windows"]) {
     NSMutableArray *windows = [NSMutableArray new];
     for (NSWindow *window in NSApp.windows) {
@@ -576,6 +599,15 @@ static NSDictionary *answer(NSDictionary *request) {
     for (id one in allPages.allObjects) if ([[[one valueForKey:@"url"] description] containsString:request[@"page"]]) page = one;
     if (request[@"muted"]) [page setValue:request[@"muted"] forKey:@"muted"];
     return page ? @{@"audible": [page valueForKey:@"audible"], @"muted": [page valueForKey:@"muted"]} : @{};
+  }
+  // What the engine last told the app about typing or clicking on a page.
+  if ([action isEqual:@"inputEvent"]) {
+    for (id page in allPages.allObjects) {
+      if ([[[page valueForKey:@"url"] description] isEqual:request[@"page"]]) {
+        return @{@"event": [page valueForKey:@"inputEvent"] ?: @""};
+      }
+    }
+    return @{};
   }
   // What this app itself tells macOS is playing.
   if ([action isEqual:@"now playing"]) {
