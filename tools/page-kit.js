@@ -30,8 +30,16 @@ const createKit = (InjectedScript, renderOutline, seq, isBorrowed) => {
     browserName: "chromium", shouldPrependErrorPrefix: false, isUtilityWorld: true, customEngines: [],
   });
   const matches = (selector) => injected.querySelectorAll(injected.parseSelector(selector), document);
-  const mouseEvents = ["pointermove", "mousemove", "pointerdown", "mousedown", "pointerup", "mouseup", "click"];
-  let interception;
+  // Whether an event of the browser's own comes, from now until the function that this gives is called. The browser says
+  // "done" for a click or key that it drops, such as in a page that isn't drawn.
+  const listen = (types) => {
+    let arrived = false;
+    const saw = (event) => { if (event.isTrusted) arrived = true; };
+    for (const type of types) addEventListener(type, saw, { capture: true, passive: true });
+    return () => { for (const type of types) removeEventListener(type, saw, { capture: true }); return arrived; };
+  };
+  const clicks = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"], moves = ["pointermove", "mousemove"], typing = ["keydown", "keyup", "beforeinput", "input"];
+  let interception, typed;
   const watches = new Map();
   const kit = {
     seq,
@@ -103,17 +111,22 @@ const createKit = (InjectedScript, renderOutline, seq, isBorrowed) => {
     guard(element, action, point) {
       const result = injected.setupHitTargetInterceptor(element, action, point, false);
       if (typeof result === "string") return result;
-      interception = { stop: result.stop, arrived: false, saw(event) { if (event.isTrusted) interception.arrived = true; } };
-      for (const type of mouseEvents) addEventListener(type, interception.saw, { capture: true, passive: true });
+      let at = point && document.elementFromPoint(point.x, point.y);
+      for (let inner; (inner = at?.shadowRoot?.elementFromPoint(point.x, point.y)) && inner !== at;) at = inner;
+      const heard = listen(action === "hover" ? moves : clicks);
+      // What's in a frame hears of it, and we don't.
+      interception = { stop: result.stop, heard: () => heard() || (["IFRAME", "FRAME", "OBJECT", "EMBED"].includes(at?.tagName) ? undefined : false) };
       return undefined;
     },
     release() {
-      const { stop, arrived, saw } = interception;
+      const { stop, heard } = interception;
       interception = undefined;
-      for (const type of mouseEvents) removeEventListener(type, saw, { capture: true });
-      const result = stop();
+      const [arrived, result] = [heard(), stop()];
       return { arrived, cover: result === "done" ? undefined : result.hitTargetDescription };
     },
+    // The same for keys and text, from here to typed(). A page that was loaded since can't say, and a key did that.
+    listen() { typed?.(); typed = listen(typing); return true; },
+    typed() { const heard = typed; typed = undefined; return heard === undefined || heard(); },
     async drawn() { await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }); },
     async fill(element, value, frameVisible) { return await injected.checkElementStates(element, ["visible", "enabled", "editable", "non-inert"], frameVisible) ?? injected.fill(element, value); },
     async choose(element, option, frameVisible) { return await injected.checkElementStates(element, ["visible", "enabled", "non-inert"], frameVisible) ?? injected.selectOptions(element, [{ valueOrLabel: option }]); },

@@ -3414,6 +3414,35 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     if (!asked.includes("confirm() was answered Cancel") || !asked.includes('button "false"')) return `a page's question answered ${asked.slice(0, 400)}`;
     return await disturbed();
   }));
+  // Chromium drops input for a page that isn't drawn, and answers "done". A tab behind a window that shows no page isn't.
+  report(await watch("arcmod: a click or a key that doesn't arrive isn't reported as done", async () => {
+    const front = async (): Promise<string> => await tell("get URL of active tab of front window").catch(() => "");
+    const before = await browserWindows();
+    await probe({ do: "press", item: "File > New Window" });
+    if (await waitFor(async () => await browserWindows() === before + 1 ? true : undefined, 8) === undefined) return "the check has no second window";
+    try {
+      await Bun.sleep(1000);
+      const shows = await front();
+      if (shows.startsWith("http")) return `the new window shows ${shows}, so this proves nothing`;
+      const name = /Opened (t\d+)/.exec(await say(one, "open", `${site.url}/form?undrawn`))?.[1] ?? "none";
+      const page = `<button onclick="out.textContent+=' clicked'">Go</button><input aria-label=Typed onkeydown="out.textContent+=' key'"><input aria-label=Filled><p id=out></p>`;
+      await say(one, "script", name, `document.body.innerHTML = ${JSON.stringify(page)}`);
+      const size = await say(one, "script", name, "innerWidth + 'x' + innerHeight");
+      const wrong: string[] = [], how: string[] = [];
+      for (const [step, sign] of [['click button "Go"', "out.textContent.includes('clicked')"], ['type textbox "Typed" a', "document.querySelector('[aria-label=Typed]').value === 'a'"], ["press b", "document.querySelector('[aria-label=Typed]').value === 'ab'"], ['fill textbox "Filled" Ada', "document.querySelector('[aria-label=Filled]').value === 'Ada'"]] as const) {
+        const { code, said } = await one.run(["do", name, step]);
+        const happened = /\btrue\b/.test(await say(one, "script", name, sign));
+        how.push(`${step}: ${code === 0 ? "done" : "failed"}, ${happened ? "arrived" : "not there"}`);
+        if (code === 0 && !happened) wrong.push(said.slice(0, 200));
+      }
+      await say(one, "close", name);
+      console.log(`    in a window without a page, at ${size.replace(/\s+/g, " ").slice(0, 80)}: ${how.join("; ")}`);
+      return wrong.length === 0 ? undefined : `reported as done, but the page has nothing of it (${how.join("; ")}): ${wrong.join(" | ")}`;
+    } finally {
+      if (await browserWindows() > before) await tell("close front window");
+      await waitFor(async () => await disturbed() === undefined ? true : undefined, 8);
+    }
+  }));
   report(await watch("arcmod: a reference from before a page load is refused", async () => {
     const old = find(await say(one, "read", "t1"), 'link "Second page"');
     const moved = await say(one, "do", `click ${old}`);

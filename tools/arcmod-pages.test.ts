@@ -13,7 +13,7 @@ import { createTabProxy, isRecord, type Json, type Kept, type TabProxy } from ".
 // With `hidesFrames`, the frames in it are there but can't be seen.
 // `asksToLeave`: the page wants the user asked before it closes.
 // `asksOnFocus`: it shows a dialog as soon as it believes that it has the focus. `isBusy`: a script doesn't let it answer.
-interface FakeTab { seq?: number; hidesFrames?: boolean; asksToLeave?: boolean; asksOnFocus?: boolean; isBusy?: boolean; slowHistory?: boolean; readonly id: string; readonly opener: string | undefined; readonly isYours: boolean; readonly parent?: string; url: string; title: string; texts: string[]; loads: number; isLoading: boolean; dialog: boolean; session: string | undefined; readonly changes: Map<string, () => void>; readonly got: string[] }
+interface FakeTab { seq?: number; hidesFrames?: boolean; asksToLeave?: boolean; asksOnFocus?: boolean; isBusy?: boolean; slowHistory?: boolean; drops?: boolean; heard?: boolean; readonly id: string; readonly opener: string | undefined; readonly isYours: boolean; readonly parent?: string; url: string; title: string; texts: string[]; loads: number; isLoading: boolean; dialog: boolean; session: string | undefined; readonly changes: Map<string, () => void>; readonly got: string[] }
 const never = new AbortController().signal;
 // The browser is a stand-in. The proxy and the driver are the real ones.
 // A frame that no session has.
@@ -67,6 +67,11 @@ const setUp = ({ knowsActive = true, keepFor = 60_000, numbers = createNumbers()
       case "isReady": return !tab.isLoading;
       case "size": return { x: 0, y: 0, width: 800, height: 600 };
       case "isVisible": return tab.hidesFrames !== true;
+      case "fill": return tab.drops === undefined ? false : "needsinput";
+      case "guard": tab.heard = false; return false;
+      case "listen": tab.heard = false; return true;
+      case "release": return { arrived: tab.heard };
+      case "typed": return tab.heard;
       default: return false;
     }
   };
@@ -79,6 +84,8 @@ const setUp = ({ knowsActive = true, keepFor = 60_000, numbers = createNumbers()
     if (stands() && /^(?:Input|Emulation|Network|Runtime)\.(?!enable)/.test(method)) return (async () => { while (stands()) await Bun.sleep(10); return await forTab(tab, method, params); })();
     // Another page is the way out of a busy one.
     if (method === "Page.navigate") tab.isBusy = false;
+    // The browser says "done" also for what it drops.
+    if (method.startsWith("Input.") && tab.drops !== true) tab.heard = true;
     switch (method) {
       case "Input.dispatchKeyEvent": return Bun.sleep(20).then(() => ({}));
       case "Page.close": if (tab.asksToLeave === true) setTimeout(() => { ask(tab, "", "beforeunload"); }, 20); else close(tab); return {};
@@ -166,7 +173,7 @@ const setUp = ({ knowsActive = true, keepFor = 60_000, numbers = createNumbers()
     await state.proxy.start(state.kept);
     return state.proxy;
   };
-  const pages: Pages = createPages({ connect, folder: mkdtempSync(join(tmpdir(), "arcmod-pages-")), upload: () => ({ copy: "/tmp/note.txt" }), keepFor, numbers }, { injected: "", prepare: "", kit: "", keys: '{"KeyA":{"key":"a","keyCode":65},"Tab":{"key":"Tab","keyCode":9},"Enter":{"key":"Enter","keyCode":13}}', commands: "{}" });
+  const pages: Pages = createPages({ connect, folder: mkdtempSync(join(tmpdir(), "arcmod-pages-")), upload: () => ({ copy: "/tmp/note.txt" }), keepFor, numbers }, { injected: "", prepare: "", kit: "", keys: '{"KeyA":{"key":"a","keyCode":65},"Tab":{"key":"Tab","keyCode":9},"Enter":{"key":"Enter","keyCode":13},"Delete":{"key":"Delete","keyCode":46}}', commands: "{}" });
   // The connection breaks off, as when ArcMod quits.
   const lose = (): void => {
     state.kept = state.proxy?.browserGone();
@@ -893,11 +900,31 @@ test("the proxy lets a borrowed tab be used, and no more", async () => {
   expect(sent.at(-1)).toMatchObject({ method: "Target.detachFromTarget", params: { sessionId: "S1" } });
 });
 
+describe("input that the browser drops", () => {
+  const steps = ['click button "Save"', 'hover button "Save"', 'check checkbox "Yes"', "press Enter", 'type textbox "Name" Ada', 'type textbox "Name" é', 'fill textbox "Name" Ada', 'fill textbox "Name" ""'];
+  for (const drops of [true, false]) test(drops ? "isn't reported as done, and isn't tried again" : "is fine if it arrives", async () => {
+    for (const step of steps) {
+      const { run, only } = setUp();
+      await run("open", { url: "https://a.example" });
+      const tab = only();
+      tab.drops = drops;
+      tab.got.splice(0);
+      const answer = await run("do", { steps: [step] });
+      if (drops) expect(answer).toMatchObject({ outcome: "failed", says: expect.stringContaining("may not have arrived. Read the page before you try again") });
+      // A stand-in's box is never ticked.
+      else if (step.startsWith("check")) expect(answer).toMatchObject({ says: expect.stringContaining("clicking it didn't change it") });
+      else expect(answer).toMatchObject({ outcome: "done" });
+      expect(tab.got.filter((one) => one === "kit guard" || one === "kit listen")).toHaveLength(1);
+    }
+  }, 30_000);
+});
+
 describe("a command that's stopped while the page or ArcMod takes its time does nothing later", () => {
   // Stops the command while `what` waits for its answer, then lets that come.
   const stopped = async (given: Json, what: string, name: Operation["name"] = "do"): Promise<readonly string[]> => {
     const { run, only, hold } = setUp();
     await run("open", { url: "https://a.example" });
+    only().drops = false;
     const stop = new AbortController();
     const release = hold(what);
     const work = run(name, given, stop.signal);
@@ -915,6 +942,9 @@ describe("a command that's stopped while the page or ArcMod takes its time does 
   test("a step that has just found its element", async () => {
     for (const [step, does] of [['fill textbox "Name" Ada', "kit fill"], ['type textbox "Name" Ada', "kit focus"], ['select combobox "Color" Blue', "kit choose"], ['click button "Save"', "kit state"]] as const) expect(await stopped({ steps: [step] }, "kit only")).not.toContain(does);
     for (const verb of ["scroll", "click", "hover"]) expect(await stopped({ steps: [`${verb} button "Save"`] }, "kit state")).not.toContain("DOM.scrollIntoViewIfNeeded");
+  });
+  test("keys, before the page listens for them", async () => {
+    for (const step of ["press Enter", 'type textbox "Name" Ada', 'fill textbox "Name" Ada']) expect((await stopped({ steps: [step] }, "kit listen")).filter((one) => one.startsWith("Input."))).toEqual([]);
   });
   test("a step in a frame of another site, while the page says whether that frame shows", async () => {
     for (const [verb, does] of [["fill", "kit fill"], ["select", "kit choose"]] as const) {

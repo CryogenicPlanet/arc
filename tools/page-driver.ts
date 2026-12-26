@@ -656,6 +656,16 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       return { point: chain[0]?.inside ?? point };
     };
     const covered = (by: string): Later => new Later("something else covers it", `${by} intercepts pointer events`);
+    // A page can stop an event before we see it, so this isn't certain. Trying again could do it a second time.
+    const unheard = (what: string): Problem => new Problem(`the page gave no sign of the ${what}, so it may not have arrived. Read the page before you try again`);
+    // For keys and text. One of these frames has the focus. A page that's gone or busy afterwards got them.
+    const arrives = async (among: readonly Frame[], what: string, stop: AbortSignal, perform: () => Promise<void>): Promise<void> => {
+      const listening = await Promise.all(among.map((frame) => inTime(kit(frame, "listen"), 1000).then((does) => does === true, () => false)));
+      stopIf(stop);
+      const hear = async (): Promise<boolean> => (await Promise.all(among.map(async (frame, index) => listening[index] === true && await inTime(kit(frame, "typed"), 2000).catch(() => true) === true))).includes(true);
+      try { await perform(); } catch (error) { await hear(); throw error; }
+      if (!await hear()) throw unheard(what);
+    };
     const pointer = async (find: Find, stop: AbortSignal, action: "mouse" | "hover", perform: (point: Point) => Promise<void>): Promise<void> => {
       await trying(find, stop, async (element, turn, left) => {
         // One in a frame can only be seen to stand still once the frame is on screen.
@@ -681,8 +691,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         try { await perform(point); } catch (error) { await release(); throw error; }
         const { cover: missed, arrived } = await release();
         if (typeof missed === "string") return covered(missed);
-        // Trying again could click whatever got it a second time.
-        if (element.frame.id !== id && arrived === false) throw new Problem("it didn't arrive in its frame. Read the page again to see what it did");
+        if (arrived === false) throw unheard(action === "hover" ? "mouse" : "click");
         return undefined;
       });
     };
@@ -927,15 +936,18 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         const answer = await about(element, "fill", value, shown);
         if (answer !== "needsinput") return notReady(answer);
         stopIf(stop);
-        if (value === "") await press("Delete", stop); else await write(value);
+        await arrives([element.frame], "text", stop, () => value === "" ? press("Delete", stop) : write(value));
         return undefined;
       }),
       type: async (find, value, stop) => {
-        await trying(find, stop, async (element) => notReady(await about(element, "focus")));
-        for (const letter of value) {
-          stopIf(stop);
-          if (keys.plain.has(letter)) await press(letter, stop); else await write(letter);
-        }
+        const focused: { frame: Frame } = { frame: mainFrame() };
+        await trying(find, stop, async (element) => { focused.frame = element.frame; return notReady(await about(element, "focus")); });
+        if (value !== "") await arrives([focused.frame], "text", stop, async () => {
+          for (const letter of value) {
+            stopIf(stop);
+            if (keys.plain.has(letter)) await press(letter, stop); else await write(letter);
+          }
+        });
       },
       select: (find, option, stop) => trying(find, stop, async (element) => {
         const shown = await isShown(element.frame);
@@ -943,7 +955,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
         return notReady(await about(element, "choose", option, shown));
       }),
       upload,
-      press,
+      press: (key, stop) => arrives([...frames.values()], "key", stop, () => press(key, stop)),
       scrollTo: (find, stop) => trying(find, stop, async (element, _, left) => {
         const waited = notReady(await inTime(about(element, "state", ["stable"], true), left()));
         stopIf(stop);

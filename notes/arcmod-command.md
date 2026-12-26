@@ -199,8 +199,10 @@ What it does differently from Playwright, from 128 commands on the same pages (s
 moving and disabled elements, slow pages, dialogs, uploads):
 
 - Clicks in a frame of another site land where they should, also if the frame has a wide border or is scaled. With
-  Playwright, some of those hit something else, or nothing, without a word. If a click doesn't arrive in its frame, the
-  command now says so.
+  Playwright, some of those hit something else, or nothing, without a word.
+- A click, a hover, a key or text that the page gives no sign of is an error, and isn't tried again. Chromium answers
+  "done" for input that it drops, such as in a page that isn't drawn. The page can stop an event before arcmod sees it,
+  so the command only says that it may not have arrived. It can't tell for a click on a frame as a whole.
 - Errors name the reason (`that option is disabled`, `there is no key "Nokey"`) where some said that nothing on the page
   fits. Playwright's log of its tries is gone.
 - `back` with no page to go back to is an error. It used to do nothing.
