@@ -10,6 +10,7 @@ const createKit = (InjectedScript, renderOutline, seq) => {
   const matches = (selector) => injected.querySelectorAll(injected.parseSelector(selector), document);
   const mouseEvents = ["pointermove", "mousemove", "pointerdown", "mousedown", "pointerup", "mouseup", "click"];
   let interception;
+  const watches = new Map();
   return {
     seq,
     outline() {
@@ -41,7 +42,25 @@ const createKit = (InjectedScript, renderOutline, seq) => {
     // The one element that fits, or how many do.
     only(selector) { const found = matches(selector); return found.length === 1 ? found[0] : undefined; },
     fitting(selector) { const found = matches(selector); return { count: found.length, first: found.slice(0, 5).map((element) => injected.previewNode(element)) }; },
-    shows(selector) { return matches(selector).some((element) => injected.utils.isElementVisible(element)); },
+    // One that's hidden by the page around it usually has no size. The driver asks that page too.
+    shows(selector) { return (parent === self || (innerWidth > 1 && innerHeight > 1)) && matches(selector).some((element) => injected.utils.isElementVisible(element)); },
+    isReady() { return document.readyState !== "loading" && document.body !== null; },
+    // Ends at the next change on the page. By an observer and not by a clock, which the browser slows down in the background.
+    async nextChange(key) {
+      watches.get(key)?.();
+      await new Promise((resolve) => {
+        const end = () => { observer.disconnect(); if (watches.get(key) === end) watches.delete(key); resolve(); };
+        const observer = new MutationObserver(end);
+        watches.set(key, end);
+        // Changes inside a shadow root don't reach the document around it.
+        const watch = (root) => {
+          observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true });
+          for (const { shadowRoot } of root.querySelectorAll("*")) if (shadowRoot) watch(shadowRoot);
+        };
+        watch(document);
+      });
+    },
+    forget(key) { watches.get(key)?.(); },
     isVisible(element) { return injected.utils.isElementVisible(element); },
     is(element, selector) { return element.matches(selector); },
     anyFilledIn(selector) { return matches(`css=${selector}`).some(({ value }) => value !== ""); },

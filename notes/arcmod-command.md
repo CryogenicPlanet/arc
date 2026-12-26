@@ -17,7 +17,7 @@ From reading Ardia's command and skill file (Apache 2.0). Ideas only: no code wa
 | Page text sits between marks with a number the page can't know | Taken |
 | Sessions found from the process that runs the command | Taken, and the caller is checked (below) |
 | A short skill file, with the details in the command's own help | Taken |
-| About 80 commands, with aliases and many flags | Not taken. Eight commands |
+| About 80 commands, with aliases and many flags | Not taken. Ten commands |
 | JavaScript with Playwright-like handles, run outside the page | Not taken. It needs a sandbox to be safe. Steps plus page scripts cover most of it |
 | Cookies, raw DevTools commands, the clipboard, reading any open tab | Not taken. The proxy refuses all of it on purpose |
 | `here`, the person's current tab, taken without asking | Not taken. See below |
@@ -61,6 +61,27 @@ arcmod mcp      ─┘                       └ tools/tab-proxy.ts    ┘
 - **What a page says** can't pass for ours. Titles, names and texts stay between the marks. Something in a page that looks
   like a reference (`Close [a5]`) gets round brackets, and a frame that loads another page gets new letters. Hidden
   characters go, and so does everything after 200,000 characters.
+
+### Waiting, and what happened
+
+`wait` and `events` took their shape from `rex wait` and `rex events` (`tools/arcmod-watch.ts`).
+
+- **`wait` looks first,** so what's already so ends it at once. Then it looks again after each change of the page or of a
+  frame, which a `MutationObserver` reports, but at most every two seconds on a page that never stands still. Changes by
+  a style alone, or in a closed shadow root, give no sign, so it also looks every five seconds.
+- **It takes no turn.** Steps on a tab wait for each other, a `wait` doesn't. It watches the tab and not one page, so
+  it goes on through page loads and other sites.
+- **`--gone` means gone from a page that's there:** past `loading`, and still gone half a second later. Otherwise every page
+  load would end it.
+- **An address counts as soon as the tab shows it,** also for a moment. The answer then waits up to five seconds for the page.
+- **A time that's up is neither done nor failed.** It has exit code 3 and says what the page shows, so the agent can decide.
+  Over MCP a wait takes 50 seconds at most, because Codex gives up on a tool after a minute.
+- **`events` has a number for each event.** The holder keeps the last 500. `--since` prints what came after a number and
+  ends, unless `--for` says to go on. Without it, `events` prints from now on. It says so if some are gone. The
+  next holder goes on with the numbers, so a number never comes twice. A reader that's slow misses events rather than
+  filling the holder's memory.
+- **It ends when its reader does.** Nothing is written for minutes, so no write would fail. It asks macOS twice a second
+  whether the other end of its output is still open.
 
 `tools/arcmod-operations.ts` lists the commands once, for the command line, MCP and the help. `arcmod-pages.ts` does the
 work, `page-driver.ts` clicks and reads, `arcmod-text.ts` shapes what the agent reads and `arcmod-session.ts` finds the

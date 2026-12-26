@@ -9,10 +9,11 @@ import { join } from "node:path";
 import { readFileSync, realpathSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { sessionIdentity } from "./agent-session";
-import { decode, fromCommandLine, isOperation, operations, toolDefinitions } from "./arcmod-operations";
-import { agentOf, createCaller, isRunning, listen, readProcesses, sessionKey, socketFolder, startedDirectly, type Owner } from "./arcmod-session";
+import { decode, fromCommandLine, isOperation, mostOverMcp, operations, toolDefinitions } from "./arcmod-operations";
+import { agentOf, createCaller, createNumbers, isRunning, listen, readProcesses, sessionKey, socketFolder, startedDirectly, type Owner } from "./arcmod-session";
 import type { System } from "./arcmod-system";
 import { failed, render, type Answer } from "./arcmod-text";
+import { durationOf, eventLine, eventsHead } from "./arcmod-watch";
 import { holdConnection, turnedOff } from "./browser-connection";
 import { checkedCall, createSessionFolder, fileInside, projectFolder, removeOldSessionFolders } from "./playwright-session";
 import { isRecord, type Json } from "./tab-proxy";
@@ -47,7 +48,7 @@ const hold = async (owner: Owner, { identity, version, lock, newPeers, toolsEnab
     onTurnedOff: () => { state.leaving ??= disconnect().finally(() => { state.leaving = undefined; }); },
   });
   const pages = createPages({
-    folder: folder.files,
+    folder: folder.files, numbers: createNumbers(join(socketFolder(), `${sessionKey(owner)}.numbers`)),
     connect: async () => {
       if (!enabled()) return turnedOff;
       return await link.problem() ?? link.current()?.proxy ?? "The connection to ArcMod broke off. Try again.";
@@ -75,7 +76,7 @@ const hold = async (owner: Owner, { identity, version, lock, newPeers, toolsEnab
     setTimeout(() => { server.stop(); void end(); }, 50);
     return true;
   };
-  const server = listen(owner, { newPeers, isOutdated }, async (request, stop) => {
+  const server = listen(owner, { newPeers, isOutdated }, async (request, stop, send) => {
     const operation = decode(request.name, request.given);
     // A newer command line can ask for what this one doesn't know.
     if (typeof operation === "string") return failed(request.version === version ? operation : `ArcMod was updated, and this session still uses the arcmod from before, which doesn't know this: ${operation} ${pages.hasTabs() ? "Close the session's tabs with close all, then try again. ArcMod may ask the user again" : "Start a new agent session to use the new one"}.`);
@@ -83,12 +84,14 @@ const hold = async (owner: Owner, { identity, version, lock, newPeers, toolsEnab
     // The setting counts in the middle of a command too.
     const off = Promise.withResolvers<Answer>();
     const watching = setInterval(() => { if (!enabled()) off.resolve({ outcome: "not connected", says: turnedOff }); }, 500);
-    commands.running += 1;
+    // Looking on isn't work that an update has to wait for.
+    const work = operation.name === "events" ? 0 : 1;
+    commands.running += work;
     try {
-      const answer = await Promise.race([pages.run(operation, stop), off.promise]);
+      const answer = await Promise.race([pages.run(operation, stop, send), off.promise]);
       // A command can notice that its tabs are closing before this does.
       return answer.outcome !== "done" && !enabled() ? { outcome: "not connected", says: turnedOff } : answer;
-    } finally { clearInterval(watching); commands.running -= 1; }
+    } finally { clearInterval(watching); commands.running -= work; }
   });
   const end = async (): Promise<never> => {
     state.ending ??= disconnect();
@@ -127,12 +130,14 @@ const serveMcp = async (call: (name: string, given: unknown, stop?: AbortSignal)
   const callTool = async (id: unknown, params: Json): Promise<void> => {
     const stop = new AbortController();
     running.set(id, stop);
-    const checked = decode(params.name, params.arguments);
-    const answer = typeof checked === "string" ? failed(checked) : await call(checked.name, params.arguments, stop.signal).catch((error: unknown) => failed(`The command failed: ${error instanceof Error ? error.message : String(error)}`));
+    const checked = toolDefinitions.some(({ name }) => name === params.name) ? decode(params.name, params.arguments) : `There is no tool ${String(params.name)}.`;
+    const isTooLong = typeof checked !== "string" && checked.name === "wait" && (durationOf(checked.for ?? mostOverMcp) ?? 0) > (durationOf(mostOverMcp) ?? 0);
+    const given = typeof checked !== "string" && checked.name === "wait" ? { ...(isRecord(params.arguments) ? params.arguments : {}), for: checked.for ?? mostOverMcp } : params.arguments;
+    const answer = typeof checked === "string" ? failed(checked) : isTooLong ? failed(`Over MCP, ${mostOverMcp} is the longest wait. ${String(operations.wait.mcp)}.`) : await call(checked.name, given, stop.signal).catch((error: unknown) => failed(`The command failed: ${error instanceof Error ? error.message : String(error)}`));
     running.delete(id);
     if (stop.signal.aborted) return;
     const picture = ((): readonly Json[] => { try { return answer.file === undefined ? [] : [imageOf(answer.file)]; } catch { return []; } })();
-    write({ id, result: { ...(answer.outcome === "done" ? {} : { isError: true }), content: [{ type: "text", text: render(answer) }, ...picture] } });
+    write({ id, result: { ...(answer.outcome === "done" || answer.outcome === "not yet" ? {} : { isError: true }), content: [{ type: "text", text: render(answer) }, ...picture] } });
   };
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     const message = ((): unknown => { try { return JSON.parse(line); } catch { return undefined; } })();
@@ -187,7 +192,14 @@ export const main = async (system: System): Promise<void> => {
   const operation = await fromCommandLine(words, readInput);
   // Only what was asked for: a holder from before an update may not know the rest.
   const given: unknown = JSON.parse(JSON.stringify(operation));
-  const answer = typeof operation === "string" ? failed(operation) : await call(operation.name, isRecord(given) ? Object.fromEntries(Object.entries(given).filter(([key, value]) => key !== "name" && value !== false)) : {});
-  await print(render(answer));
-  process.exit({ done: 0, failed: 1, "not connected": 2 }[answer.outcome]);
+  const follows = typeof operation !== "string" && operation.name === "events" ? operation : undefined;
+  if (follows !== undefined) {
+    if (!follows.json) await print(eventsHead);
+    // Nothing else says that whoever reads this has gone, and it would run on for nobody.
+    setInterval(() => { if (system.readerGone()) process.exit(0); }, 500);
+  }
+  const answer = typeof operation === "string" ? failed(operation) : await call(operation.name, isRecord(given) ? Object.fromEntries(Object.entries(given).filter(([key, value]) => key !== "name" && value !== false)) : {}, undefined, follows === undefined ? undefined : (events) => { process.stdout.write(events.map((event) => `${follows.json ? JSON.stringify(event) : eventLine(event)}\n`).join("")); });
+  if (follows === undefined) await print(render(answer));
+  else if (answer.outcome !== "done") process.stderr.write(`${render(answer)}\n`);
+  process.exit({ done: 0, failed: 1, "not connected": 2, "not yet": 3 }[answer.outcome]);
 };

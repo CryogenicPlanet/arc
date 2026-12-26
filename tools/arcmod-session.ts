@@ -6,11 +6,12 @@
 // and only answers processes that the agent itself started.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { failed, type Answer } from "./arcmod-text";
+import type { Send } from "./arcmod-watch";
 import { isRecord, type Json } from "./tab-proxy";
 
 export interface Process { readonly id: number; readonly parent: number; readonly started: string; readonly name: string }
@@ -71,10 +72,39 @@ export const socketFolder = (): string => {
 };
 export const socketPath = (owner: Owner): string => join(socketFolder(), `${sessionKey(owner)}.sock`);
 
-export type Handle = (request: Json, stop: AbortSignal) => Promise<Answer>;
+// The names of a session's tabs and the numbers of its events. After an update or a crash another process holds the
+// session's connection. It has to go on from the last number, or a name that the agent remembers would mean another tab.
+export interface Numbers { readonly last: (what: "events" | "tabs") => number; readonly next: (what: "events" | "tabs") => number }
+export const createNumbers = (path?: string): Numbers => {
+  const read = (): Json => {
+    if (path === undefined || !existsSync(path)) return {};
+    const found: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (!isRecord(found)) throw new Error(`${path} can't be read`);
+    return found;
+  };
+  const numbers = new Map(Object.entries(read()).map(([what, number]): readonly [string, number] => {
+    if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 0) throw new Error(`${path ?? ""} can't be read`);
+    return [what, number];
+  }));
+  const last = (what: string): number => numbers.get(what) ?? 0;
+  return {
+    last,
+    next: (what) => {
+      const number = last(what) + 1;
+      numbers.set(what, number);
+      if (path !== undefined) {
+        // On a full disk the numbers still count up as long as this process lives.
+        try { writeFileSync(`${path}.new`, JSON.stringify(Object.fromEntries(numbers)), { mode: 0o600 }); renameSync(`${path}.new`, path); } catch { /* see above */ }
+      }
+      return number;
+    },
+  };
+};
+
+export type Handle = (request: Json, stop: AbortSignal, send: Send) => Promise<Answer>;
 const longestRequest = 4 * 1024 * 1024;
 
-// Listens for the agent's commands: one line with a request, and one with the answer.
+// Listens for the agent's commands: one line with a request, and one with the answer. For events there are lines before it.
 export const listen = (owner: Owner, { newPeers, isOutdated }: { readonly newPeers: (socket: string) => readonly number[]; readonly isOutdated: (version: unknown) => boolean }, handle: Handle): { readonly stop: () => void } => {
   const path = socketPath(owner);
   rmSync(path, { force: true });
@@ -95,7 +125,16 @@ export const listen = (owner: Owner, { newPeers, isOutdated }: { readonly newPee
     const request = ((): unknown => { try { return JSON.parse(line); } catch { return undefined; } })();
     if (!isRecord(request)) { reply(socket, failed("The request can't be read.")); return; }
     if (isOutdated(request.version)) { socket.end(`${JSON.stringify({ outdated: true })}\n`); return; }
-    reply(socket, await handle(request, stop).catch((error: unknown) => failed(`The command failed: ${error instanceof Error ? error.message : String(error)}`)));
+    const send = async (events: readonly Json[]): Promise<boolean> => {
+      if (!stop.aborted && !socket.write(`${JSON.stringify({ events })}\n`)) {
+        const room = Promise.withResolvers<void>();
+        socket.once("drain", () => { room.resolve(); });
+        stop.addEventListener("abort", () => { room.resolve(); }, { once: true });
+        await room.promise;
+      }
+      return !stop.aborted;
+    };
+    reply(socket, await handle(request, stop, send).catch((error: unknown) => failed(`The command failed: ${error instanceof Error ? error.message : String(error)}`)));
   };
   // The caller waits for the answer with its own end still open, so an end from there means that it's gone.
   const server = createServer((socket) => {
@@ -132,18 +171,30 @@ const readAnswer = (line: string): Answer | undefined => {
   const value = ((): unknown => { try { return JSON.parse(line); } catch { return undefined; } })();
   if (!isRecord(value) || typeof value.says !== "string") return undefined;
   const { outcome, says, page, file } = value;
-  if (outcome !== "done" && outcome !== "failed" && outcome !== "not connected") return undefined;
+  if (outcome !== "done" && outcome !== "failed" && outcome !== "not connected" && outcome !== "not yet") return undefined;
   return { outcome, says, page: typeof page === "string" ? page : undefined, file: typeof file === "string" ? file : undefined };
 };
-// Sends one request. "nobody" if none is listening, "outdated" if that holder makes room for a new one, and "lost" if it
-// ended without an answer.
-const send = (path: string, request: Json, stop?: AbortSignal): Promise<Answer | "nobody" | "outdated" | "lost"> => new Promise((resolve) => {
+// Sends one request, and passes on the events that come before its answer. "nobody" if none is listening, "outdated" if
+// that holder makes room for a new one, and "lost" if it ended without an answer.
+const send = (path: string, request: Json, stop?: AbortSignal, onEvents?: (events: readonly Json[]) => void): Promise<Answer | "nobody" | "outdated" | "lost"> => new Promise((resolve) => {
   const parts: Buffer[] = [];
   const state = { connected: false };
   const socket = createConnection(path);
   stop?.addEventListener("abort", () => { socket.destroy(); }, { once: true });
   socket.on("connect", () => { state.connected = true; socket.write(`${JSON.stringify(request)}\n`); });
-  socket.on("data", (part: Buffer) => { parts.push(part); });
+  socket.on("data", (part: Buffer) => {
+    parts.push(part);
+    if (onEvents === undefined || !part.includes(10)) return;
+    const received = Buffer.concat(parts.splice(0));
+    const end = received.lastIndexOf(10) + 1;
+    const others = received.subarray(0, end).toString("utf8").split("\n").filter((line) => {
+      const value = ((): unknown => { try { return JSON.parse(line); } catch { return undefined; } })();
+      if (!isRecord(value) || !Array.isArray(value.events)) return line !== "";
+      onEvents(value.events.filter(isRecord));
+      return false;
+    });
+    parts.push(Buffer.from(others.map((line) => `${line}\n`).join("")), received.subarray(end));
+  });
   socket.on("error", () => undefined);
   socket.on("close", () => {
     const line = Buffer.concat(parts).toString("utf8");
@@ -152,11 +203,11 @@ const send = (path: string, request: Json, stop?: AbortSignal): Promise<Answer |
 });
 
 // Asks the agent's holder, and starts it if there's none yet.
-export const createCaller = (owner: Owner, version: string, startHolder: () => void) => async (name: string, given: unknown, stop?: AbortSignal): Promise<Answer> => {
+export const createCaller = (owner: Owner, version: string, startHolder: () => void) => async (name: string, given: unknown, stop?: AbortSignal, onEvents?: (events: readonly Json[]) => void): Promise<Answer> => {
   const path = socketPath(owner);
   const holder = { leaves: false };
   for (let turn = 0; turn <= 300 && stop?.aborted !== true; turn += 1) {
-    const answer = await send(path, { name, given, version }, stop);
+    const answer = await send(path, { name, given, version }, stop, onEvents);
     if (typeof answer !== "string") return answer;
     // One that makes room does nothing more.
     if (answer === "lost" && !holder.leaves) return failed("The session ended before it answered. Read the page before you repeat a step: it may have happened.");

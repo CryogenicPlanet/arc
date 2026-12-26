@@ -1,4 +1,5 @@
 // What the arcmod command can do. The command line and the MCP server are both made from this list, so they can't differ.
+import { durationOf } from "./arcmod-watch";
 import { isRecord } from "./tab-proxy";
 
 export type Operation =
@@ -6,6 +7,8 @@ export type Operation =
   | { readonly name: "read"; readonly tab: string | undefined; readonly text: boolean; readonly find: string | undefined; readonly within: string | undefined; readonly max: number }
   | { readonly name: "do"; readonly tab: string | undefined; readonly steps: readonly string[] }
   | { readonly name: "script"; readonly tab: string | undefined; readonly code: string }
+  | { readonly name: "wait"; readonly tab: string | undefined; readonly text: string | undefined; readonly gone: string | undefined; readonly url: string | undefined; readonly closed: boolean; readonly for: string | undefined }
+  | { readonly name: "events"; readonly tab: string | undefined; readonly since: number | undefined; readonly for: string | undefined; readonly json: boolean }
   | { readonly name: "tabs" }
   | { readonly name: "windows" }
   | { readonly name: "close"; readonly tabs: readonly string[] }
@@ -16,10 +19,14 @@ interface Description {
   readonly usage: string;
   readonly about: string;
   readonly readOnly: boolean;
+  // What's different over MCP, or false if it's only a command.
+  readonly mcp?: string | false;
   readonly fields: Readonly<Record<string, Field>>;
 }
 const tab: Field = { type: "string", about: "The tab, such as t1. Not needed when only one is open, or when a reference says which" };
 export const longest = 12_000;
+// Codex gives up on a tool after a minute.
+export const mostOverMcp = "50s";
 
 export const stepHelp = `  click a7                    also: doubleclick, hover, check, uncheck
   fill a5 some text           replaces what's in a field. type a5 some text sends it key by key
@@ -54,6 +61,23 @@ export const operations: Readonly<Record<Operation["name"], Description>> = {
     usage: "script [tab] '<JavaScript>'", readOnly: false,
     about: "Run JavaScript in the page and get what it returns, as JSON. An expression, or statements with return; await works. Best for pulling data out of a page in one call",
     fields: { tab, code: { type: "string", about: "The JavaScript", required: true } },
+  },
+  wait: {
+    usage: "wait [tab] ['<text>'] [--gone '<text>'] [--url '<address with *>'] [--closed] [--for 10m]", readOnly: true,
+    about: "Wait until something is so in a tab: a text shows, a text is gone, the address fits or the tab is closed. What's already so ends it at once, and the first of several does. It goes on through page loads and other sites, so use it while the user signs in. Other commands on the tab work meanwhile. If the user closes the tab, it fails, unless closed was asked for. It waits 1m, or as long as for says, up to 24h. When the time is up, it says what the tab shows now (exit code 3)",
+    mcp: `Over MCP it waits ${mostOverMcp} at most. For longer, run the command arcmod wait in the background, if you have a shell`,
+    fields: {
+      tab, text: { type: "string", about: "This text shows, anywhere on the page" }, gone: { type: "string", about: "This text doesn't show any more" },
+      url: { type: "string", about: "The whole address fits this. * stands for anything: https://example.com/orders*" }, closed: { type: "boolean", about: "The tab is closed" },
+      for: { type: "string", about: "How long at most, such as 30s" },
+    },
+  },
+  events: {
+    usage: "events [tab] [--since <number>] [--for 10m] [--json]", readOnly: true, mcp: false,
+    about: "Print what happens to this session's tabs, one line each as it happens: opened, address, loaded, dialog, closed. Each has a number. With since, print what happened after that number and stop, or go on for a time with for. Without it, print from now on until it's stopped. The last 500 are kept",
+    fields: {
+      tab, since: { type: "integer", about: "Those after this number. 0 for all" }, for: { type: "string", about: "How long, such as 10m" }, json: { type: "boolean", about: "One JSON object for each line" },
+    },
   },
   tabs: { usage: "tabs", about: "List this session's tabs. The user's own tabs are never in it", readOnly: true, fields: {} },
   windows: { usage: "windows", about: "List the ArcMod windows and profiles a new tab can go to, for open. What's in the windows isn't shown", readOnly: true, fields: {} },
@@ -96,6 +120,18 @@ export const decode = (name: unknown, given: unknown): Operation | string => {
     case "read": return { name, tab: string("tab"), text: input.text === true, find: string("find"), within: string("within"), max: typeof input.max === "number" && input.max > 0 ? input.max : longest };
     case "do": return { name, tab: string("tab"), steps: strings("steps") };
     case "script": return { name, tab: string("tab"), code: string("code") ?? "" };
+    case "wait":
+    case "events": {
+      const [tab, limit] = [string("tab"), string("for")];
+      if (limit !== undefined && durationOf(limit) === undefined) return `for should be a time up to 24h, such as 90s, 10m or 2h. It's ${limit}.`;
+      if (name === "events") {
+        const since = typeof input.since === "number" ? input.since : undefined;
+        return since !== undefined && since < 0 ? "since should be the number of an event, or 0." : { name, tab, since, for: limit, json: input.json === true };
+      }
+      const wait = { name, tab, text: string("text"), gone: string("gone"), url: string("url"), closed: input.closed === true, for: limit };
+      if (wait.text === undefined && wait.gone === undefined && wait.url === undefined && !wait.closed) return `Say what to wait for: a text, gone, url or closed. Usage: arcmod ${operations.wait.usage}`;
+      return wait;
+    }
     case "tabs":
     case "windows": return { name };
     case "close": return { name, tabs: strings("tabs") };
@@ -168,7 +204,7 @@ export const parseStep = (line: string): Step | string => {
 // The command line's words as an operation. `input` is what came in through a pipe, for steps and scripts.
 export const fromCommandLine = (words: readonly string[], input: () => Promise<string>): Promise<Operation | string> => readWords(words, input);
 const readWords = async ([name = "", ...words]: readonly string[], input: () => Promise<string>): Promise<Operation | string> => {
-  if (verbs.includes(name)) return `${name} is a step of do. Write: arcmod do '${[name, ...words].join(" ")}'`;
+  if (verbs.includes(name) && !isOperation(name)) return `${name} is a step of do. Write: arcmod do '${[name, ...words].join(" ")}'`;
   if (!isOperation(name)) return decode(name, {});
   const { fields, usage } = operations[name];
   const options: Record<string, unknown> = {};
@@ -191,6 +227,12 @@ const readWords = async ([name = "", ...words]: readonly string[], input: () => 
   if (name === "close") return decode(name, { tabs: plain });
   if (name === "open") return plain.length > 1 ? `open takes one address. Usage: arcmod ${usage}` : decode(name, { ...options, ...(plain[0] === undefined ? {} : { url: plain[0] }) });
   if (/^t\d+$/.test(plain[0] ?? "")) options.tab ??= plain.shift();
+  if (name === "wait") {
+    const [text, another] = plain;
+    if (another !== undefined) return `wait takes one text. Put it in quotes: arcmod wait '${plain.join(" ")}'`;
+    if (text !== undefined && durationOf(text) !== undefined) return `To wait for a time, use a step of do: arcmod do 'wait ${text}'. To wait at most that long for something, use --for ${text}.`;
+    return decode(name, { ...options, ...(text === undefined ? {} : { text }) });
+  }
   if (name === "do" || name === "script") {
     const given = plain.length === 0 || (plain.length === 1 && plain[0] === "-") ? [await input()] : plain;
     return decode(name, { ...options, ...(name === "do" ? { steps: given.flatMap((step) => step.split("\n")).filter((step) => step.trim() !== "") } : { code: given.join(" ") }) });
@@ -199,8 +241,8 @@ const readWords = async ([name = "", ...words]: readonly string[], input: () => 
 };
 
 // For MCP.
-export const toolDefinitions = Object.entries(operations).map(([name, { about, readOnly, fields }]) => ({
-  name, description: `${about}.`,
+export const toolDefinitions = Object.entries(operations).filter(([, { mcp }]) => mcp !== false).map(([name, { about, readOnly, fields, mcp }]) => ({
+  name, description: `${about}.${mcp === undefined ? "" : ` ${String(mcp)}.`}`,
   inputSchema: {
     type: "object", additionalProperties: false, required: Object.entries(fields).filter(([, field]) => field.required === true).map(([key]) => key),
     properties: Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, { ...(field.type === "strings" ? { type: "array", items: { type: "string" } } : { type: field.type }), description: field.about }])),

@@ -3,7 +3,8 @@ import { referencePattern } from "./arcmod-operations";
 
 // `says` is ours. `page` comes from a web page, which may try to give the agent orders. `file` is a picture.
 export interface Answer {
-  readonly outcome: "done" | "failed" | "not connected";
+  // "not yet" is for a wait whose time is up.
+  readonly outcome: "done" | "failed" | "not connected" | "not yet";
   readonly says: string;
   readonly page?: string | undefined;
   readonly file?: string | undefined;
@@ -13,7 +14,7 @@ export const failed = (says: string, page?: string): Answer => ({ outcome: "fail
 
 // Without what a terminal would act on, what turns text around, and letters nobody can see.
 // oxlint-disable-next-line no-control-regex -- finding them is the point
-const unseen = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]|[\u{e0000}-\u{e007f}]/gu;
+const unseen = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|[\u{e0000}-\u{e007f}]/gu;
 // Some are part of a script or an emoji (a joiner, the sign for color), but only one or two at a time.
 // oxlint-disable-next-line no-misleading-character-class -- each one counts by itself
 const zeroWidth = /[\u200b\u2060-\u2064\ufeff\ufe00-\ufe0e]|[\u{e0100}-\u{e01ef}]|[\u200c\u200d\ufe0f]{3,}/gu;
@@ -40,8 +41,12 @@ export const shorten = (text: string, most: number): { readonly text: string; re
 const letters = "abcdefghijklmnopqrsuvwxyz";
 export const pageLetters = (index: number): string => (index >= letters.length ? pageLetters(Math.floor(index / letters.length) - 1) : "") + (letters[index % letters.length] ?? "");
 
-// A page can call something "Close [a5]". What looks like a reference in its words gets other brackets.
-export const withoutReferences = (text: string): string => text.replaceAll(/\[((?:ref=)?(?:f\d+)?[a-z]{1,3}\d+)\]/gi, "($1)");
+// A page can call something "Close [a5]". What looks like a reference in its words gets other brackets, also if it only
+// looks like one without the letters nobody can see.
+export const withoutReferences = (text: string): string => clean(text).replaceAll(/\[([^[\]]*)\]/g, (whole, inside: string) => {
+  const seen = inside.replaceAll(/\p{Default_Ignorable_Code_Point}/gu, "");
+  return /^(?:ref=)?(?:f\d+)?[a-z]{1,3}\d+$/i.test(seen) ? `(${seen})` : whole;
+});
 // An element's line: its role, its name in quotes, what Playwright says about it in brackets, and its text. Only the
 // brackets are Playwright's; the name and the text are the page's.
 const elementLine = /^(\s*- '?[a-zA-Z]+)( "(?:[^"\\]|\\.)*")?((?: \[[a-z-]+\d*(?:=[^\]"]*)?\])*)('?(?::.*)?)$/s;

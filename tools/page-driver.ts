@@ -11,6 +11,8 @@ export class Problem extends Error { constructor(message: string, readonly detai
 class NoAnswer extends Problem { constructor(message: string) { super(message); this.name = "NoAnswer"; } }
 // A script in the page threw this.
 export class PageError extends Error { constructor(message: string, readonly parses: boolean) { super(message); this.name = "PageError"; } }
+// How long a frame can keep a wait from its end while it loads.
+const frameWithin = 10_000;
 // The page was replaced while it was asked.
 export class Replaced extends Error { constructor() { super("the page was replaced"); this.name = "Replaced"; } }
 
@@ -36,6 +38,8 @@ interface Frame {
   url: string;
   // How often it has loaded a page.
   loads: number;
+  // When it began to show the page that's there now.
+  since: number;
   // Script contexts: the page's own, and ours with the kit in it.
   main: number | undefined;
   world: number | undefined;
@@ -59,6 +63,9 @@ export interface PageEvents {
   // What a script wrote to the console as a warning.
   readonly warned: (text: string) => void;
   readonly askedForFile: () => void;
+  // It shows another address now, and it has loaded the page there.
+  readonly moved: () => void;
+  readonly loaded: () => void;
 }
 export interface Page {
   readonly id: string;
@@ -67,6 +74,8 @@ export interface Page {
   events: PageEvents | undefined;
   readonly url: () => string;
   readonly isClosed: () => boolean;
+  // Whether the page there is now has said that it has loaded.
+  readonly hasLoaded: () => boolean;
   // Runs an expression among the page's own scripts. Its value comes back as JSON's types.
   readonly evaluate: (expression: string) => Promise<unknown>;
   readonly loadId: () => Promise<string>;
@@ -92,7 +101,13 @@ export interface Page {
   readonly upload: (find: Find, file: string, stop: AbortSignal) => Promise<void>;
   readonly press: (keys: string) => Promise<void>;
   readonly scrollTo: (find: Find, stop: AbortSignal) => Promise<void>;
-  readonly shows: (selector: string) => Promise<boolean>;
+  // Whether something that fits shows, on the page or in a frame of it. Undefined if a part is just being replaced.
+  readonly shows: (selector: string) => Promise<boolean | undefined>;
+  readonly isReady: () => Promise<boolean>;
+  // Ends at the next change on the page or in a frame, also when one is replaced. A new call with the same key ends the
+  // one before.
+  readonly nextChange: (key: string) => Promise<void>;
+  readonly forget: (key: string) => void;
   // Does something, then waits for what it set off: a page that loads, or data that the page asked for.
   readonly settled: (work: () => Promise<void>) => Promise<void>;
   // A PNG of what the tab shows, of the whole page or of one element.
@@ -194,7 +209,10 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
   const createPage = (id: string, top: string, opener: string | undefined): { readonly page: Page; readonly ready: Promise<void> } => {
     const frames = new Map<string, Frame>();
     const sessions = new Set<string>();
-    const status: { closed: boolean; requests: Request[] | undefined; chooser: ((params: Json, session: string) => void) | undefined; moves: number } = { closed: false, requests: undefined, chooser: undefined, moves: 0 };
+    const status: { closed: boolean; requests: Request[] | undefined; chooser: ((params: Json, session: string) => void) | undefined; moves: number; loaded: boolean } = { closed: false, requests: undefined, chooser: undefined, moves: 0, loaded: false };
+    // Who waits for a change of the page.
+    const watches = new Map<string, () => void>();
+    const stir = (): void => { for (const end of watches.values()) end(); };
     const held = new Set<string>();
     const ask = (method: string, params: Json, session: string): Promise<Json> => status.closed ? Promise.reject(new Closed()) : send(method, params, session);
 
@@ -203,10 +221,10 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
     const frameCalled = (name: string, session: string, parent?: string): Frame => {
       const known = frames.get(name);
       if (known !== undefined) {
-        if (known.session !== session) { known.session = session; forgetScripts(known); }
+        if (known.session !== session) { known.session = session; known.since = performance.now(); forgetScripts(known); }
         return known;
       }
-      const frame: Frame = { id: name, parent, session, url: "", loads: 0, main: undefined, world: undefined, kit: undefined };
+      const frame: Frame = { id: name, parent, session, url: "", loads: 0, since: performance.now(), main: undefined, world: undefined, kit: undefined };
       frames.set(name, frame);
       return frame;
     };
@@ -238,12 +256,15 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       ];
       await Promise.all(steps);
     };
+    const drop = (which: (session: string) => boolean, why: () => Error): void => {
+      for (const [number, { session, reject }] of waiting) if (session !== undefined && which(session)) { waiting.delete(number); reject(why()); }
+    };
     const end = (): void => {
       if (status.closed) return;
       status.closed = true;
       for (const session of sessions) listeners.delete(session);
       // What was asked in it gets no answer any more.
-      for (const [number, { session, reject }] of waiting) if (session !== undefined && sessions.has(session)) { waiting.delete(number); reject(new Closed()); }
+      drop((asked) => sessions.has(asked), () => new Closed());
       pages.delete(id);
       page.events?.closed();
     };
@@ -266,11 +287,14 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
           if (gone === top) { end(); return; }
           sessions.delete(gone);
           listeners.delete(gone);
+          drop((asked) => asked === gone, () => new Replaced());
+          // Its frame was removed. If it's only back in the process of the page around it, that page names it again.
+          for (const frame of frames.values()) if (frame.session === gone) { dropChildren(frame.id); frames.delete(frame.id); }
+          stir();
           return;
         }
         case "Page.frameAttached": {
-          const name = text(params.frameId);
-          if (frames.get(name) === undefined || sessions.has(frames.get(name)?.session ?? "")) frameCalled(name, session, text(params.parentFrameId));
+          frameCalled(text(params.frameId), session, text(params.parentFrameId));
           return;
         }
         case "Page.frameDetached": {
@@ -279,7 +303,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
           // It moved to a session of its own.
           if (frame === undefined || frame.session !== session) return;
           dropChildren(name);
-          if (params.reason !== "swap") frames.delete(name);
+          if (params.reason !== "swap") frames.delete(name); else frame.since = performance.now();
           return;
         }
         case "Page.frameNavigated": {
@@ -288,16 +312,21 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
           const frame = frameCalled(name, session, text(info.parentId) || undefined);
           frame.url = `${text(info.url)}${text(info.urlFragment)}`;
           frame.loads += 1;
+          frame.since = performance.now();
           dropChildren(name);
-          if (name === id) status.moves += 1;
+          if (name === id) { status.moves += 1; status.loaded = false; page.events?.moved(); }
+          stir();
           return;
         }
         case "Page.navigatedWithinDocument": {
           const frame = frames.get(text(params.frameId));
           if (frame !== undefined) frame.url = text(params.url);
-          if (frame?.id === id) status.moves += 1;
+          if (frame?.id === id) { status.moves += 1; page.events?.moved(); }
           return;
         }
+        case "Page.loadEventFired":
+          if (session === top) { status.loaded = true; page.events?.loaded(); }
+          return;
         case "Runtime.executionContextCreated": {
           const context = record(params.context);
           const about = record(context.auxData);
@@ -383,9 +412,9 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       held.add(`${frame.session} ${objectId}`);
       return { frame, object: objectId };
     };
-    const letGo = (): void => {
-      for (const one of held) { const [session = "", object = ""] = one.split(" "); ask("Runtime.releaseObject", { objectId: object }, session).catch(() => undefined); }
-      held.clear();
+    const letGo = (from = held): void => {
+      for (const one of from) { const [session = "", object = ""] = one.split(" "); ask("Runtime.releaseObject", { objectId: object }, session).catch(() => undefined); }
+      from.clear();
     };
 
     const frameOf = async (reference: string): Promise<Frame | undefined> => {
@@ -403,20 +432,20 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       return frames.get(text(record(node).frameId));
     };
     // The element that shows a frame, in the page around it.
-    const ownerOf = async (frame: Frame): Promise<Element | undefined> => {
+    const ownerOf = async (frame: Frame, holding = held): Promise<Element | undefined> => {
       const parent = frames.get(frame.parent ?? "");
       if (parent === undefined) return undefined;
       const { backendNodeId } = await ask("DOM.getFrameOwner", { frameId: frame.id }, parent.session);
       await kitOf(parent);
       const { object } = await ask("DOM.resolveNode", { backendNodeId, executionContextId: parent.world }, parent.session);
       const name = text(record(object).objectId);
-      held.add(`${parent.session} ${name}`);
+      holding.add(`${parent.session} ${name}`);
       return { frame: parent, object: name };
     };
-    const isShown = async (frame: Frame): Promise<boolean> => {
+    const isShown = async (frame: Frame, holding = held): Promise<boolean> => {
       if (frame.id === id) return true;
-      const owner = await ownerOf(frame);
-      return owner !== undefined && await about(owner, "isVisible") === true && await isShown(owner.frame);
+      const owner = await ownerOf(frame, holding);
+      return owner !== undefined && await about(owner, "isVisible") === true && await isShown(owner.frame, holding);
     };
 
     const locate = async (find: Find): Promise<Element> => {
@@ -753,6 +782,7 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       id, opener, events: undefined,
       url: () => mainFrame().url,
       isClosed: () => status.closed,
+      hasLoaded: () => status.loaded,
       evaluate: (expression) => evaluateIn(mainFrame(), expression),
       loadId: () => loadIn(mainFrame()),
       loadIdOf: async (reference) => { const frame = await frameOf(reference); return frame === undefined ? undefined : await loadIn(frame); },
@@ -813,7 +843,36 @@ export const createDriver = (proxy: TabProxy, parts: PageParts, opened: (page: P
       upload,
       press,
       scrollTo: (find, stop) => trying(find, stop, async (element, _, left) => notReady(await inTime(about(element, "state", ["stable"], true), left())) ?? await scrollNear(element, 0)),
-      shows: async (selector) => await kit(mainFrame(), "shows", selector) === true,
+      shows: async (selector) => {
+        // A wait goes on next to other commands, whose elements aren't its to release.
+        const own = new Set<string>();
+        const found = await Promise.all([...frames.values()].map(async (frame) => {
+          const isMain = frame.id === id;
+          // A frame that doesn't answer shows nothing. What's wrong with the page itself is for the caller.
+          return await inTime((async () => await kit(frame, "shows", selector) === true && await isShown(frame, own))(), isMain ? answerWithin : 2000).catch((error: unknown) => {
+            // Nobody says so when a frame has gone to a page that agents may not see, such as an extension's.
+            if (error instanceof Replaced && (isMain || performance.now() - frame.since < frameWithin)) return undefined;
+            if (isMain) throw error;
+            return false;
+          });
+        })).finally(() => { letGo(own); });
+        return found.includes(true) ? true : found.includes(undefined) ? undefined : false;
+      },
+      // One frame that never finishes doesn't count for long.
+      isReady: async () => (await Promise.all([...frames.values()].map(async (frame) => {
+        if (frame.id === id) return await inTime(kit(frame, "isReady")) === true;
+        return await inTime(kit(frame, "isReady"), 2000).then((ready) => ready === true, (error: unknown) => !(error instanceof Replaced)) || performance.now() - frame.since > frameWithin;
+      }))).every((ready) => ready),
+      nextChange: (key) => new Promise((resolve) => {
+        const end = (): void => { if (watches.get(key) === end) watches.delete(key); resolve(); };
+        watches.get(key)?.();
+        watches.set(key, end);
+        for (const frame of frames.values()) kit(frame, "nextChange", key).then(end, () => undefined);
+      }),
+      forget: (key) => {
+        watches.get(key)?.();
+        for (const frame of frames.values()) if (frame.kit !== undefined && !status.closed) kit(frame, "forget", key).catch(() => undefined);
+      },
       settled,
       picture,
       close: async () => {

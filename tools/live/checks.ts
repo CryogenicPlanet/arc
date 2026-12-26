@@ -3471,6 +3471,93 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     if (!next.includes(`There is no tab ${name}`)) return `the next command answered ${next.slice(0, 300)}`;
     return await shown("?second") ? await disturbed() : "another tab went with it";
   }));
+  report(await watch("arcmod: wait ends when a page changes, also with a click in between, and at once if it's so already", async () => {
+    const [, tab = "none"] = /^Opened (t\d+)/.exec(await say(one, "open", `${site.url}/form?waiting`)) ?? [];
+    await fill(one, tab);
+    const began = performance.now();
+    const already = await one.run(["wait", tab, "Orders"]);
+    if (already.code !== 0 || !already.said.includes('"Orders" shows') || performance.now() - began > 2000) return `what's there already answered ${already.said.slice(0, 300)} after ${Math.round(performance.now() - began)} ms`;
+    const waits = [one.run(["wait", tab, "Saved", "--for", "20s"]), one.run(["wait", tab, "--gone", "Color", "--for", "20s"])];
+    await Bun.sleep(1000);
+    const clicked = await say(one, "do", tab, 'click button "Save"');
+    if (!clicked.includes("did it")) return `the click answered ${clicked.slice(0, 300)}`;
+    const saved = await waits[0];
+    if (saved?.code !== 0 || !saved.said.includes('"Saved" shows')) return `the wait answered ${String(saved?.said.slice(0, 300))}`;
+    await say(one, "script", tab, "color.closest('label').remove()");
+    const removed = await waits[1];
+    if (removed?.code !== 0 || !removed.said.includes('"Color" is gone')) return `the other wait answered ${String(removed?.said.slice(0, 300))}`;
+    const over = await one.run(["wait", tab, "Never there", "--for", "2s"]);
+    if (over.code !== 3 || !over.said.includes("nothing of that in 2s") || !over.said.includes("Orders")) return `with the time up it answered ${over.code}: ${over.said.slice(0, 300)}`;
+    await say(one, "close", tab);
+    return await disturbed();
+  }));
+  report(await watch("arcmod: wait goes on through a sign-in on another site, and ends if you close the tab", async () => {
+    const [, tab = "none"] = /^Opened (t\d+)/.exec(await say(one, "open", `${site.url}/form?sign-in`)) ?? [];
+    const otherSite = site.url.replace("127.0.0.1", "localhost");
+    const waiting = one.run(["wait", tab, "--url", `${site.url}/form?signed-in*`, "--for", "20s"]);
+    const elsewhere = one.run(["wait", tab, "--url", "localhost:*", "--for", "20s"]);
+    await Bun.sleep(700);
+    // What the page itself does, as after its own button.
+    await say(one, "script", tab, `setTimeout(() => { location = ${JSON.stringify(`${otherSite}/form?login`)}; }, 100); return 1`);
+    const there = await elsewhere;
+    if (there.code !== 0 || !there.said.includes("?login")) return `on the other site it answered ${there.said.slice(0, 300)}`;
+    await say(one, "script", tab, `setTimeout(() => { location = ${JSON.stringify(`${site.url}/form?signed-in&code=1`)}; }, 100); return 1`);
+    const back = await waiting;
+    if (back.code !== 0 || !back.said.includes("?signed-in&code=1")) return `after the sign-in it answered ${back.said.slice(0, 300)}`;
+    const [failing, asked] = [one.run(["wait", tab, "Never there"]), one.run(["wait", tab, "--closed"])];
+    await Bun.sleep(700);
+    await tell('tell (first tab of front window whose URL contains "?signed-in") to close');
+    const [closed, wanted] = [await failing, await asked];
+    if (closed.code !== 1 || !closed.said.includes("the tab was closed, maybe by the user")) return `a closed tab answered ${closed.code}: ${closed.said.slice(0, 300)}`;
+    return wanted.code === 0 && wanted.said.includes(`${tab} is closed`) ? await disturbed() : `--closed answered ${wanted.code}: ${wanted.said.slice(0, 300)}`;
+  }));
+  report(await watch("arcmod: wait sees a frame of another site come, and go with its text", async () => {
+    // This site's pages show their own path.
+    const paying = `${site.url.replace("127.0.0.1", "localhost")}/processing-payment`;
+    for (const [way, leave] of [["removed", "inner.remove()"], ["moved to the page's own site", `inner.src = ${JSON.stringify(`${site.url}/paid`)}`]] as const) {
+      const [, tab = "none"] = /^Opened (t\d+)/.exec(await say(one, "open", `${site.url}/form?frame`)) ?? [];
+      const coming = one.run(["wait", tab, "/processing-payment", "--for", "20s"]);
+      await Bun.sleep(700);
+      await say(one, "script", tab, `document.body.insertAdjacentHTML("beforeend", ${JSON.stringify(`<iframe id=inner src="${paying}"></iframe>`)}); return 1`);
+      const there = await coming;
+      if (there.code !== 0 || !there.said.includes('"/processing-payment" shows')) return `the wait for its text answered ${there.code}: ${there.said.slice(0, 300)}`;
+      const { targetInfos } = await observer.send("Target.getTargets");
+      if (!(Array.isArray(targetInfos) ? targetInfos : []).filter(isRecord).some(({ type, url }) => type === "iframe" && url === paying)) return "the frame has no process of its own, so this proves nothing";
+      const ended = { at: 0 };
+      const going = one.run(["wait", tab, "--gone", "/processing-payment", "--for", "20s"]).then((answer) => { ended.at = performance.now(); return answer; });
+      await Bun.sleep(2000);
+      if (ended.at !== 0) return `--gone ended while the text was there: ${(await going).said.slice(0, 300)}`;
+      const left = performance.now();
+      await say(one, "script", tab, `${leave}; return 1`);
+      const gone = await going;
+      if (gone.code !== 0 || !gone.said.includes('"/processing-payment" is gone')) return `with the frame ${way}, --gone answered ${gone.code}: ${gone.said.slice(0, 300)}`;
+      if (ended.at - left > 6000) return `with the frame ${way}, --gone took ${Math.round(ended.at - left)} ms`;
+      const after = await one.run(["wait", tab, "/paid", "--for", "3s"]);
+      if (after.code !== (way === "removed" ? 3 : 0)) return `with the frame ${way}, the wait for /paid answered ${after.code}: ${after.said.slice(0, 300)}`;
+      await say(one, "close", tab);
+    }
+    return await disturbed();
+  }));
+  report(await watch("arcmod: events tells what happened between two commands, and as it happens", async () => {
+    const numbers = async (): Promise<number> => Number((await say(one, "events", "--since", "0")).trim().split("\n").at(-1)?.split(" ")[0]);
+    const before = await numbers();
+    const [, tab = "none"] = /^Opened (t\d+)/.exec(await say(one, "open", `${site.url}/form?events`)) ?? [];
+    await fill(one, tab);
+    const following = one.run(["events", "--for", "4s", "--json"]);
+    await Bun.sleep(1000);
+    const popup = /It opened (t\d+)/.exec(await say(one, "do", tab, 'click link "Pop up"', "wait 1s", 'click button "Ask"'))?.[1] ?? "none";
+    // Pop-ups of the checks before can still be open.
+    await say(one, "do", popup, `goto ${site.url}/form?this-popup`);
+    await tell('tell (first tab of front window whose URL contains "?this-popup") to close');
+    const live = (await following).said;
+    if (!live.includes(`"event":"opened","tabs":["${popup}"],"opener":"${tab}"`)) return `as it happened it said ${live.slice(0, 600)}`;
+    await say(one, "close", tab);
+    const past = (await say(one, "events", "--since", String(before))).trim().split("\n").slice(1).map((line) => line.replace(/^\d+ /, ""));
+    const wanted = [`${tab} opened`, `${tab} address "${site.url}/form?events"`, `${tab} loaded `, `${popup} opened by ${tab}`, `${popup} address "${site.url}/form?popup"`, `${tab} dialog "confirm() was answered Cancel`, `${popup} closed, not by you`, `${tab} closed by you`];
+    const missing = wanted.filter((start) => !past.some((line) => line.startsWith(start)));
+    if (missing.length > 0) return `it left out ${missing.join(", ")}: ${past.join(" / ").slice(0, 900)}`;
+    return past.join("").includes("?yours") ? "it tells about your tab" : await disturbed();
+  }));
   report(await watch("arcmod: a headless incognito tab has a session of its own, without a window, that ends with its last tab", async () => {
     const cookie = async (tab: string): Promise<string> => await say(one, "script", tab, "return 'cookies: ' + document.cookie");
     const openPrivate = async (path: string): Promise<string> => { const said = await say(one, "open", `${site.url}${path}`, "--incognito", "--headless"); return /^Opened (t\d+), incognito/.exec(said)?.[1] ?? `none: ${said.slice(0, 400)}`; };

@@ -6,7 +6,8 @@
     { "name": "arcmodCloseInherited", "symbol": "arcmod_close_inherited", "params": [], "returns": "i32" },
     { "name": "arcmodLock", "symbol": "arcmod_lock", "params": ["string"], "returns": "i32" },
     { "name": "arcmodNewPeers", "symbol": "arcmod_new_peers", "params": ["string", "mutable-bytes"], "returns": "i32" },
-    { "name": "arcmodToolsEnabled", "symbol": "arcmod_tools_enabled", "params": ["string"], "returns": "i32" }
+    { "name": "arcmodToolsEnabled", "symbol": "arcmod_tools_enabled", "params": ["string"], "returns": "i32" },
+    { "name": "arcmodReaderGone", "symbol": "arcmod_reader_gone", "params": [], "returns": "i32" }
   ],
   "libraries": ["./system.a"],
   "frameworks": ["CoreFoundation"]

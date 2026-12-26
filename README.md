@@ -259,12 +259,21 @@ A few things work differently from a browser of Claude's own:
 
 ### The `arcmod` command, in the ArcMod you already have open
 
-`arcmod` does the same as Playwright's tools above with eight short commands. It works for any agent with a shell, and
+`arcmod` does the same as Playwright's tools above with a few short commands. It works for any agent with a shell, and
 over MCP. A page comes back as an outline, and an action tells what changed on the page:
 
 ```console
 $ arcmod open example.com/orders --read
 $ arcmod do 'fill a5 Ada Lovelace' 'click a7'
+```
+
+`arcmod wait` waits until something is so in a tab: a text shows or is gone, the address fits, or the tab is closed. So
+an agent can ask you to sign in and go on by itself once you have. `arcmod events` prints what happens to the agent's
+tabs, one line each:
+
+```console
+$ arcmod wait t1 --url 'https://shop.example/orders*' --for 10m
+$ arcmod events --since 12
 ```
 
 A tab opens in the window you used last. `arcmod windows` lists the others, for `open --window w2` and

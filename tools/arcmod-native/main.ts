@@ -13,6 +13,7 @@ declare function arcmodBundle(app: string, out: Uint8Array): number;
 declare function arcmodLock(file: string): number;
 declare function arcmodNewPeers(socket: string, out: Uint8Array): number;
 declare function arcmodToolsEnabled(bundleId: string): number;
+declare function arcmodReaderGone(): number;
 
 // Before anything else is open: a connection that whoever started this left open must not look like one of its own.
 arcmodCloseInherited();
@@ -44,6 +45,7 @@ await main({
   identity, createPages, version: `${file.ino} ${file.mtimeMs} ${file.size}`, words: process.argv.slice(2),
   lock: (file) => arcmodLock(file) === 1,
   toolsEnabled: (bundle) => arcmodToolsEnabled(bundle) === 1,
+  readerGone: () => arcmodReaderGone() === 1,
   newPeers: (socket) => {
     const out = new Uint8Array(4096);
     const count = arcmodNewPeers(socket, out);

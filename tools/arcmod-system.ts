@@ -9,6 +9,8 @@ export interface System {
   readonly lock: (file: string) => boolean;
   // Settings → ArcMod → Agent browser tools.
   readonly toolsEnabled: (bundleId: string) => boolean;
+  // Whether whoever read what this process prints is gone.
+  readonly readerGone: () => boolean;
   // Which ArcMod to use: the person's, or the test build. Whoever calls the installed command can't choose it.
   readonly identity: SessionIdentity;
   readonly createPages: (options: PagesOptions) => Pages;

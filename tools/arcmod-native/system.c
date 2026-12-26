@@ -2,6 +2,7 @@
 // one is for). tools/arcmod-native/ffi.json names them to scriptc.
 #include <CoreFoundation/CoreFoundation.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pwd.h>
 #include <stdint.h>
 #include <string.h>
@@ -88,6 +89,12 @@ int32_t arcmod_new_peers(const uint8_t *path, size_t length, uint8_t *out, size_
     found++;
   }
   return found;
+}
+
+// macOS only says so if it's also asked about room to write.
+int32_t arcmod_reader_gone(void) {
+  struct pollfd output = {.fd = STDOUT_FILENO, .events = POLLOUT};
+  return poll(&output, 1, 0) == 1 && (output.revents & POLLHUP) != 0;
 }
 
 int32_t arcmod_tools_enabled(const uint8_t *bundle, size_t length) {

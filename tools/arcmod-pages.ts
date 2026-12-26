@@ -5,11 +5,13 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseStep, type Operation, type Step, type Target } from "./arcmod-operations";
 import { changes, done, failed, emptyFrames, find, focus, framesIn, hideText, noteMissing, outline, pageLetters, readReference, shorten, within, withOwnText, withoutReferences, type Answer } from "./arcmod-text";
+import { createNumbers, type Numbers } from "./arcmod-session";
+import { createEventLog, durationOf, follow, waitFor, type Send } from "./arcmod-watch";
 import { PageError, Problem, Replaced, closedTab, createDriver, inTime, sleep, type Driver, type Find, type Page, type PageParts } from "./page-driver";
 import { ordinaryPage, type OpenProfile, type OpenWindow, type Place, type TabProxy } from "./tab-proxy";
 
 export interface Pages {
-  readonly run: (operation: Operation, stop: AbortSignal) => Promise<Answer>;
+  readonly run: (operation: Operation, stop: AbortSignal, send: Send) => Promise<Answer>;
   readonly hasTabs: () => boolean;
   // The connection to the browser is gone, and the tabs with it.
   readonly lost: () => void;
@@ -23,6 +25,8 @@ export interface PagesOptions {
   readonly folder: string;
   // A copy of a file that may be uploaded, or why it may not.
   readonly upload: (file: string) => { readonly copy: string } | string;
+  // Where the session's names and numbers go on.
+  readonly numbers?: Numbers;
 }
 
 const waitWithin = 15_000;
@@ -50,8 +54,11 @@ interface Tab {
   readonly notes: string[];
   // The work on it, one thing after another.
   queue: Promise<unknown>;
-  // When it's closed, by anyone.
+  // When it's closed, by anyone, and whether that was the agent.
   readonly ended: PromiseWithResolvers<void>;
+  isClosing: boolean;
+  // Who wants to know when it shows another address.
+  readonly followers: Set<() => void>;
 }
 interface Browser { readonly driver: Driver; readonly proxy: TabProxy }
 
@@ -83,6 +90,7 @@ const explain = (error: unknown): Problem => {
   return new Problem(error instanceof Replaced ? "the page was loaded anew meanwhile" : "it didn't work", short(error instanceof Error ? error.message : String(error)));
 };
 
+const textSelector = (text: string): string => `internal:text=${JSON.stringify(text)}i`;
 // A field for a password, also while the page shows what's in it, if it says what it's for.
 const passwordField = 'input[type="password" i], input[autocomplete~="current-password" i], input[autocomplete~="new-password" i]';
 
@@ -105,14 +113,19 @@ const runScript = async (page: Page, code: string): Promise<string> => {
 
 export const explained = (error: unknown): { readonly message: string; readonly detail: string | undefined } => { const { message, detail } = explain(error); return { message, detail }; };
 
-export const createPages = ({ connect, folder, upload }: PagesOptions, parts: PageParts): Pages => {
+export const createPages = ({ connect, folder, upload, numbers = createNumbers() }: PagesOptions, parts: PageParts): Pages => {
   const state: { browser?: Browser | undefined } = {};
   const tabs = new Map<string, Tab>();
   // Tabs went with a lost connection, and the agent hasn't heard yet.
-  const gone = { tabs: "", times: 0 };
-  const counts = { tabs: 0, pages: 0, pictures: 0 };
+  const gone = { tabs: "", times: 0, all: new Set<string>() };
+  // Tabs with a lower number belonged to an earlier process.
+  const firstTab = numbers.last("tabs") + 1;
+  const counts = { pages: 0, pictures: 0 };
   // When a tab last closed.
   const last = { closed: 0 };
+  // When those closed that the agent didn't close itself.
+  const closedAt = new Map<string, number>();
+  const log = createEventLog(numbers);
 
   // The windows by the names the agent knows them by. A name stays with its window.
   const windowNames = new Map<string, string>();
@@ -144,15 +157,37 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
   const adopt = (page: Page): Tab => {
     const known = [...tabs.values()].find((tab) => tab.page === page);
     if (known !== undefined) return known;
-    const tab: Tab = { name: `t${counts.tabs += 1}`, page, incognito: [...tabs.values()].some((other) => other.page.id === page.opener && other.incognito), shown: undefined, notes: [], queue: Promise.resolve(), ended: Promise.withResolvers<void>() };
+    const opener = [...tabs.values()].find((other) => other.page.id === page.opener);
+    const tab: Tab = { name: `t${numbers.next("tabs")}`, page, incognito: opener?.incognito === true, shown: undefined, notes: [], queue: Promise.resolve(), ended: Promise.withResolvers<void>(), isClosing: false, followers: new Set() };
     tabs.set(tab.name, tab);
+    const its = [tab.name];
+    log.add({ event: "opened", tabs: its, opener: opener?.name });
+    const reported = { url: "about:blank" };
+    const moved = (): void => {
+      for (const follower of tab.followers) follower();
+      if (page.url() === reported.url) return;
+      reported.url = page.url();
+      log.add({ event: "address", tabs: its, page: { url: short(page.url(), 1000) } });
+    };
+    const loaded = (): void => {
+      const url = page.url();
+      if (url === "about:blank") return;
+      void inTime(page.evaluate("document.title"), 1000).catch(() => "").then((title) => {
+        // A title that came after the next page isn't this one's.
+        if (tabs.has(tab.name)) log.add({ event: "loaded", tabs: its, page: { title: page.url() === url ? short(String(title)) : "", url: short(url, 1000) } });
+      });
+    };
     const note = (text: string): void => { if (tab.notes.length < mostNotes) tab.notes.push(short(text)); };
     page.events = {
-      closed: () => { last.closed = performance.now(); tabs.delete(tab.name); tab.ended.resolve(); },
+      closed: () => { last.closed = performance.now(); if (!tab.isClosing) closedAt.set(tab.name, last.closed); tabs.delete(tab.name); log.add({ event: "closed", tabs: its, by: tab.isClosing ? "you" : "other" }); tab.ended.resolve(); },
       crashed: () => { note("The page crashed. Reload it."); },
-      warned: (text) => { if (isNote(text)) note(text); },
+      warned: (text) => { if (isNote(text)) note(text); if (text.includes("dialogs aren't shown")) log.add({ event: "dialog", tabs: its, page: { says: short(text) } }); },
       askedForFile: () => { note("The page asked for a file. Use the upload step on the same element."); },
+      moved, loaded,
     };
+    // A pop-up can be further along by now.
+    moved();
+    if (page.hasLoaded()) loaded();
     return tab;
   };
   const browser = async (): Promise<Browser> => {
@@ -171,6 +206,10 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
   // tell who closed it.
   const waitForLoss = async (times: number): Promise<void> => {
     while (gone.times === times && performance.now() < last.closed + lossWithin) await sleep(50);
+  };
+  const wasClosed = (name: string): boolean => {
+    const number = Number(/^t([1-9]\d*)$/.exec(name)?.[1] ?? Number.NaN);
+    return !tabs.has(name) && number >= firstTab && number <= numbers.last("tabs");
   };
   const names = (): string => [...tabs.keys()].join(", ");
   const tabCalled = (name: string): Tab => {
@@ -243,7 +282,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
   };
   const about = async (tab: Tab): Promise<string> => `${short(String(await inTime(tab.page.evaluate("document.title")).catch(() => "")))}\n${short(tab.page.url(), 1000)}`.trim();
   const locate = async (tab: Tab, target: Target): Promise<Find> => {
-    if (target.by === "text") return { by: "selector", selector: `internal:text=${JSON.stringify(target.text)}i` };
+    if (target.by === "text") return { by: "selector", selector: textSelector(target.text) };
     // An unknown role finds nothing.
     if (target.by === "role") return { by: "selector", selector: `role=${target.role}[name=${JSON.stringify(target.name)}]` };
     const reference = readReference(target.reference);
@@ -284,16 +323,44 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
         return;
       case "wait":
       case "wait-gone": {
-        const selector = `internal:text=${JSON.stringify(step.text)}i`;
+        const selector = textSelector(step.text);
         for (const until = performance.now() + waitWithin; performance.now() < until && !stop.aborted; await sleep(100)) {
-          if (await page.shows(selector).catch((error: unknown) => { if (error instanceof Replaced) return undefined; throw error; }) === (step.verb === "wait")) return;
+          const shows = await page.shows(selector).catch((error: unknown) => { if (error instanceof Replaced) return undefined; throw error; });
+          // While a part of the page is loading, a missing text says nothing.
+          if (step.verb === "wait" ? shows === true : shows === false && await page.isReady().catch(() => false)) return;
         }
         throw new Problem(step.verb === "wait" ? "the text didn't show up" : "the text is still there");
       }
       case "pause": await Promise.race([sleep(step.ms), new Promise((resolve) => { stop.addEventListener("abort", resolve, { once: true }); })]);
     }
   };
-  const run = async (operation: Operation, stop: AbortSignal): Promise<Answer> => {
+  // Not in turn with the tab's other work, which goes on meanwhile.
+  const wait = async (tab: Tab, operation: Extract<Operation, { name: "wait" }>, stop: AbortSignal): Promise<Answer> => {
+    const { page, name } = tab;
+    const { times } = gone;
+    const limit = operation.for ?? "1m";
+    const ending = await waitFor({
+      url: page.url, isReady: page.isReady, nextChange: page.nextChange, forget: page.forget, ended: tab.ended.promise,
+      shows: (text) => page.shows(textSelector(text)),
+      onAddress: (moved) => { tab.followers.add(moved); return () => { tab.followers.delete(moved); }; },
+    }, operation, durationOf(limit) ?? 0, stop);
+    if (ending === "closed") {
+      if (!tab.isClosing) await waitForLoss(times);
+      if (gone.times !== times) return { outcome: "not connected", says: `${name}: the wait ended because ${brokeOff()}.${startAgain}` };
+      if (operation.closed) return done(`${name} is closed.`);
+      return failed(`${name}: the wait ended because the tab was closed${tab.isClosing ? " by another command of yours" : ", maybe by the user"}.`);
+    }
+    const now = async (): Promise<string> => await inTime(about(tab), 3000).catch(() => short(page.url(), 1000));
+    if (ending === "time") {
+      const shown = await inTime(page.evaluate("document.body?.innerText ?? ''"), 3000).catch(() => "");
+      return { outcome: "not yet", says: `${name}: nothing of that in ${limit}. This is what it shows now. To go on, wait again.`, page: `${await now()}\n${withoutReferences(shorten(String(shown).replaceAll(/\s*\n\s*/g, "\n").trim(), 1000).text)}` };
+    }
+    // The address is there before the page is.
+    if (ending === "url") await page.loaded(5000);
+    const reason = { text: `"${operation.text ?? ""}" shows`, gone: `"${operation.gone ?? ""}" is gone`, url: `the address fits ${operation.url ?? ""}`, stopped: "the command was stopped" }[ending];
+    return done(`${name}: ${reason}.`, await now());
+  };
+  const run = async (operation: Operation, stop: AbortSignal, send: Send): Promise<Answer> => {
     switch (operation.name) {
       case "open": {
         const address = checkedAddress(operation.url);
@@ -337,6 +404,17 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
           return done(left === 0 ? `${tab.name} answered:` : `${tab.name} answered, cut short. ${left} more characters: return less.`, text);
         });
       }
+      case "wait": {
+        // One that's gone already was here once.
+        if (operation.closed && operation.tab !== undefined && wasClosed(operation.tab)) return gone.all.has(operation.tab) ? { outcome: "not connected", says: `${operation.tab} went when ArcMod quit or the connection to it broke off.${startAgain}` } : done(`${operation.tab} is closed.`);
+        return await wait(tabFor(operation.tab), operation, stop);
+      }
+      case "events": {
+        const { tab, since } = operation;
+        if (tab !== undefined && !wasClosed(tab)) tabCalled(tab);
+        await follow(log, { tab, since, limit: operation.for === undefined ? undefined : durationOf(operation.for) }, stop, send);
+        return done("");
+      }
       case "tabs": {
         if (tabs.size === 0) return done(`This session has no tabs open.${lostTabs()}`);
         return done(`${tabs.size === 1 ? "1 tab" : `${tabs.size} tabs`} of this session:`, (await Promise.all([...tabs.values()].map(async (tab) => `${tab.name}${tab.incognito ? " (incognito)" : ""}  ${(await about(tab)).replace("\n", "  ")}`))).join("\n"));
@@ -354,7 +432,7 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
       }
       case "close": {
         const going = operation.tabs.includes("all") ? [...tabs.values()] : operation.tabs.map(tabCalled);
-        await Promise.all(going.map(async ({ page }) => { await page.close(); }));
+        await Promise.all(going.map(async (tab) => { tab.isClosing = true; await tab.page.close(); }));
         return done(going.length === 0 ? "No tabs were open." : `Closed ${going.map(({ name }) => name).join(", ")}.${tabs.size === 0 ? "" : ` Still open: ${names()}.`}`);
       }
       case "shot": {
@@ -438,11 +516,11 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
 
   return {
     hasTabs: () => tabs.size > 0,
-    run: async (operation, stop) => {
+    run: async (operation, stop, send) => {
       const { times } = gone;
       try {
         // A tab that was lost with its connection isn't there, so only opening one asks for a connection.
-        return await run(operation, stop);
+        return await run(operation, stop, send);
       } catch (error) {
         if (error instanceof NotConnected) return { outcome: "not connected", says: error.message };
         if (error instanceof Problem && error.message === closedTab) await waitForLoss(times);
@@ -454,7 +532,9 @@ export const createPages = ({ connect, folder, upload }: PagesOptions, parts: Pa
     lost: () => {
       const { browser: open } = state;
       state.browser = undefined;
-      if (tabs.size > 0) gone.tabs = names();
+      if (tabs.size > 0) { gone.tabs = names(); log.add({ event: "disconnected", tabs: [...tabs.keys()] }); }
+      // An ArcMod that quits closes its tabs first.
+      for (const name of [...tabs.keys(), ...[...closedAt].flatMap(([name, at]) => performance.now() - at < lossWithin ? [name] : [])]) gone.all.add(name);
       gone.times += 1;
       for (const { ended } of tabs.values()) ended.resolve();
       tabs.clear();
