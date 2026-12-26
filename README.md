@@ -311,6 +311,13 @@ you're doing. You can watch it and sign in there. All incognito windows share th
 ones you have open. With `--headless` there's no window, and the session is the agent's own and always signed out. To let
 the agent work in an incognito window of yours, tell it to use that one: `open --incognito --window w3`.
 
+If your own window is in full screen while an agent has a window of its own, macOS can show you the agent's first:
+
+- **When you come back to ArcMod from the desktop,** because macOS picks a window on the desktop you're on. Swipe to your
+  own. From another app in full screen, you go straight to it.
+- **When you show ArcMod again after hiding it.** Until you swipe to your own window or click in the agent's, what you
+  type goes to your own window, although you can't see it.
+
 ArcMod brings the command along. At its first launch it asks your shell where it looks for commands, which runs your
 shell's start files. Then it puts `arcmod` in `/usr/local/bin`, `/opt/homebrew/bin` or `~/.local/bin`, the first of them
 that your shell uses and ArcMod can change. If there's none, **Settings → ArcMod** has a button that asks for your
