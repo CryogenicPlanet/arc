@@ -43,6 +43,22 @@ const savedCookies = (folder = userData): string => {
     database.close();
   }
 };
+// Made-up payment methods: numbers for testing, by the name on the card. The one IBAN has none.
+const cards: Readonly<Record<string, string>> = { "Untouched Card": "4111111111111111", "Retyped Card": "5555555555554444", "Removed Card": "378282246310005" };
+const iban = "DE89370400440532013000";
+// Whether each is still as it was saved. The same number is always encrypted to the same bytes.
+const savedCards = (folder = userData): string => {
+  const database = new Database(join(folder, "Default/Web Data"), { readonly: true });
+  try {
+    const state = (value: Uint8Array | null, saved: string): string => value === null || value.length === 0 ? "EMPTY" : Buffer.from(value).equals(encrypt(deriveKey(TEST_KEY_PASSWORD), Buffer.from(saved))) ? "kept" : "ANOTHER";
+    return [
+      ...(database.query("SELECT name_on_card AS name, card_number_encrypted AS value FROM credit_cards ORDER BY name_on_card DESC").all() as readonly { name: string; value: Uint8Array | null }[]).map(({ name, value }) => `${name} ${state(value, cards[name] ?? "")}`),
+      ...(database.query("SELECT value_encrypted AS value FROM local_ibans").all() as readonly { value: Uint8Array | null }[]).map(({ value }) => `IBAN ${state(value, iban)}`),
+    ].join(", ") || "none";
+  } finally {
+    database.close();
+  }
+};
 const at = (value: unknown, path: string): unknown => path.split(".").reduce<unknown>((inner, key) => isRecord(inner) ? inner[key] : undefined, value);
 // A setting that Chromium protects from other programs, once ArcMod has quit.
 const protectedSetting = (path: string): unknown => at(JSON.parse(readFileSync(join(userData, "Default/Secure Preferences"), "utf8")), path);
@@ -160,10 +176,16 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
     const settings = await openTab("chrome://settings");
     await settings.evaluate(`new Promise(done=>chrome.settingsPrivate.setPref('homepage',${JSON.stringify(homepage)},'',done))`);
     settings.close();
+    const payments = await openTab("chrome://settings/payments");
+    for (const [name, cardNumber] of Object.entries(cards)) await payments.evaluate(`chrome.autofillPrivate.saveCreditCard(${JSON.stringify({ name, cardNumber, expirationMonth: "12", expirationYear: "2039" })})`);
+    await payments.evaluate(`chrome.autofillPrivate.saveIban(${JSON.stringify({ value: iban, nickname: "" })})`);
+    payments.close();
     for (const host of ["127.0.0.1", "localhost"]) await visit("kept", host);
     const seen = await visit("see");
     await leave();
     if (seen !== good || protectedSetting("homepage") !== homepage || protectedSetting("extensions.ui.developer_mode") !== true) throw new Error(`the profile wasn't filled: a page got ${seen}, homepage ${String(protectedSetting("homepage"))}`);
+    const allCards = "Untouched Card kept, Retyped Card kept, Removed Card kept, IBAN kept";
+    if (savedCards() !== allCards) throw new Error(`the profile wasn't filled: its cards are ${savedCards()}`);
     // v0.3.0 saved two checks for each protected setting: an older one, and one that needs the key.
     for (const check of ["homepage", "homepage_encrypted_hash"]) if (typeof protectedSetting(`protection.macs.${check}`) !== "string") throw new Error(`this engine doesn't save ${check} any more, so the profile isn't as v0.3.0 left it`);
     cpSync(dirname(userData), filled, { recursive: true, verbatimSymlinks: true });
@@ -282,21 +304,39 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
     // Deleting needs Chromium's own pages, and so the debugging port, which the engine opens only for another folder. It
     // doesn't get the key for one either.
     const elsewhere = join(scratch, "other-folder");
-    const deleting = async (cookies: readonly Cookie[], remove: () => Promise<string | undefined>): Promise<{ readonly before: string; readonly after: string; readonly wrong: string | undefined }> => {
-      await restore();
-      writeCookies(24, cookies);
+    const without = async (read: (folder: string) => string, act: () => Promise<string | undefined>): Promise<{ readonly before: string; readonly after: string; readonly wrong: string | undefined }> => {
       rmSync(elsewhere, { recursive: true, force: true });
       cpSync(userData, elsewhere, { recursive: true, verbatimSymlinks: true });
       for (const name of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) rmSync(join(elsewhere, name), { force: true });
       await start({ keepData: true, keychain: "refused", args: [`--user-data-dir=${elsewhere}`] });
       if (appSaid(/made-up Keychain: in use/) === undefined || !(await visit("see")).startsWith("no login")) throw new Error("the start says nothing: it could read the logins");
-      const before = savedCookies(elsewhere);
-      const wrong = await remove();
+      const before = read(elsewhere);
+      const wrong = await act();
       await leave();
-      const after = savedCookies(elsewhere);
+      const after = read(elsewhere);
       await start();
       return { before, after, wrong };
     };
+    const deleting = async (cookies: readonly Cookie[], remove: () => Promise<string | undefined>): ReturnType<typeof without> => {
+      await restore();
+      writeCookies(24, cookies);
+      return await without(savedCookies, remove);
+    };
+    // With its number typed again, a card is written again. An engine without the key could only write an empty number.
+    report(await watch("retyping a saved card or editing an IBAN in Settings keeps their numbers, and removing a card removes it", async () => {
+      await restore();
+      const { before, after, wrong } = await without(savedCards, async () => {
+        const settings = await openTab("chrome://settings/payments");
+        const done = await settings.evaluate(`(async()=>{const api=chrome.autofillPrivate,cards=await api.getCreditCardList(),guid=name=>cards.find(card=>card.name===name).guid;
+          await api.saveCreditCard({guid:guid('Retyped Card'),name:'Retyped Card',cardNumber:'${cards["Retyped Card"]}',expirationMonth:'11',expirationYear:'2038'});
+          const [iban]=await api.getIbanList();await api.saveIban({guid:iban.guid,value:'${iban}',nickname:'edited'});
+          await api.removePaymentsEntity(guid('Removed Card'));return 'done'})().catch(String)`);
+        await Bun.sleep(1500);
+        settings.close();
+        return done === "done" ? undefined : `Settings: ${String(done)}`;
+      });
+      return before !== allCards ? `before it, the file had ${before}` : wrong ?? (after === "Untouched Card kept, Retyped Card kept, IBAN kept" ? undefined : `the file has ${after}`);
+    }));
     report(await watch("Delete browsing data also deletes the logins it can't read", async () => {
       const { before, after, wrong } = await deleting(sites, async () => {
         const page = await clearDataPage();

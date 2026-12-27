@@ -1233,6 +1233,7 @@
     "no key, and none could be saved: ArcMod says that logins won't be kept, and Continue ends it for this start",
     "quitting from outside works while the alert is open",
     "refused: ArcMod says why you're signed out, pages go on loading, and Continue ends it for this start",
-    "refused: logins, protected settings and a loaded extension are there at the next two starts"
+    "refused: logins, protected settings and a loaded extension are there at the next two starts",
+    "retyping a saved card or editing an IBAN in Settings keeps their numbers, and removing a card removes it"
   ]
 }
