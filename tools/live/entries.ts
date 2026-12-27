@@ -320,19 +320,23 @@ const allOpen = async (parts: readonly string[]): Promise<string | undefined> =>
 // A link or file that another app opens while ArcMod isn't running, which starts it. Arc keeps these aside until its
 // windows are back (AppState.urlsToOpenAfterStateRestoration) and opens them then, a path that a running Arc never uses.
 // macOS brings the windows back only if "Close windows when quitting an application" is off, so both ways are tried.
-// After about a week without a restart, macOS often starts an app without its link, whatever the app (seen on 2026-12-22
-// with one that has nothing of ours in it), so a start only counts if the event arrived. Returns why there's nothing to
-// look at.
-const notDelivered = "macOS started ArcMod without delivering the link or file";
-const startWith = async (opening: readonly string[], restore: boolean, prepare: () => Promise<void>, tries = 4): Promise<string | undefined> => {
+// It often starts an app without its link, whatever the app: 45 of 60 times on one Mac (notes/live-test-runs.md). Then
+// ArcMod is as it was before, so only the start is tried again, until the event arrives. Returns why there's nothing to
+// look at. `leave` comes before each time it quits.
+const notDelivered = "macOS started ArcMod without delivering the link or file, again and again for 5 minutes";
+const startWith = async (opening: readonly string[], restore: boolean, prepare: () => Promise<void> = async () => {}, leave: () => Promise<void> = async () => {}): Promise<string | undefined> => {
   await start({ restore });
   await prepare();
-  if (!await quit()) return "it didn't quit";
-  const wrong = await start({ keepData: true, restore, opening }).then(() => undefined, (error: unknown) => `it didn't start: ${String(error)}`);
-  if (wrong !== undefined) return wrong;
-  const seen = (await probe({ do: "events" }))?.events;
-  if (Array.isArray(seen) && seen.some((event) => /^(GURL\/GURL|aevt\/odoc)/.test(String(event)))) return undefined;
-  return tries > 1 ? await startWith(opening, restore, prepare, tries - 1) : notDelivered;
+  const until = Date.now() + 5 * 60_000;
+  while (Date.now() < until) {
+    await leave();
+    if (!await quit()) return "it didn't quit";
+    const wrong = await start({ keepData: true, restore, opening }).then(() => undefined, (error: unknown) => `it didn't start: ${String(error)}`);
+    if (wrong !== undefined) return wrong;
+    const seen = (await probe({ do: "events" }))?.events;
+    if (Array.isArray(seen) && seen.some((event) => /^(GURL\/GURL|aevt\/odoc)/.test(String(event)))) return undefined;
+  }
+  return notDelivered;
 };
 export const startedByLink: Group = { name: "links that start ArcMod", run: async (site, report) => {
   const folder = mkdtempSync(join(tmpdir(), "arcmod-live-"));
@@ -348,8 +352,7 @@ export const startedByLink: Group = { name: "links that start ArcMod", run: asyn
   ];
   // Two sites: Arc itself reuses a Little Arc for the same one.
   for (const one of cases) {
-    const wrong = await startWith(one.opening, one.restore, async () => {
-      (await openTab(link("before"))).close();
+    const wrong = await startWith(one.opening, one.restore, async () => { (await openTab(link("before"))).close(); }, async () => {
       if (one.windowless === true) await waitFor(async () => { if (await browserWindows() === 0) return true; await tell("close front window"); await Bun.sleep(600); return undefined; }, 15);
     });
     if (wrong === notDelivered) { report({ name: one.name, outcome: "untested", detail: wrong }); continue; }
@@ -371,7 +374,7 @@ export const startedByLink: Group = { name: "links that start ArcMod", run: asyn
       return before === undefined ? "the tab from before is gone" : await tabWorks(before, false);
     }));
   }
-  const settings = await startWith(["arcbrowser://max-preferences"], true, async () => {});
+  const settings = await startWith(["arcbrowser://max-preferences"], true);
   if (settings === notDelivered) report({ name: "arcBrowser://max-preferences starts ArcMod and opens Settings", outcome: "untested", detail: settings });
   else report(await watch("arcBrowser://max-preferences starts ArcMod and opens Settings", async () =>
     settings ?? (await waitFor(async () => (await picture()).settings ? true : undefined, 8) === undefined ? "no settings window opened" : undefined)));

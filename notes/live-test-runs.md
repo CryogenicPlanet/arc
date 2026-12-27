@@ -49,7 +49,9 @@ Search again for `BrowserView::GetBrowserViewForBrowser`, `BrowserElementsViews:
   has old apps under IDs that are in use again. It then ignores the note that a link is coming. The system log says
   "Attempted to hint an app for which we already have an app" for each of the 9 lost links in a run of 10, and not for
   the one that arrived. Restarting that Mac helped (2026-12-24): the bare app got 10 of 10 links, and none of
-  the start checks was "not tested". If they are again, restart it.
+  the start checks was "not tested". Three days later 45 of 60 were lost again, each with that message, and none of the
+  15 others had it. Karabiner on that Mac starts a helper every 1.4 seconds, which uses up the IDs. So the checks now
+  start ArcMod again until its link arrives, for up to 5 minutes. If one is still "not tested", restart the Mac.
 - **Scrolling in incognito** (2026-12-17): reported, never reproduced. A long local page scrolled the same in both kinds of window. Real sites and a hand on a trackpad weren't tested.
 - **Archive Tab after selecting a background tab** (2026-12-21): works, and has a check.
 - **Agents followed your selected tab** (2026-12-21): Computer Use drives Arc's window, so it shares your selection. ArcMod's agent tools and Playwright address each page directly, and have a check.
