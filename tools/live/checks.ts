@@ -3599,6 +3599,22 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     if (!asked.includes("confirm() was answered Cancel") || !asked.includes('button "false"')) return `a page's question answered ${asked.slice(0, 400)}`;
     return await disturbed();
   }));
+  // The unit tests only try the compiled program without its work on pages. There, too, something missing can stop it.
+  report(await watch("arcmod: missing and odd arguments get an answer, and nothing breaks", async () => {
+    const address = `${site.url}/form?odd`;
+    const lines = [["read", "t9"], ["read", "u9"], ["read", "--find", "nothing"], ["read", "t1", "--within", "a9999"], ["read", "t1", "--max", "1"], ["read", "--text", "--find", "Orders"], ["do", "press Nokey"], ["do", "scroll a9999"], ["do", "scroll up"],
+      ["do", 'fill textbox "Nothing" x'], ["do", 'fill textbox "Name"'], ["do", 'select combobox "Color" Nothing'], ["do", 'upload button "File" nothing.txt'], ["do", "wait-gone nothing"], ["script", "undefined"], ["script", "null"], ["script", "}"], ["script", "throw null"],
+      ["wait", "--url", "x", "--for", "1s"], ["wait", "--gone", "nothing"], ["wait", "t9", "x"], ["wait", "--event", "x", "--for", "1s"], ["events", "--since", "99999"], ["events", "--all", "--since", "0"], ["events", "t9", "--since", "0"], ["shot", "--on", "a9999"], ["close", "t9"], ["close", "u9"],
+      ["open", "https://"], ["open", "x y"], ["open", "chrome://settings"], ["open", address, "--profile", "Nobody"], ["open", address, "--window", "w9"], ["tabs", "--all"], ["here"], ["windows"], ["action"], ["action", "x"], ["action", "tab.show", "t1", "--with", "u9"]];
+    const wrong: string[] = [];
+    for (const words of lines) {
+      const { code, said } = await one.run(words, { stopAfter: 30_000 });
+      if (![0, 1, 3].includes(code) || said.trim() === "" && words[0] !== "events" || /Uncaught|TypeError|representable/.test(said)) wrong.push(`${words.join(" ")} answered ${code} ${said.slice(0, 200)}`);
+    }
+    if (wrong.length > 0) return wrong.join("; ");
+    const page = await fill(one, "t1");
+    return page.includes('heading "Orders"') ? await disturbed() : `after that, read answered ${page.slice(0, 300)}`;
+  }));
   // Chromium drops input for a page that isn't drawn, and answers "done". These are the steps, and what the page has then.
   const inputs = [['click button "Go"', "out.textContent.includes('clicked')"], ['type textbox "Typed" a', "document.querySelector('[aria-label=Typed]').value.includes('a')"], ["press b", "document.querySelector('[aria-label=Typed]').value.includes('b')"], ['fill textbox "Filled" Ada', "document.querySelector('[aria-label=Filled]').value === 'Ada'"]] as const;
   const tryInputs = async (agent: TestAgent, name: string, onReady: () => Promise<unknown> = async () => {}): Promise<readonly { readonly step: string; readonly isDone: boolean; readonly arrived: boolean; readonly text: string }[]> => {

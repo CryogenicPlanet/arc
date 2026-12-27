@@ -3,12 +3,13 @@
 // in pages.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseStep, type Operation, type Step, type Target } from "./arcmod-operations";
-import { changes, done, failed, emptyFrames, find, focus, framesIn, hideText, noteMissing, outline, pageLetters, readReference, shorten, within, withOwnText, withoutReferences, type Answer } from "./arcmod-text";
+import { describeActions, eventNames, resultLines, tabArguments } from "./arcmod-actions";
+import { longest, parseStep, type Operation, type Step, type Target } from "./arcmod-operations";
+import { changes, done, failed, emptyFrames, find, focus, framesIn, hideText, noteMissing, outline, pageLetters, readReference, shorten, within, withOwnText, withoutMarks, withoutReferences, type Answer } from "./arcmod-text";
 import { createNumbers, type Numbers } from "./arcmod-session";
-import { createEventLog, durationOf, follow, isYours, waitFor, type Ending, type Send } from "./arcmod-watch";
-import { PageError, Problem, Replaced, closedTab, createDriver, inTime, sleep, type Driver, type Find, type Page, type PageParts } from "./page-driver";
-import { ordinaryPage, type OpenProfile, type OpenWindow, type OtherTab, type Place, type TabProxy } from "./tab-proxy";
+import { createEventLog, durationOf, eventLine, follow, isYours, waitFor, type Ending, type Send } from "./arcmod-watch";
+import { NoAnswer, PageError, Problem, Replaced, closedTab, createDriver, inTime, sleep, type Driver, type Find, type Page, type PageParts } from "./page-driver";
+import { isRecord, ordinaryPage, type Json, type OpenProfile, type OpenWindow, type OtherTab, type Place, type TabProxy } from "./tab-proxy";
 
 export interface Pages {
   readonly run: (operation: Operation, stop: AbortSignal, send: Send) => Promise<Answer>;
@@ -36,6 +37,8 @@ const mostChanges = 6000;
 // Longer than any wait inside a step, for the ones that don't end by themselves.
 const stepWithin = 40_000;
 const scriptWithin = 60_000;
+// The engine ends an action of ArcMod's after 30 seconds and says so.
+const actionWithin = 35_000;
 // How long the connection may take to follow a tab that goes, and how long a command then has to say how far it got.
 const lossWithin = 2000;
 const partingWithin = 3000;
@@ -59,6 +62,8 @@ interface Tab {
   // When it's closed, by anyone, and whether that was the agent.
   readonly ended: PromiseWithResolvers<void>;
   isClosing: boolean;
+  // Until ArcMod has answered whether it closes it: only that tells who did.
+  asked: Promise<void> | undefined;
   // Why it's gone, if it isn't closed.
   left: string | undefined;
   // The dialog that a tab of the user's shows them now, and who hears of the next one.
@@ -70,8 +75,9 @@ interface Tab {
   // Who wants to know when it shows another address.
   readonly followers: Set<() => void>;
 }
-// A tab of the user's that the agent has a name for, and the use of it while a command needs it.
-interface Theirs { readonly name: string; readonly target: string; users: number; driver: Driver | undefined; tab: Tab | undefined; coming: Promise<Tab> | undefined; leaving: Promise<void>; timer: ReturnType<typeof setTimeout> | undefined }
+// A tab of the user's that the agent has a name for, and the use of it while a command needs it. `target` is its page,
+// which one that isn't loaded doesn't have. `arc` is Arc's ID for the tab and the window, if ArcMod named it.
+interface Theirs { readonly name: string; target: string | undefined; arc: { readonly tab: string; readonly window: string } | undefined; users: number; driver: Driver | undefined; tab: Tab | undefined; coming: Promise<Tab> | undefined; leaving: Promise<void>; timer: ReturnType<typeof setTimeout> | undefined }
 const askedUser = "the page asks the user something in a dialog on their screen, and waits for them. Tell them";
 // A page of the user's that shows them a dialog stands still until they answer. That's for them to do.
 const unlessAsked = async <Result>(tab: Tab, work: () => Promise<Result>): Promise<Result> => {
@@ -152,7 +158,8 @@ const runScript = async (page: Page, code: string, wanted: AbortSignal): Promise
 export const explained = (error: unknown): { readonly message: string; readonly detail: string | undefined } => { const { message, detail } = explain(error); return { message, detail }; };
 
 export const createPages = ({ connect, folder, upload, numbers = createNumbers(), keepFor = 60_000 }: PagesOptions, parts: PageParts): Pages => {
-  const state: { browser?: Browser | undefined } = {};
+  // `listens`: the agent asked for what happens in ArcMod itself.
+  const state: { browser?: Browser | undefined; listens: boolean } = { listens: false };
   const tabs = new Map<string, Tab>();
   // The user's, apart from the agent's own: what closes or counts those never goes over these.
   const theirs = new Map<string, Theirs>();
@@ -169,14 +176,15 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
 
   // The windows by the names the agent knows them by. A name stays with its window.
   const windowNames = new Map<string, string>();
+  const windowCalled = (shared: string): string => {
+    const name = windowNames.get(shared) ?? `w${windowNames.size + 1}`;
+    windowNames.set(shared, name);
+    return name;
+  };
   const windowsOf = async (proxy: TabProxy): ReturnType<TabProxy["windows"]> => await inTime(proxy.windows()).catch((error: unknown) => { throw new Problem(error instanceof Error ? error.message : String(error)); });
   const listWindows = async (proxy: TabProxy): Promise<Listed> => {
     const { windows, profiles } = await windowsOf(proxy);
-    return { profiles, windows: windows.map((window) => {
-      const name = windowNames.get(window.shared) ?? `w${windowNames.size + 1}`;
-      windowNames.set(window.shared, name);
-      return { ...window, name };
-    }) };
+    return { profiles, windows: windows.map((window) => ({ ...window, name: windowCalled(window.shared) })) };
   };
   const placeFor = async (proxy: TabProxy, { incognito, headless, profile, window }: Extract<Operation, { name: "open" }>): Promise<Place> => {
     if (profile === undefined && window === undefined) return { incognito, headless };
@@ -210,7 +218,7 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
   };
   // Keeps up with what happens to a tab.
   const follows = (page: Page, name: string, address: string, goes: () => void): Tab => {
-    const tab: Tab = { name, page, incognito: false, shown: undefined, notes: [], queue: Promise.resolve(), ended: Promise.withResolvers<void>(), isClosing: false, left: undefined, dialog: undefined, dialogs: new Set(), leaving: "no", refusals: new Set(), followers: new Set() };
+    const tab: Tab = { name, page, incognito: false, shown: undefined, notes: [], queue: Promise.resolve(), ended: Promise.withResolvers<void>(), isClosing: false, asked: undefined, left: undefined, dialog: undefined, dialogs: new Set(), leaving: "no", refusals: new Set(), followers: new Set() };
     const its = [name];
     const reported = { url: address };
     const moved = (): void => {
@@ -233,9 +241,12 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
         goes();
         if (left !== undefined) tab.left = left;
         else {
-          last.closed = performance.now();
-          if (!tab.isClosing) closedAt.set(tab.name, last.closed);
-          log.add({ event: "closed", tabs: its, by: tab.isClosing ? "you" : "other" });
+          const at = last.closed = performance.now();
+          const tell = (): void => {
+            if (!tab.isClosing) closedAt.set(tab.name, at);
+            log.add({ event: "closed", tabs: its, by: tab.isClosing ? "you" : "other" });
+          };
+          if (tab.asked === undefined) tell(); else void tab.asked.then(tell);
         }
         tab.ended.resolve();
       },
@@ -252,6 +263,7 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
         tab.dialog = undefined;
         const { leaving } = tab;
         tab.leaving = leaving === "asks for the agent" && !yes ? "stays" : "no";
+        if (leaving === "asks for the agent" && yes) tab.isClosing = true;
         if (leaving !== "no" && !yes) for (const hear of tab.refusals) hear();
       },
       wantsTab: (address) => { note(`The page asked for a new tab, which ArcMod only opens if this one is on screen: ${address}`); },
@@ -265,13 +277,17 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
     if (state.browser?.proxy === proxy) return state.browser;
     state.browser = { proxy, driver: createDriver(proxy, parts, adopt) };
     gone.tabs = "";
+    if (state.listens) proxy.listen(heard).catch(() => undefined);
     return state.browser;
   };
 
   const nameOf = (target: string): string => {
     const known = [...theirs.values()].find((one) => one.target === target);
-    const name = known?.name ?? `u${numbers.next("theirs")}`;
-    if (known === undefined) theirs.set(name, { name, target, users: 0, driver: undefined, tab: undefined, coming: undefined, leaving: Promise.resolve(), timer: undefined });
+    return known?.name ?? nameNew(target, undefined);
+  };
+  const nameNew = (target: string | undefined, arc: Theirs["arc"]): string => {
+    const name = `u${numbers.next("theirs")}`;
+    theirs.set(name, { name, target, arc, users: 0, driver: undefined, tab: undefined, coming: undefined, leaving: Promise.resolve(), timer: undefined });
     return name;
   };
   const listTheirs = async (): Promise<{ readonly tabs: readonly (OtherTab & { readonly name: string })[]; readonly closedOff: number }> => {
@@ -280,11 +296,13 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
     return { closedOff, tabs: found.map((one) => ({ ...one, name: nameOf(one.id) })) };
   };
   const attach = async (one: Theirs): Promise<Tab> => {
+    const { target } = one;
+    if (target === undefined) throw new Problem(`${one.name} isn't loaded, so there's no page to use yet. arcmod action tab.load ${one.name} loads it.`);
     await one.leaving;
     one.coming ??= (async (): Promise<Tab> => {
       const { driver } = await browser();
       one.driver = driver;
-      const page = await driver.borrow(one.target);
+      const page = await driver.borrow(target);
       const tab = follows(page, one.name, page.url(), () => { if (one.tab === tab) { one.tab = undefined; one.coming = undefined; } });
       // It was closed before anyone listened.
       if (page.isClosed()) throw new Problem(closedTab);
@@ -304,13 +322,169 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
     one.leaving = driver.giveBack(tab.page).catch(() => undefined);
     await one.leaving;
   };
+  // The name for a tab that ArcMod tells of by Arc's ID. The same tab can be in two windows, with a page in each. Only a
+  // list tells whether one without a page isn't loaded; elsewhere, one that has no name yet stays without.
+  const nameTab = (tab: string, window: string, target: string | undefined, isListed: boolean): string | undefined => {
+    const own = [...tabs.values()].find(({ page }) => page.id === target);
+    if (own !== undefined) return own.name;
+    const same = [...theirs.values()].find(({ arc }) => tab !== "" && arc?.tab === tab && arc.window === window);
+    if (target === undefined && !isListed) return same?.name;
+    if (same !== undefined && same.target === target) return same.name;
+    const arc = tab === "" ? undefined : { tab, window };
+    const known = target === undefined ? undefined : [...theirs.values()].find((one) => one.target === target);
+    if (known !== undefined) {
+      known.arc = arc ?? known.arc;
+      // The user loaded it, and its page got a name before anyone knew that. Both names are the same tab's now.
+      if (same !== undefined && same.target === undefined) theirs.set(same.name, known);
+      else if (same !== undefined) same.arc = undefined;
+      return known.name;
+    }
+    // It was loaded. With another page than the one the name was for, it gets a new name.
+    if (same !== undefined && same.target === undefined) { same.target = target; return same.name; }
+    if (same !== undefined) same.arc = undefined;
+    return nameNew(target, arc);
+  };
+  // What ArcMod says, with the agent's names for its IDs. The other texts can come from a web page or the user.
+  const named = (value: unknown, around = ""): unknown => {
+    if (typeof value === "string") return short(value, 1000);
+    if (Array.isArray(value)) return value.map((one: unknown) => named(one, around));
+    return isRecord(value) ? namedRecord(value, around) : value;
+  };
+  const namedRecord = (value: Json, around: string): Json => {
+    const window = typeof value.window === "string" ? value.window : around;
+    const [tab, target] = [value.tab, value.targetId].map((id) => typeof id === "string" && id !== "" ? id : undefined);
+    const name = tab === undefined && target === undefined ? undefined : nameTab(tab ?? "", window, target, value.loaded !== undefined);
+    const result: Record<string, unknown> = name === undefined ? {} : { tab: name };
+    for (const [key, item] of Object.entries(value)) {
+      if (key === "window" && typeof item === "string") result.window = windowCalled(item);
+      else if (key !== "tab" && key !== "targetId") result[key] = named(item, window);
+    }
+    return result;
+  };
+  const heard = (event: string, data: Json): void => {
+    const about = namedRecord(data, "");
+    const said = (key: string): string => typeof about[key] === "string" ? about[key] : "";
+    log.add({
+      event, tabs: said("tab") === "" ? [] : [said("tab")], window: said("window"), incognito: data.incognito === true, page: { name: said("name"), title: said("title"), url: said("url") },
+      ...(said("space") === "" ? {} : { space: said("space") }),
+    });
+  };
+  // Until the agent asks for it, nobody keeps a list of what the user does in ArcMod.
+  const listen = async (): Promise<void> => {
+    const { proxy } = await browser();
+    if (state.listens) return;
+    await inTime(proxy.listen(heard)).catch(inWords);
+    state.listens = true;
+  };
+  // ArcMod's reasons are its own words and tell the agent what to do, so they aren't marked as a page's. They're cleaned
+  // all the same, in case one ever has a page's words in it.
+  const inWords = (error: unknown): never => {
+    if (error instanceof NoAnswer) throw new Problem("ArcMod didn't answer. Try again later.");
+    throw error instanceof Problem ? error : new Problem(withoutMarks(short(error instanceof Error ? error.message : String(error), 500)));
+  };
+  const listActions = async (proxy: TabProxy, stop: AbortSignal): Promise<Json> => {
+    const list = await inTime(proxy.call("actions.list", {}), actionWithin, stop).catch(inWords);
+    if (!Array.isArray(list.actions) || list.actions.length === 0) throw new Problem("ArcMod's list of actions can't be read.");
+    return list;
+  };
+  const theirsCalled = (name: string): Theirs => {
+    const one = theirs.get(name);
+    if (one === undefined) throw new Problem(`There is no tab ${name}. tabs --all lists the user's tabs, and action tab.list those of a window.`);
+    return one;
+  };
+  const checkName = (name: string): void => { if (isYours(name)) theirsCalled(name); else tabCalled(name); };
+  // A tab of the user's can have two names (nameTab), and nobody may know yet that they're the same tab's. So this has to
+  // be asked for each event.
+  const namesOf = (name: string): readonly string[] => {
+    const one = theirs.get(name);
+    return one === undefined ? [name] : [...theirs].flatMap(([other, its]) => its === one ? [other] : []);
+  };
+  // Arc's IDs for the agent's names.
+  const idsFor = (given: Json): Json => {
+    const ids: Record<string, unknown> = { ...given };
+    if (typeof given.window === "string") {
+      const [shared] = [...windowNames].find(([, name]) => name === given.window) ?? [];
+      if (shared === undefined) throw new Problem(`There is no window ${given.window}. windows lists them.`);
+      ids.window = shared;
+    }
+    for (const key of tabArguments) {
+      const name = given[key];
+      if (typeof name !== "string") continue;
+      checkName(name);
+      const one = theirs.get(name);
+      ids[key] = one === undefined ? tabCalled(name).page.id : one.target ?? one.arc?.tab;
+      if (one === undefined || one.target !== undefined || one.arc === undefined) continue;
+      // Without a page, Arc's ID alone also means the same tab in another window.
+      if (ids.window === undefined) ids.window = one.arc.window;
+      if (ids.window !== one.arc.window) throw new Problem(`${name} isn't loaded, so ArcMod only knows it in ${windowCalled(one.arc.window)}. Load it first: arcmod action tab.load ${name}`);
+    }
+    return ids;
+  };
+  const action = async (name: string | undefined, given: Json, stop: AbortSignal): Promise<Answer> => {
+    // Before connecting, which can make ArcMod ask the user.
+    const ids = idsFor(given);
+    const { proxy } = await browser();
+    if (name === undefined || name === "actions.list") return done(describeActions(await listActions(proxy, stop)));
+    // The user can take their time to allow the connection, and nobody waits for the action any more.
+    if (stop.aborted) throw new Problem("the command was stopped");
+    const called = typeof given.tab === "string" ? given.tab : "";
+    const one = theirs.get(called);
+    const closing = name === "tab.close" ? tabs.get(called) ?? one?.tab : undefined;
+    const answered = Promise.withResolvers<void>();
+    if (closing !== undefined) { closing.isClosing = true; closing.asked = answered.promise; if (closing.leaving === "stays") closing.leaving = "no"; }
+    const call = async (): Promise<Json> => {
+      try { return await inTime(proxy.call(name, ids), actionWithin, stop); } catch (error) {
+        // The second one is the engine's.
+        if (error instanceof NoAnswer || (error instanceof Error && error.message === "ArcMod didn't answer")) throw new Problem("ArcMod didn't answer. It may have done it all the same, so check before you try again, such as with action tab.list.");
+        // Nobody knows either what comes of one that was stopped. But if ArcMod refused, it wasn't the agent who closes it,
+        // unless the page asks the user now and they agree.
+        if (closing !== undefined && !(error instanceof Problem)) {
+          closing.isClosing = false;
+          if (closing.leaving === "asks") closing.leaving = "asks for the agent";
+        }
+        return inWords(error);
+      } finally { answered.resolve(); }
+    };
+    const result = await call();
+    // tab.load only answers with the page it gave the tab.
+    const about = result.tab === undefined && result.targetId !== undefined && one?.arc !== undefined ? { tab: one.arc.tab, ...result } : result;
+    const { text, left } = shorten(resultLines(namedRecord(about, one?.arc?.window ?? "")), 4 * longest);
+    return done(text === "" ? `${name}: done.` : left === 0 ? `${name}:` : `${name}, cut short. ${left} more characters.`, text);
+  };
+  // Not in turn with anything: it only listens.
+  const waitForEvent = async (event: string, { tab, for: limit = "1m" }: Extract<Operation, { name: "wait" }>, stop: AbortSignal): Promise<Answer> => {
+    if (tab !== undefined) checkName(tab);
+    // What happens while this one still asks counts too.
+    const since = log.latest();
+    const { times } = gone;
+    const { proxy } = await browser();
+    const known = eventNames(await listActions(proxy, stop));
+    if (!known.includes(event)) throw new Problem(`ArcMod has no event ${event}. It has: ${known.join(", ") || "none"}.`);
+    if (tab !== undefined && !event.startsWith("tab.")) throw new Problem(`${event} isn't about a tab, so leave ${tab} out.`);
+    await listen();
+    const found: Json[] = [];
+    const ends = (line: Json): boolean => {
+      const isIts = tab === undefined || (Array.isArray(line.tabs) && line.tabs.some((name) => namesOf(tab).includes(String(name))));
+      return line.event === "disconnected" || (isIts && (line.event === event || (tab !== undefined && line.event === "closed")));
+    };
+    await follow(log, { tab: undefined, all: true, since, limit: durationOf(limit) }, stop, async (lines) => { found.push(...lines.filter(ends)); return found.length === 0; });
+    const [line] = found;
+    if (gone.times !== times) return { outcome: "not connected", says: `The wait ended because ${brokeOff()}.${startAgain}` };
+    if (line === undefined) return stop.aborted ? failed("wait failed: the command was stopped.") : { outcome: "not yet", says: `No ${event} in ${limit}. To go on, wait again.` };
+    return line.event === event ? done(`${event}:`, eventLine(line)) : failed(`${tab ?? ""}: the wait ended because the tab was closed.`);
+  };
+  // The user may have loaded a tab since it was listed. ArcMod says what page it has now.
+  const lookAgain = async (one: Theirs): Promise<Theirs> => {
+    if (one.target !== undefined || one.arc === undefined) return one;
+    const { proxy } = await browser();
+    named(await inTime(proxy.call("tab.list", { window: one.arc.window })).catch((): Json => ({})));
+    return theirs.get(one.name) ?? one;
+  };
   // The tab a command is about. One of the user's is only attached for the command and a while after it.
   const using = async (name: string | undefined, references: readonly string[], work: (tab: Tab) => Promise<Answer>): Promise<Answer> => {
-    const one = name === undefined ? [...theirs.values()].find(({ tab }) => tab !== undefined && references.some((reference) => tabOf(reference) === tab)) : isYours(name) ? theirs.get(name) : undefined;
-    if (one === undefined) {
-      if (name !== undefined && isYours(name)) throw new Problem(`There is no tab ${name}. tabs --all lists the user's tabs.`);
-      return await work(tabFor(name, references));
-    }
+    const found = name === undefined ? [...theirs.values()].find(({ tab }) => tab !== undefined && references.some((reference) => tabOf(reference) === tab)) : isYours(name) ? theirsCalled(name) : undefined;
+    if (found === undefined) return await work(tabFor(name, references));
+    const one = await lookAgain(found);
     one.users += 1;
     clearTimeout(one.timer);
     try { return await work(await attach(one)); } finally {
@@ -469,6 +643,7 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
     if (ending === "refused") return failed(`${name} stays open: the page asked the user whether to leave it, and they said no.`);
     if (ending === "closed" && tab.left !== undefined) return failed(`${name}: the wait ended because ${tab.left}.`);
     if (ending === "closed") {
+      await tab.asked;
       if (!tab.isClosing) await waitForLoss(times);
       if (gone.times !== times) return { outcome: "not connected", says: `${name}: the wait ended because ${brokeOff()}.${startAgain}` };
       if (operation.closed) return done(`${name} is closed.`);
@@ -506,7 +681,7 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
             return failed(`${operation.url} wasn't opened: ${message}.`, detail);
           }
           const says = `Opened ${tab.name}${operation.incognito ? ", incognito" : ""}.`;
-          return operation.read ? await read(tab, { name: "read", tab: tab.name, text: false, find: undefined, within: undefined, max: 12_000 }, says) : done(says, await about(tab));
+          return operation.read ? await read(tab, { name: "read", tab: tab.name, text: false, find: undefined, within: undefined, max: longest }, says) : done(says, await about(tab));
         });
       }
       case "read": {
@@ -529,6 +704,7 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
         }));
       }
       case "wait": {
+        if (operation.event !== undefined) return await waitForEvent(operation.event, operation, stop);
         // One that's gone already was here once.
         if (operation.closed && operation.tab !== undefined && wasClosed(operation.tab)) return gone.all.has(operation.tab) ? { outcome: "not connected", says: `${operation.tab} went when ArcMod quit or the connection to it broke off.${startAgain}` } : done(`${operation.tab} is closed.`);
         return await using(operation.tab, [], async (tab) => await wait(tab, operation, stop)).catch((error: unknown) => {
@@ -537,9 +713,10 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
         });
       }
       case "events": {
-        const { tab, since } = operation;
+        const { tab, all, since } = operation;
+        if (all) await listen();
         const print = async (): Promise<Answer> => {
-          await follow(log, { tab, since, limit: operation.for === undefined ? undefined : durationOf(operation.for) }, stop, send);
+          await follow(log, { tab, all, since, limit: operation.for === undefined ? undefined : durationOf(operation.for), namesOf }, stop, send);
           return done("");
         };
         // Nothing is known of the user's tabs but what happens while a command uses them. What's past needs none.
@@ -563,7 +740,7 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
           return inside.length === 0 ? [] : ["", heading, ...inside.map((one) => `${one.name}${isIncognito ? " (incognito)" : ""}  ${short(one.title)}  ${short(one.url, 1000)}`)];
         });
         const more = closedOff === 0 ? "" : ` ${closedOff === 1 ? "1 more page shows" : `${closedOff} more pages show`} something of ArcMod's or of an extension, which can't be used.`;
-        return done(`${says.replace(/\.$/, "")}, and ${found.length === 1 ? "1 tab" : `${found.length} tabs`} of the user's. There may be more: a tab that ArcMod hasn't loaded isn't listed.${more}`, [...own, ...groups.flat()].join("\n").trim());
+        return done(`${says.replace(/\.$/, "")}, and ${found.length === 1 ? "1 tab" : `${found.length} tabs`} of the user's. There may be more: a tab that ArcMod hasn't loaded isn't listed. action tab.list has all of a window's.${more}`, [...own, ...groups.flat()].join("\n").trim());
       }
       case "here": {
         const { proxy } = await browser();
@@ -588,10 +765,17 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
         });
         return done(`${lines.length === 1 ? "1 window" : `${lines.length} windows`}, the last used first. Profiles in use: ${profiles.map(({ name }) => name).join(", ")}.\n${lines.join("\n")}`);
       }
+      case "action": return await action(operation.action, operation.arguments, stop);
       case "close": {
         // All means the agent's own.
-        const own = operation.tabs.includes("all") ? [...tabs.values()] : operation.tabs.filter((name) => !isYours(name)).map(tabCalled);
-        const yours = operation.tabs.filter(isYours);
+        const given = [...new Set(operation.tabs)];
+        const own = given.includes("all") ? [...tabs.values()] : given.filter((name) => !isYours(name)).map(tabCalled);
+        // Two names of one tab close it once.
+        const found = new Set(await Promise.all(given.filter(isYours).map(async (name) => await lookAgain(theirsCalled(name)))));
+        const yours = [...found].map(({ name, target }) => {
+          if (target === undefined) throw new Problem(`${name} isn't loaded, so nothing was closed. arcmod action tab.close ${name} closes it.`);
+          return name;
+        });
         const close = async (tab: Tab): Promise<Answer> => {
           if (stop.aborted) throw new Problem("the command was stopped");
           tab.isClosing = true;
@@ -715,20 +899,21 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
         if (error instanceof Problem && error.message === closedTab) await waitForLoss(times);
         if (gone.times !== times) return { outcome: "not connected", says: `${operation.name} failed: ${brokeOff()}.${startAgain}` };
         const { message, detail } = explain(error);
-        return failed(/[.!?]$/.test(message) ? message : `${operation.name} failed: ${message}.`, detail);
+        return failed(/[.!?…]$/.test(message) ? message : `${operation.name} failed: ${message}.`, detail);
       }
     },
     lost: () => {
       const { browser: open } = state;
       state.browser = undefined;
-      if (tabs.size > 0) { gone.tabs = names(); log.add({ event: "disconnected", tabs: [...tabs.keys()] }); }
+      if (tabs.size > 0) gone.tabs = names();
+      if (tabs.size > 0 || state.listens) log.add({ event: "disconnected", tabs: [...tabs.keys()] });
       // An ArcMod that quits closes its tabs first.
       for (const name of [...tabs.keys(), ...[...closedAt].flatMap(([name, at]) => performance.now() - at < lossWithin ? [name] : [])]) gone.all.add(name);
       gone.times += 1;
       for (const { ended } of tabs.values()) ended.resolve();
       tabs.clear();
       // After a restart, they'd be other tabs.
-      for (const { name, tab, timer } of theirs.values()) {
+      for (const { name, tab, timer } of new Set(theirs.values())) {
         clearTimeout(timer);
         if (tab === undefined) continue;
         log.add({ event: "disconnected", tabs: [name] });

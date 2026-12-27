@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNumbers } from "./arcmod-session";
@@ -135,7 +135,7 @@ describe("events", () => {
   test("since a number: what came after it, and no more", async () => {
     const log = createEventLog();
     add(log, "t1", "t2", "t1", "t3");
-    const read = async (since: number, tab?: string) => { const { numbers, send } = reader(); await follow(log, { tab, since, limit: undefined }, never, send); return numbers(); };
+    const read = async (since: number, tab?: string) => { const { numbers, send } = reader(); await follow(log, { tab, all: false, since, limit: undefined }, never, send); return numbers(); };
     expect(await read(0)).toEqual([1, 2, 3, 4]);
     expect(await read(2)).toEqual([3, 4]);
     expect(await read(4)).toEqual([]);
@@ -148,8 +148,8 @@ describe("events", () => {
     add(log, "t1");
     const [one, two, three] = [reader(), reader(), reader()];
     const stop = new AbortController();
-    const all = [follow(log, { tab: undefined, since: undefined, limit: 400 }, never, one.send), follow(log, { tab: undefined, since: 0, limit: 400 }, stop.signal, two.send),
-      follow(log, { tab: undefined, since: undefined, limit: undefined }, never, async (some) => { await three.send(some); return false; })];
+    const all = [follow(log, { tab: undefined, all: false, since: undefined, limit: 400 }, never, one.send), follow(log, { tab: undefined, all: false, since: 0, limit: 400 }, stop.signal, two.send),
+      follow(log, { tab: undefined, all: false, since: undefined, limit: undefined }, never, async (some) => { await three.send(some); return false; })];
     await Bun.sleep(20);
     add(log, "t2");
     await Bun.sleep(20);
@@ -162,7 +162,7 @@ describe("events", () => {
   test("one tab's end when it goes", async () => {
     const log = createEventLog();
     const { numbers, send } = reader();
-    const following = follow(log, { tab: "t2", since: undefined, limit: undefined }, never, send);
+    const following = follow(log, { tab: "t2", all: false, since: undefined, limit: undefined }, never, send);
     add(log, "t1", "t2");
     log.add({ event: "closed", tabs: ["t1"], by: "you" });
     log.add({ event: "disconnected", tabs: ["t2", "t3"] });
@@ -173,11 +173,11 @@ describe("events", () => {
     const log = createEventLog(undefined, 3);
     add(log, "t1", "t1", "t1", "t1", "t1");
     const { lines, numbers, send } = reader();
-    await follow(log, { tab: undefined, since: 1, limit: undefined }, never, send);
+    await follow(log, { tab: undefined, all: false, since: 1, limit: undefined }, never, send);
     expect(lines[0]).toEqual({ missing: { from: 2, to: 2 } });
     expect(numbers()).toEqual(["missing", 3, 4, 5]);
     const slow = reader();
-    await follow(log, { tab: undefined, since: 4, limit: undefined }, never, async (some) => { if (slow.lines.length === 0) add(log, "t1", "t1", "t1", "t1", "t1"); return await slow.send(some); });
+    await follow(log, { tab: undefined, all: false, since: 4, limit: undefined }, never, async (some) => { if (slow.lines.length === 0) add(log, "t1", "t1", "t1", "t1", "t1"); return await slow.send(some); });
     expect(slow.lines).toMatchObject([{ number: 5 }, { missing: { from: 6, to: 7 } }, { number: 8 }, { number: 9 }, { number: 10 }]);
   });
   test("one tab that's gone already: what's there of it, and no waiting", async () => {
@@ -185,14 +185,16 @@ describe("events", () => {
     add(log, "t1");
     log.add({ event: "closed", tabs: ["t1"], by: "other" });
     add(log, "t2");
-    const ends = async (since: number | undefined, limit: number | undefined): Promise<unknown> => { const { numbers, send } = reader(); return await Promise.race([follow(log, { tab: "t1", since, limit }, never, send).then(numbers), Bun.sleep(1000).then(() => "waits")]); };
+    const ends = async (since: number | undefined, limit: number | undefined): Promise<unknown> => { const { numbers, send } = reader(); return await Promise.race([follow(log, { tab: "t1", all: false, since, limit }, never, send).then(numbers), Bun.sleep(1000).then(() => "waits")]); };
     expect([await ends(undefined, undefined), await ends(2, 60_000), await ends(1, 60_000)]).toEqual([[], [], [2]]);
   });
   test("the numbers go on in the next process, which says what it doesn't have", async () => {
-    const path = join(mkdtempSync(join(tmpdir(), "arcmod-numbers-")), "numbers");
+    const folder = mkdtempSync(join(tmpdir(), "arcmod-numbers-"));
+    afterAll(() => { rmSync(folder, { recursive: true }); });
+    const path = join(folder, "numbers");
     add(createEventLog(createNumbers(path)), "t1", "t2", "t3");
     const log = createEventLog(createNumbers(path));
-    const read = async (since: number): Promise<readonly unknown[]> => { const { lines, send } = reader(); await follow(log, { tab: undefined, since, limit: undefined }, never, send); return lines.map((line) => line.number ?? line.missing ?? "restarted"); };
+    const read = async (since: number): Promise<readonly unknown[]> => { const { lines, send } = reader(); await follow(log, { tab: undefined, all: false, since, limit: undefined }, never, send); return lines.map((line) => line.number ?? line.missing ?? "restarted"); };
     expect(await read(3)).toEqual([]);
     add(log, "t4", "t5", "t6", "t7");
     expect(await read(2)).toEqual([{ from: 3, to: 3 }, 4, 5, 6, 7]);

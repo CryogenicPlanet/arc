@@ -8,7 +8,7 @@ export interface PageParts { readonly injected: string; readonly prepare: string
 
 // A reason for the agent, in our words, and what the page had to say.
 export class Problem extends Error { constructor(message: string, readonly detail?: string) { super(message); this.name = "Problem"; } }
-class NoAnswer extends Problem { constructor(message: string) { super(message); this.name = "NoAnswer"; } }
+export class NoAnswer extends Problem { constructor(message: string) { super(message); this.name = "NoAnswer"; } }
 // A script in the page threw this.
 export class PageError extends Error { constructor(message: string, readonly parses: boolean) { super(message); this.name = "PageError"; } }
 // How long a frame can keep a wait from its end while it loads.

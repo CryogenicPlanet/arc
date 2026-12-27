@@ -4,7 +4,7 @@ import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { startAgent, type TestAgent } from "./arcmod-fixture";
-import { decode, fromCommandLine, parseStep, toolDefinitions, operations } from "./arcmod-operations";
+import { decode, fromCommandLine, isOperation, parseStep, toolDefinitions, operations, type Operation } from "./arcmod-operations";
 import { explained, fullAddress } from "./arcmod-pages";
 import { agentOf, belongsTo, isRunning, parseProcesses, sessionKey, startedDirectly } from "./arcmod-session";
 import { changes, clean, done, emptyFrames, find, focus, framesIn, hideText, noteMissing, outline, pageLetters, readReference, render, shorten, withOwnText, within, withoutReferences } from "./arcmod-text";
@@ -32,17 +32,31 @@ describe("commands", () => {
     expect(await read(["script", "t1", "-"], "return 1")).toEqual({ name: "script", tab: "t1", code: "return 1" });
     expect(await read(["close", "t1", "t2"])).toEqual({ name: "close", tabs: ["t1", "t2"] });
     expect(await read(["shot", "--on", "a3"])).toEqual({ name: "shot", tab: undefined, full: false, on: "a3" });
-    expect(toolDefinitions.map(({ name }) => name)).toEqual(["open", "read", "do", "script", "wait", "tabs", "here", "windows", "close", "shot"]);
-    expect(await read(["wait", "t2", "Saved", "--gone", "Loading", "--for=10m"])).toEqual({ name: "wait", tab: "t2", text: "Saved", gone: "Loading", url: undefined, closed: false, for: "10m" });
+    expect(toolDefinitions.map(({ name }) => name)).toEqual(["open", "read", "do", "script", "wait", "tabs", "here", "windows", "action", "close", "shot"]);
+    expect(await read(["wait", "t2", "Saved", "--gone", "Loading", "--for=10m"])).toEqual({ name: "wait", tab: "t2", text: "Saved", gone: "Loading", url: undefined, closed: false, event: undefined, for: "10m" });
     expect(await read(["tabs", "--all"])).toEqual({ name: "tabs", all: true });
     expect(await read(["tabs"])).toEqual({ name: "tabs", all: false });
     expect(await read(["here"])).toEqual({ name: "here" });
     expect(await read(["do", "u3", "click a7"])).toEqual({ name: "do", tab: "u3", steps: ["click a7"] });
     expect(await read(["wait", "--closed"])).toMatchObject({ name: "wait", tab: undefined, closed: true });
-    expect(await read(["events", "t2", "--since", "0", "--json"])).toEqual({ name: "events", tab: "t2", since: 0, for: undefined, json: true });
+    expect(await read(["events", "t2", "--since", "0", "--json"])).toEqual({ name: "events", tab: "t2", all: false, since: 0, for: undefined, json: true });
     expect(decode("open", { url: "example.com", incognito: true, profile: "Work" })).toContain("none of a profile's logins");
     expect(decode("open", { url: "example.com", headless: true })).toContain("only goes with incognito");
     expect(decode("open", { url: "example.com", incognito: true, headless: true, window: "w1" })).toContain("no window");
+  });
+  test("an action's arguments are words or JSON, and both come to the same", async () => {
+    const split = { name: "action", action: "tab.split", arguments: { tab: "u1", with: "t2" } } as const;
+    expect(await read(["action", "tab.split", "u1", "--with", "t2"])).toEqual(split);
+    expect(await read(["action", "tab.split", '{"tab":"u1","with":"t2"}'])).toEqual(split);
+    expect(decode("action", { action: "tab.split", arguments: { tab: "u1", with: "t2" } })).toEqual(split);
+    expect(await read(["action"])).toEqual({ name: "action", action: undefined, arguments: {} });
+    expect(await read(["action", "space.show", "--space=u1", "--window", "w2"])).toEqual({ name: "action", action: "space.show", arguments: { space: "u1", window: "w2" } });
+    for (const [words, says] of [[["tab.pin", "Mail"], "doesn't take \"Mail\" there"], [["tab.pin", "u1", "u2"], "doesn't take \"u2\""], [["tab.pin", "u1", "--tab", "u2"], "doesn't take \"u1\""], [["tab.pin", '{"tab":"u1"}', "--window", "w1"], "doesn't take"],
+      [["tab.pin", "{tab:u1}"], "isn't JSON"], [["tab.pin", "--window"], "--window needs a value"], [["--tab", "u1"], "Say which action"]] as const) expect(await read(["action", ...words])).toContain(says);
+    expect(decode("action", { action: "tab.pin", arguments: "u1" })).toContain("an object with the arguments");
+    expect(await read(["wait", "u1", "--event", "tab.shown"])).toMatchObject({ name: "wait", tab: "u1", event: "tab.shown" });
+    expect(await read(["wait", "Saved", "--event", "tab.shown"])).toContain("can't go with a text");
+    expect(await read(["events", "--all"])).toMatchObject({ name: "events", all: true });
   });
   test("a mistake gets an answer that helps", async () => {
     expect(await read(["wait"])).toContain("Say what to wait for");
@@ -364,6 +378,92 @@ describe("a session", () => {
     const typed = { command: ["/bin/sh", "-c", `(sleep 0.5; printf '3\\n\\004'; sleep 1) | /usr/bin/script -q /dev/null "$@"`, "sh", ...command, "script", "t1"], stopAfter: 5000 };
     expect(await one.run([], typed)).toMatchObject({ code: 0, said: expect.stringContaining("xxx") });
   }, 80_000);
+
+  // Bun runs what the compiled program can't, such as an array with a word that's missing.
+  test("ArcMod's own actions and events, in the program itself", async () => {
+    await browser("actions");
+    const one = agent("actions");
+    const say = async (...words: readonly string[]): Promise<string> => (await one.run(words)).said.replaceAll(/<(\/?)page-data \w+>[^\n]*/g, "<$1page>").trim();
+    const listed = await say("action");
+    expect(listed).toContain("  lamp.light <tab> [--color <color>]\n      Lights a lamp.");
+    expect(listed).toContain("events --all: tab.shown");
+    expect(await say("action", "tab.list")).toBe('tab.list:\n<page>\nwindow: "w1"\ntabs:\n{"tab":"u1","title":"Mail","url":"https://mail.example/","loaded":true}\n{"tab":"u2","title":"Later","url":"https://later.example/","loaded":false}\n</page>');
+    expect(await say("action", "window.list")).toContain('{"tab":"u1","window":"w1","incognito":false,"spaces":[{"space":"SPACE","name":"Work"}],"space":"SPACE"}');
+    expect(await say("action", "lamp.light", "u2", "--color", "red")).toBe('Got {"color":"red","tab":"LATER","window":"WINDOW"}.');
+    expect(await say("action", "lamp.light", '{"tab":"u1","window":"w1","with":"u2","bright":true}')).toBe('Got {"tab":"yours","window":"WINDOW","with":"LATER","bright":true}.');
+    expect(await say("action", "tab.load", "u2")).toContain('tab: "u2"');
+    expect(await say("action", "sidebar.hide")).toBe("sidebar.hide: done.");
+    expect(await say("action", "tab.close", "u1")).toBe("tab.close: done.");
+    for (const [words, says] of [[["lamp.light", "Mail"], `doesn't take "Mail"`], [["lamp.light", "u1", "u2"], `doesn't take "u2"`], [["lamp.light", "u9"], "There is no tab u9"], [["lamp.light", "--window", "w9"], "There is no window w9"], [["lamp.light", "{"], "isn't JSON"]] as const) expect(await say("action", ...words)).toContain(says);
+    expect(await say("wait", "--event", "tab.showed")).toContain("ArcMod has no event tab.showed");
+    expect(await one.run(["wait", "--event", "tab.shown", "--for", "1s"])).toMatchObject({ code: 3 });
+    // The fixture tells whoever asked last, which is the same holder.
+    const waiting = say("wait", "u1", "--event", "tab.shown", "--for", "10s");
+    await Bun.sleep(700);
+    expect(await say("action", "tab.show", "u1")).toContain('tab: "u1"');
+    expect(await waiting).toMatch(/^tab\.shown:\n<page>\n\d+ w1 u1 tab\.shown "Mail" "https:\/\/mail\.example\/"\n<\/page>$/);
+    expect(await say("events", "--all", "--since", "0")).toMatch(/\n\d+ w1 u1 tab\.shown "Mail" "https:\/\/mail\.example\/"$/);
+    const { ask } = mcpServer("actions");
+    expect(await ask("tools/call", { name: "action" })).toMatchObject({ result: { content: [{ text: expect.stringContaining("lamp.light") }] } });
+    expect(await ask("tools/call", { name: "action", arguments: { action: "tab.list", arguments: {} } })).toMatchObject({ result: { content: [{ text: expect.stringContaining('"tab":"u1"') }] } });
+  }, 60_000);
+
+  // Bun forgives what stops the compiled program, such as a word that's missing. So the program gets every command with each
+  // argument left out, and with more than it takes, and has to say what Bun says.
+  const wholeLines: Readonly<Record<Operation["name"], readonly string[]>> = {
+    open: ["https://a.example", "--read", "--window", "w1", "--profile", "Work"], read: ["t1", "--text", "--find", "x", "--within", "a1", "--max", "5"],
+    do: ["t1", "upload note.txt"], script: ["t1", "3"], tabs: ["--all"], here: [], windows: [], close: ["t1", "t2"], shot: ["t1", "--on", "a1", "--full"],
+    wait: ["--for", "1s", "t1", "Saved", "--gone", "x", "--url", "*", "--closed", "--event", "tab.shown"], events: ["--for", "1s", "t1", "--all", "--since", "0", "--json"],
+    action: ["lamp.light", "u1", "--with", "u2", "--color", "red"],
+  };
+  const crash = /Uncaught|TypeError|RangeError|representable/;
+  test("every command with an argument missing or too many, in the program itself", async () => {
+    await browser("odd");
+    const one = agent("odd");
+    await one.run(["tabs"]);
+    const holder = holders(one.child.pid);
+    const lines = [[], ["help"], ["help", "do"], ["help", "x", "y"], ["--help"], [""], ["constructor"], ["click", "a1"], ["--x"], ...Object.entries(wholeLines).flatMap(([name, words]) => [
+      ...words.flatMap((_, index) => [words.slice(0, index), words.toSpliced(index, 1)]), words,
+      ...["", "-", "--", "--x", "--tab", "--tab=", "t1", "{", "{}", "\u00e9\u{1f642}"].flatMap((odd) => [[...words, odd], [...words.slice(0, 1), odd]]),
+    ].map((rest) => [name, ...rest]))].map((words) => words.map(String));
+    const wrong: string[] = [];
+    const check = async (words: readonly string[]): Promise<void> => {
+      const isHelp = words.length === 0 || words[0] === "help" || words[0] === "--help";
+      const expected = isHelp ? "arcmod " : await fromCommandLine(words, async () => "");
+      // These go on until they're stopped. So would one that hangs, which then has another code.
+      const isEndless = typeof expected !== "string" && (expected.name === "do" ? expected.steps[0]?.startsWith("upload") !== true : ((expected.name === "events" && expected.since === undefined) || expected.name === "wait") && expected.for === undefined);
+      const { code, said } = await one.run(words, { stopAfter: isEndless ? 1500 : 15_000 });
+      const isRight = typeof expected === "string" ? said.includes(expected) && code === (isHelp ? 0 : 1) : isEndless || [0, 1, 3].includes(code);
+      if (!isRight || crash.test(said)) wrong.push(`${JSON.stringify(words)} ${code}: ${said.slice(0, 300)}`);
+    };
+    const queue = [...new Map(lines.map((words) => [JSON.stringify(words), words])).values()];
+    expect(queue.length).toBeGreaterThan(200);
+    await Promise.all(Array.from({ length: 8 }, async () => { for (let next = queue.shift(); next !== undefined; next = queue.shift()) await check(next); }));
+    expect(wrong).toEqual([]);
+    expect(holders(one.child.pid)).toEqual(holder);
+  }, 120_000);
+  test("every tool with an argument missing or wrong, in the program itself", async () => {
+    await browser("odd-tools");
+    const { ask } = mcpServer("odd-tools");
+    const samples = { string: "x", boolean: true, integer: 1, strings: ["upload note.txt"], object: { tab: "u1" } } as const;
+    const wrong: string[] = [];
+    for (const name of Object.keys(operations).filter(isOperation)) {
+      const whole = Object.fromEntries(Object.entries(operations[name].fields).map(([key, { type }]) => [key, key === "for" ? "1s" : samples[type]]));
+      const keys = Object.keys(whole);
+      const all = [undefined, null, "x", [], {}, whole, { ...whole, more: 1 }, ...keys.flatMap((key) => [Object.fromEntries(Object.entries(whole).filter(([other]) => other !== key)), ...[null, "", 1.5, [1], {}].map((odd) => ({ ...whole, [key]: odd }))])];
+      for (const given of all) {
+        const isTool = toolDefinitions.some((tool) => tool.name === name);
+        const expected = isTool ? decode(name, given) : `There is no tool ${name}.`;
+        // The only one that would take its 50 s.
+        if (typeof expected !== "string" && expected.name === "wait" && expected.for === undefined) continue;
+        const said = JSON.stringify(await ask("tools/call", { name, ...(given === undefined ? {} : { arguments: given }) }));
+        if (crash.test(said) || !said.includes('"content"') || (typeof expected === "string" && !said.includes(JSON.stringify(expected).slice(1, -1)))) wrong.push(`${name} ${JSON.stringify(given)}: ${said.slice(0, 300)}`);
+      }
+    }
+    expect(wrong).toEqual([]);
+    expect(await ask("tools/call")).toMatchObject({ result: { isError: true } });
+    expect(await ask("nothing", {})).toMatchObject({ error: { code: -32601 } });
+  }, 120_000);
 
   test("the same over MCP, in a session of its own", async () => {
     await browser("mcp");

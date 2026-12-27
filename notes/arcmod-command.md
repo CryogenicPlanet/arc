@@ -1,8 +1,8 @@
 # The arcmod command
 
 One way for agents to use the ArcMod a person has open, as a command and as an MCP server. Step 1, pages, is built
-(2026-12-23), and since 2026-12-25 ArcMod has the command inside, as a small native program. Step 2 is a visible sign that an agent is working, and finer permissions. Step 3 is the sidebar, Spaces
-and split views.
+(2026-12-23), and since 2026-12-25 ArcMod has the command inside, as a small native program. Step 2 is a visible sign that an agent is working, and finer permissions. Step 3, the sidebar,
+Spaces and split views, is `arcmod action`.
 
 ## What Ardia does well, and what we took
 
@@ -17,7 +17,7 @@ From reading Ardia's command and skill file (Apache 2.0). Ideas only: no code wa
 | Page text sits between marks with a number the page can't know | Taken |
 | Sessions found from the process that runs the command | Taken, and the caller is checked (below) |
 | A short skill file, with the details in the command's own help | Taken |
-| About 80 commands, with aliases and many flags | Not taken. Eleven commands |
+| About 80 commands, with aliases and many flags | Not taken. Twelve commands |
 | JavaScript with Playwright-like handles, run outside the page | Not taken. It needs a sandbox to be safe. Steps plus page scripts cover most of it |
 | Cookies, raw DevTools commands, the clipboard | Not taken. The proxy refuses all of it on purpose |
 | `here` and the person's other open tabs, once the connection is allowed | Taken, since 2026-12-25. See below |
@@ -136,6 +136,29 @@ person's, and are listed among them.
 - **It ends when its reader does.** Nothing is written for minutes, so no write would fail. It asks macOS twice a second
   whether the other end of its output is still open.
 
+### ArcMod itself
+
+`arcmod action` passes on what ArcMod's native layer offers to a connection that was allowed (`ArcMod.call`, a DevTools command
+of Arc Engine's).
+
+- **The command has no list of the actions.** It asks ArcMod (`actions.list`) and prints what it says, so an action that's
+  added to ArcMod needs no change here. That's also why it's one command and one MCP tool. Arguments are words, as in the other
+  commands, or one JSON object.
+- **Only names go in and out.** Arc has one ID for a tab, also if it's open in two windows with a page in each. The
+  command turns its IDs into `t1`, `u1` and `w1`, and only takes these. A tab that isn't loaded gets a name too, by its ID and
+  window. It keeps it when it's loaded. If the user loaded it and its page already has a name, both names are that tab's. If a
+  page is gone, its name is over, and the tab gets another one. A tab that isn't loaded is never sent with another window than
+  the one it was listed in, because Arc's ID would mean the same tab there.
+- **It doesn't open a way into more pages.** A page's ID that ArcMod gives goes through `borrow` like any other, so
+  `chrome://settings` stays closed off. `ArcMod.call` and `ArcMod.enable` are functions of the proxy's, not messages that a
+  client could send, so Playwright's tools have none of it.
+- **Titles, addresses and the names of Spaces are the page's or the user's,** so they're between the marks, one line for each
+  tab or window. ArcMod's reasons for refusing have none of them, and tell the
+  agent what to do, so they stay outside. They're cleaned all the same.
+- **`events --all` and `wait --event` listen to ArcMod** (`ArcMod.changed`). ArcMod is only asked to tell once an agent uses one of
+  them, so that nobody keeps a list of what the person does for no reason. `--all` means the same as in `tabs --all`: also the
+  person's.
+
 `tools/arcmod-operations.ts` lists the commands once, for the command line, MCP and the help. `arcmod-pages.ts` does the
 work, `page-driver.ts` clicks and reads, `arcmod-text.ts` shapes what the agent reads and `arcmod-session.ts` finds the
 holder.
@@ -251,6 +274,4 @@ quitting, in the middle of a command.
   engine already knows which tabs a connection opened. It matters more since an agent can work in the person's tabs.
 - **Finer permissions.** Every command passes one place in the holder, already sorted into reading and acting. "Reading
   only" or "only these sites" belongs in the proxy next to it, where a script in a page can't get around it.
-- **The browser itself: sidebar, Spaces, split views and settings**, the way `rex` controls its terminal. The user asked
-  for this once the command is native. These are ArcMod's own, not part of web pages, so DevTools can't do them. They'd
-  be new entries in the same list of commands, answered by ArcMod's native layer.
+

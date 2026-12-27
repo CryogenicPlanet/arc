@@ -221,6 +221,10 @@ export interface TabProxy {
   readonly giveBack: (client: Client, target: string) => void;
   // The next such message about a borrowed tab goes through, and only that one.
   readonly allowOnce: (client: Client, target: string, method: Leaving) => void;
+  // One of ArcMod's own actions, such as showing a Space, with Arc's IDs. No message of a client's can ask for one.
+  readonly call: (action: string, given: Json) => Promise<Json>;
+  // From now on, tells of what happens in ArcMod itself.
+  readonly listen: (hear: (event: string, data: Json) => void) => Promise<void>;
   // Closes the client's tabs, and gives back what it borrowed.
   readonly leave: (client: Client) => Promise<void>;
   // The connection to the browser is gone.
@@ -260,6 +264,7 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, { uploadab
   const acted = new WeakSet<Client>();
 
   const places = new Map<Client, Place>();
+  const heard: { by?: (event: string, data: Json) => void } = {};
   // Where the tabs went, for the pop-ups they open.
   const placed = new Map<string, Place>();
   // A client's own private session. It has nothing of the person's, also not of their incognito windows. Its tabs have no
@@ -274,6 +279,10 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, { uploadab
     if (toBrowser({ id, method, params, ...(sessionId === undefined ? {} : { sessionId }) })) return;
     waiting.delete(id);
     reject(new Refusal("the browser is gone"));
+  });
+  // The first is what an engine without the actions says, the second one in an ArcMod without them.
+  const forArcMod = (method: string, params?: Json): Promise<Json> => ask(method, params).catch((error: unknown) => {
+    throw error instanceof Refusal && (error.code === -32601 || error.message === "ArcMod's actions aren't available") ? new Refusal("This ArcMod can't be used that way yet. It needs a newer version") : error;
   });
   const quietly = (method: string, params?: Json, sessionId?: string): void => { ask(method, params, sessionId).catch(() => undefined); };
 
@@ -637,6 +646,7 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, { uploadab
     const info = isRecord(params.targetInfo) ? params.targetInfo : {};
     const target = text(info.targetId);
     if (method === "Target.attachedToTarget") attached(params, undefined);
+    else if (method === "ArcMod.changed") heard.by?.(text(params.name), isRecord(params.data) ? params.data : {});
     else if (method === "Target.targetCreated") {
       adoptPopup(info);
     } else if (method === "Target.targetInfoChanged") {
@@ -808,6 +818,15 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, { uploadab
     },
     giveBack: (client, target) => { if (borrowed.get(target)?.client === client) letGo(target); },
     allowOnce: (client, target, method) => { const use = borrowed.get(target); if (use?.client === client) use.once.add(method); },
+    call: async (action, given) => {
+      const { result } = await forArcMod("ArcMod.call", { name: action, arguments: given });
+      if (!isRecord(result)) throw new Refusal("ArcMod's answer can't be read");
+      return result;
+    },
+    listen: async (hear) => {
+      heard.by = hear;
+      await forArcMod("ArcMod.enable");
+    },
     windows: async () => {
       const found = await ask("Target.getArcModWindows").catch((error: unknown) => {
         throw error instanceof Refusal && error.code === -32601 ? new Refusal("This ArcMod can't choose a window or a profile yet. It needs a newer version") : error;
