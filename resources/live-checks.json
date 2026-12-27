@@ -336,6 +336,24 @@
     "back, forward and reload with arc:// pages",
     "the source of an arc:// page doesn't crash"
   ],
+  "arcmod action": [
+    "arcmod action: Remove in Settings ends the agent's access",
+    "arcmod action: a favorite or a pinned tab can't be closed",
+    "arcmod action: a tab doesn't go to another profile, and Arc doesn't ask you about it",
+    "arcmod action: a tab that plays goes on playing, without Arc's player or a window for it",
+    "arcmod action: loading and pinning tabs leaves your Space and your tab on screen, also with a favorite there",
+    "arcmod action: one question, and then ArcMod says what it can do",
+    "arcmod action: the right one of three tabs leaves a split view, and the saved sidebar is the same after a restart",
+    "arcmod action: what you're typing in the command bar stays, and so does the bar"
+  ],
+  "arcmod action around you": [
+    "arcmod action: a live stream and the other half of a split view aren't interrupted, and muted or paused ones are no obstacle",
+    "arcmod action: a window that closes during an action is an error, and the first one stays as it was",
+    "arcmod action: each tab comes with its own page, also one that two windows show",
+    "arcmod action: the tabs of an incognito window are marked as such, and yours aren't",
+    "arcmod action: what you're typing in another window stays when a tab it shows should close",
+    "arcmod action: with three hundred tabs the browser keeps answering, and Little Arc's page is no tab"
+  ],
   "arcmod command": [
     "arcmod: a click or a key in a window that shows no page arrives, or is reported by an engine that drops it",
     "arcmod: a click or a key that the browser drops isn't reported as done",
