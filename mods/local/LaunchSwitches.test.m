@@ -25,6 +25,9 @@ int main(void) {
 		Require(@"other rules replace ArcMod's", @[@" --host-resolver-rules=MAP b.test ~NOTFOUND"], @[@"Arc", check, sync, @"--host-resolver-rules=MAP a.test ~NOTFOUND, MAP b.test ~NOTFOUND"]);
 		for (NSString *empty in @[@"--host-resolver-rules", @"--host-resolver-rules="])
 			Require(@"ArcMod's rules are left out", @[empty], @[@"Arc", check, sync, rules]);
+		Require(@"the end of ArcMod's rules is changed", @[@"--host-resolver-rules=MAP a.test ~NOTFOUNDX"], @[@"Arc", check, sync, @"--host-resolver-rules=MAP a.test ~NOTFOUND, MAP a.test ~NOTFOUNDX"]);
+		for (NSString *whole in @[@"--host-resolver-rules=MAP a.test ~NOTFOUND", @"--host-resolver-rules=MAP a.test ~NOTFOUND,MAP b.test ~NOTFOUND"])
+			Require(@"ArcMod's rules are there twice", @[whole], @[@"Arc", check, sync, whole]);
 		gKeychain = NO;
 		Require(@"a test build has the test key once", @[@" --use-mock-keychain"], [own arrayByAddingObject:@"--use-mock-keychain"]);
 		Require(@"a test build asks for the Keychain", @[], @[@"Arc", @"--use-mock-keychain", check, sync, rules]);

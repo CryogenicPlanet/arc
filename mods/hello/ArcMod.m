@@ -2129,7 +2129,7 @@ static NSArray<NSString *> *ArcModWithLaunchSwitches(NSArray<NSString *> *argv) 
 			[present addObject:name];
 			NSRange equals = ArcModEquals(argument);
 			NSString *value = equals.location == NSNotFound ? @"" : [argument substringFromIndex:NSMaxRange(equals)];
-			if ([name isEqualToString:@"host-resolver-rules"] && rules.length && ![value hasPrefix:rules]) {
+			if ([name isEqualToString:@"host-resolver-rules"] && rules.length && ![[value stringByAppendingString:@","] hasPrefix:[rules stringByAppendingString:@","]]) {
 				[result addObject:[NSString stringWithFormat:@"--host-resolver-rules=%@%@%@", rules, value.length ? @", " : @"", value]];
 				continue;
 			}
