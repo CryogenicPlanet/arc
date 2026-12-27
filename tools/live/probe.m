@@ -962,6 +962,8 @@ static NSDictionary *answer(NSDictionary *request) {
   return callbackAnswer(request);
 }
 
+// Nothing here may start a thread, such as the first use of NSMenu, which asks for settings. The engine takes the system's
+// memory zone away for a moment after this, and a thread that frees memory then ends the app.
 __attribute__((constructor)) static void start(void) {
   folder = NSProcessInfo.processInfo.environment[@"ARCMOD_PROBE"];
   // macOS tools that Chromium runs refuse a library like this one, and each refusal would look like a crash.
@@ -969,10 +971,11 @@ __attribute__((constructor)) static void start(void) {
   // Chromium's helper processes inherit the library; only the browser itself may use it.
   if (!folder || ![NSProcessInfo.processInfo.processName isEqual:@"Arc"]) return;
   method_setImplementation(class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard)), (IMP)testPasteboard);
-  replace(NSMenu.class, NSSelectorFromString(@"_popUpContextMenu:withEvent:forView:withFont:"), (IMP)popUpContextMenu);
   // Before the app's own code runs: Arc asks for them as soon as its network process connects.
   watchTopSites();
   NSTimer *timer = [NSTimer timerWithTimeInterval:.05 repeats:YES block:^(NSTimer *ignored) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ replace(NSMenu.class, NSSelectorFromString(@"_popUpContextMenu:withEvent:forView:withFont:"), (IMP)popUpContextMenu); });
     logFavicons();
     NSString *inbox = [folder stringByAppendingPathComponent:@"in"];
     NSData *data = [NSData dataWithContentsOfFile:inbox];

@@ -59,12 +59,12 @@ REPLACE(getStatus, SecKeychainGetStatus);
 // can't start on the real Keychain.
 __attribute__((constructor)) static void useIt(void) {
   if (!getenv("ARCMOD_PROBE") || ![NSProcessInfo.processInfo.processName isEqual:@"Arc"]) return;
-  SecKeychainSetUserInteractionAllowed(false); // the real one, in case something gets past the functions above
   SEL arguments = NSSelectorFromString(@"argv");
   Method method = class_getInstanceMethod(NSClassFromString(@"ArcBrowserApplicationConfiguration"), arguments);
   if (!method) return; // the test key stays
   NSArray *(*original)(id, SEL) = (void *)method_getImplementation(method);
   method_setImplementation(method, imp_implementationWithBlock(^NSArray *(id configuration) {
+    SecKeychainSetUserInteractionAllowed(false); // the real one, in case something gets past the functions above; it starts threads, see probe.m
     NSLog(@"made-up Keychain: in use");
     return [original(configuration, arguments) filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF != '--use-mock-keychain'"]];
   }));

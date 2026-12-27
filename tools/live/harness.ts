@@ -303,9 +303,12 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
     ...(options.keychain === undefined ? [] : ["--env", `ARCMOD_LIVE_KEYCHAIN=${keychainAnswers[options.keychain]}`]), ...(opening.length === 0 ? [app] : ["-a", app, ...opening]), "--args", marked, "--use-mock-keychain",
     "--no-default-browser-check", "--disable-sync", ...(options.googleUpdates === true ? [] : ["--disable-background-networking"]), "--disable-backgrounding-occluded-windows", `--host-resolver-rules=${resolverRules()}`,
     ...(options.debuggingPort === false ? [] : ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`]), "--enable-unsafe-extension-debugging", "--enable-logging=stderr", ...(options.args ?? [])]);
+  const opened = Date.now();
+  const gone = (): boolean => Date.now() > opened + 3000 && processId() === undefined;
   // Without the port, as the everyday app runs: only a window to wait for, and the checks can't use the page protocol.
   if (options.debuggingPort === false) {
-    if (await waitFor(async () => (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 25) === undefined) throw new Error("the test build didn't open a window");
+    const open = await waitFor<boolean>(async () => gone() ? false : (await windows()).some((window) => window.class === "Arc.BrowserWindow") ? true : undefined, 25);
+    if (open !== true) throw new Error(open === false ? `the browser quit while it was starting${lastError()}` : "the test build didn't open a window");
     running.pid = processId();
     await Bun.sleep(1500);
     await probe({ do: "focus" });
@@ -314,8 +317,6 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   }
   // A window restored with only pinned tabs has no loaded page yet, so this asks for the port, not for pages.
   const answers = async (): Promise<boolean> => await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) }).then((reply) => reply.ok, () => false);
-  const opened = Date.now();
-  const gone = (): boolean => Date.now() > opened + 3000 && processId() === undefined;
   const ready = await waitFor<boolean>(async () => gone() ? false : (await windows()).some((window) => window.class === "Arc.BrowserWindow" || opening.length > 0 && window.class === "Arc.LittleBrowserWindow") && await answers() ? true : undefined, 25);
   if (ready === false) throw new Error(`the browser quit while it was starting${lastError()}`);
   // Right after an earlier test app was killed, the next one sometimes can't open the port. That says nothing about the

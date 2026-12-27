@@ -199,7 +199,12 @@ static OSErr nobodyTook(const AppleEvent *event, AppleEvent *reply, SRefCon cont
 }
 __attribute__((constructor)) static void watchEvents(void) {
   events = [NSMutableArray new];
-  AEInstallEventHandler(typeWildCard, typeWildCard, NewAEEventHandlerUPP(nobodyTook), 0, false);
+  // Just before the main thread takes its first event, because this starts a thread: see start() in probe.m.
+  CFRunLoopObserverRef first = CFRunLoopObserverCreateWithHandler(NULL, kCFRunLoopEntry, false, 0, ^(CFRunLoopObserverRef observer, CFRunLoopActivity activity) {
+    AEInstallEventHandler(typeWildCard, typeWildCard, NewAEEventHandlerUPP(nobodyTook), 0, false);
+  });
+  CFRunLoopAddObserver(CFRunLoopGetMain(), first, kCFRunLoopCommonModes);
+  CFRelease(first);
   Method method = class_getInstanceMethod(NSAppleEventManager.class, NSSelectorFromString(@"dispatchRawAppleEvent:withRawReply:handlerRefCon:"));
   if (method) dispatchEvent = method_setImplementation(method, (IMP)dispatched);
 }
