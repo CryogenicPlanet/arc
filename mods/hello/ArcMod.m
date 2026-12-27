@@ -1394,16 +1394,16 @@ static NSString *const ArcModImportOfferedKey = @"ArcModImportOffered";
 static NSString *const ArcModImportPendingKey = @"ArcModImportPending";
 static BOOL gOfferImport;
 static BOOL gQuitting;
-static NSAlert *gImportOffer; // while it's open
+static NSAlert *gSheet; // ArcModShowSheet's, while it's open
 
-static void ArcModWithdrawImportOffer(void) {
-	NSWindow *offer = gImportOffer.window;
-	[offer.sheetParent endSheet:offer returnCode:NSModalResponseAbort];
+static void ArcModWithdrawSheet(void) {
+	NSWindow *sheet = gSheet.window;
+	[sheet.sheetParent endSheet:sheet returnCode:NSModalResponseAbort];
 }
 
 static void ArcModImportOfferDone(void) {
 	gOfferImport = NO;
-	ArcModWithdrawImportOffer(); // Import from Arc… was chosen in the menu
+	ArcModWithdrawSheet(); // Import from Arc… was chosen in the menu
 	[NSUserDefaults.standardUserDefaults setBool:YES forKey:ArcModImportOfferedKey];
 	[NSUserDefaults.standardUserDefaults removeObjectForKey:ArcModImportPendingKey];
 }
@@ -1426,7 +1426,7 @@ static void ArcModNoteNewInstall(void) {
 }
 
 // Arc answers "later" to quitting while downloads run and while its engine shuts down, and may still call it off. Known
-// before the app ends, so the import offer doesn't flash up on the way out.
+// before the app ends, so no sheet of ArcMod's flashes up on the way out.
 typedef NSApplicationTerminateReply (*ShouldTerminateIMP)(id, SEL, NSApplication *);
 typedef void (*ReplyToTerminateIMP)(id, SEL, BOOL);
 static ShouldTerminateIMP gOriginalShouldTerminate;
@@ -1450,13 +1450,13 @@ static void ArcModWatchQuitting(void) {
 	gOriginalReplyToTerminate = (ReplyToTerminateIMP)ArcModReplaceMethod(NSApp.class, @selector(replyToApplicationShouldTerminate:), (IMP)ArcModReplyToTerminate);
 }
 
-// An open or save panel that waits behind another sheet isn't in the window's list of sheets, so the import offer has to
+// An open or save panel that waits behind another sheet isn't in the window's list of sheets, so ArcMod's sheet has to
 // make way before the panel opens.
 typedef void (*BeginPanelIMP)(id, SEL, NSWindow *, id);
 static BeginPanelIMP gOriginalBeginSavePanel, gOriginalBeginOpenPanel;
 
 static void ArcModMakeWayForPanel(NSWindow *window) {
-	if (gImportOffer && window.attachedSheet == gImportOffer.window) ArcModWithdrawImportOffer();
+	if (gSheet && window.attachedSheet == gSheet.window) ArcModWithdrawSheet();
 }
 
 static void ArcModBeginSavePanel(id self, SEL command, NSWindow *window, id handler) {
@@ -1478,7 +1478,7 @@ static void ArcModWatchPanels(void) {
 }
 
 // The front window that isn't incognito, as Arc tells AppleScript. One that Arc doesn't list counts as incognito.
-static NSWindow *ArcModWindowForOffer(void) {
+static NSWindow *ArcModWindowForSheet(void) {
 	SEL list = NSSelectorFromString(@"appleScriptWindows"), incognito = NSSelectorFromString(@"isIncognito");
 	Ivar shown = class_getInstanceVariable(NSClassFromString(@"AppleScriptWindowWrapper"), "browserWindow");
 	if (!shown || ![NSApp.delegate respondsToSelector:list]) return nil;
@@ -1492,45 +1492,51 @@ static NSWindow *ArcModWindowForOffer(void) {
 	return nil;
 }
 
-// The importer needs the data ArcMod writes on its first launch (its sidebar), so wait for that, up to a minute, and
-// for a browser window without another sheet. After that minute the offer waits for the next launch, also when it had made
-// way for a sheet that stays open longer. Never while ArcMod is quitting.
-static void ArcModOfferImport(int triesLeft) {
-	if (!gOfferImport) return;
+// Shows ArcMod's own alert on a browser window without another sheet, so the rest of ArcMod goes on, Quit included. NO when
+// there's no such window now, or ArcMod is quitting. The handler gets NSModalResponseAbort when the alert had to make way.
+static BOOL ArcModShowSheet(NSAlert *(^make)(void), void (^answered)(NSModalResponse)) {
 	ArcModWatchQuitting();
-	NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
-	NSString *sidebar = [[support stringByAppendingPathComponent:NSBundle.mainBundle.infoDictionary[@"CFBundleName"]] stringByAppendingPathComponent:@"StorableSidebar.json"];
-	BOOL ready = !gQuitting && !NSApp.modalWindow && [NSFileManager.defaultManager fileExistsAtPath:sidebar];
-	NSWindow *window = ready ? ArcModWindowForOffer() : nil;
-	if (!window || window.attachedSheet) {
-		if (triesLeft > 0)
-			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModOfferImport(triesLeft - 1); });
-		return;
-	}
-	NSAlert *alert = ArcModNewAlert(@"Bring your Arc over?", @"ArcMod can import your spaces, tabs, logins, history and extensions from Arc. "
-		@"It closes while it copies and opens again when it's done. Arc isn't changed.\n\n"
-		@"You can also do this later with ArcMod → Import from Arc….");
-	[alert addButtonWithTitle:@"Import…"];
-	[alert addButtonWithTitle:@"Not Now"];
-	gImportOffer = alert;
+	NSWindow *window = gQuitting || gSheet || NSApp.modalWindow ? nil : ArcModWindowForSheet();
+	if (!window || window.attachedSheet) return NO;
+	NSAlert *alert = make();
+	gSheet = alert;
 	ArcModWatchPanels();
-	// A window shows its sheets one after another, so Arc's question about quitting would wait out of sight behind the offer,
-	// and Quit would seem to do nothing. The offer makes way for any other sheet, and comes back after it. There are several
-	// ways to open one, but apart from the panels above they're all in the window's list while they wait. In the common
-	// modes, since AppKit waits in a mode of its own when Arc answers "later" to quitting.
+	// A window shows its sheets one after another, so Arc's question about quitting would wait out of sight behind this one,
+	// and Quit would seem to do nothing. ArcMod's makes way for any other sheet. There are several ways to open one, but
+	// apart from the panels above they're all in the window's list while they wait. In the common modes, since AppKit waits
+	// in a mode of its own when Arc answers "later" to quitting.
 	NSTimer *others = [NSTimer timerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *timer) {
-		if (window.sheets.count > 1) ArcModWithdrawImportOffer();
+		if (window.sheets.count > 1) ArcModWithdrawSheet();
 	}];
 	[NSRunLoop.mainRunLoop addTimer:others forMode:NSRunLoopCommonModes];
-	// If the window closes, AppKit doesn't call the handler below, and the next launch asks. The timer has to end here then,
-	// or it would go on and keep the closed window.
+	// If the window closes, AppKit doesn't call the handler below: that's no answer. The timer has to end here then, or it
+	// would go on and keep the closed window.
 	id closing = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:window queue:nil
-		usingBlock:^(__unused NSNotification *note) { [others invalidate]; }];
-	// A sheet, so the rest of ArcMod goes on, Quit included.
+		usingBlock:^(__unused NSNotification *note) { [others invalidate]; if (gSheet == alert) gSheet = nil; }];
 	[alert beginSheetModalForWindow:window completionHandler:^(NSModalResponse answer) {
 		[others invalidate];
 		[NSNotificationCenter.defaultCenter removeObserver:closing];
-		gImportOffer = nil;
+		gSheet = nil;
+		answered(answer);
+	}];
+	return YES;
+}
+
+// The importer needs the data ArcMod writes on its first launch (its sidebar), so wait for that, up to a minute, and
+// for a window. After that minute the offer waits for the next launch, also when it had made way for a sheet that stays
+// open longer.
+static void ArcModOfferImport(int triesLeft) {
+	if (!gOfferImport) return;
+	NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+	NSString *sidebar = [[support stringByAppendingPathComponent:NSBundle.mainBundle.infoDictionary[@"CFBundleName"]] stringByAppendingPathComponent:@"StorableSidebar.json"];
+	if ([NSFileManager.defaultManager fileExistsAtPath:sidebar] && ArcModShowSheet(^{
+		NSAlert *alert = ArcModNewAlert(@"Bring your Arc over?", @"ArcMod can import your spaces, tabs, logins, history and extensions from Arc. "
+			@"It closes while it copies and opens again when it's done. Arc isn't changed.\n\n"
+			@"You can also do this later with ArcMod → Import from Arc….");
+		[alert addButtonWithTitle:@"Import…"];
+		[alert addButtonWithTitle:@"Not Now"];
+		return alert;
+	}, ^(NSModalResponse answer) {
 		// Anything else is no answer: another sheet came, or ArcMod is quitting.
 		if (answer != NSAlertFirstButtonReturn && answer != NSAlertSecondButtonReturn) {
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModOfferImport(60); });
@@ -1538,6 +1544,43 @@ static void ArcModOfferImport(int triesLeft) {
 		}
 		ArcModImportOfferDone();
 		if (answer == NSAlertFirstButtonReturn) ArcModImportFromArc();
+	})) return;
+	if (triesLeft > 0)
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModOfferImport(triesLeft - 1); });
+}
+
+#pragma mark - Without the Keychain's key
+
+// Arc's app has an alert for an engine that can't decrypt, but it only lets people quit, and those who always refuse the key
+// go on without their logins. So the engine still tells Arc that encryption is there, and ArcMod shows its own alert.
+static void ArcModTellAboutLogins(BOOL locked) {
+	if (ArcModShowSheet(^{
+		NSAlert *alert = ArcModNewAlert(@"ArcMod couldn't load your saved logins", locked
+			? @"They're still there, but your Keychain is locked, so you're signed out for now. Quit ArcMod, open it again, and enter your Mac's password when macOS asks."
+			: @"They're still there, but ArcMod wasn't allowed to read them, so you're signed out for now. Quit ArcMod, open it again, and choose Always Allow when macOS asks about \"Arc Safe Storage\".");
+		alert.alertStyle = NSAlertStyleCritical; // as Arc's
+		[alert addButtonWithTitle:@"Quit ArcMod"];
+		[alert addButtonWithTitle:@"Continue"].keyEquivalent = @"\e";
+		return alert;
+	}, ^(NSModalResponse answer) {
+		if (answer == NSAlertFirstButtonReturn) [NSApp terminate:nil];
+		else if (answer != NSAlertSecondButtonReturn) // another sheet came
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModTellAboutLogins(locked); });
+	})) return;
+	// Only a Little Arc or an incognito window may be open for a long time.
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModTellAboutLogins(locked); });
+}
+
+// The engine says on the main thread when it didn't get its key. One that deletes the logins then never says so.
+static void ArcModWatchKey(void) {
+	__block BOOL told = NO; // the engine may ask for its key more than once
+	[NSNotificationCenter.defaultCenter addObserverForName:@"ArcModKeyUnavailable" object:nil queue:nil usingBlock:^(NSNotification *note) {
+		if (told) return;
+		told = YES;
+		int error = [note.userInfo[@"error"] intValue]; // 0: there was no key, and a new one couldn't be saved
+		BOOL locked = [note.userInfo[@"locked"] boolValue];
+		ArcModLog(@"started without its Keychain key: %@ (%d)", !error ? @"no key saved" : locked ? @"the Keychain is locked" : @"not allowed", error);
+		if (error && ((ArcModUsesKeychain() && !ArcModAgentSession().length) || [NSUserDefaults.standardUserDefaults boolForKey:@"ArcModTellAboutLoginsInTests"])) ArcModTellAboutLogins(locked);
 	}];
 }
 
@@ -2380,6 +2423,7 @@ static void ArcModInstallAppleScriptFix(void) {
 __attribute__((constructor)) static void ArcModInit(void) {
 	ArcModEnsureSingleInstance();
 	ArcModNoteNewInstall();
+	ArcModWatchKey();
 	ArcModEnsureKeychainProfile();
 	ArcModSettleFairPlay();
 	ArcModAddLaunchSwitches();
