@@ -4,7 +4,7 @@
 
 When ArcMod starts, macOS may ask whether it can use "Arc Safe Storage". If you clicked Deny, or your Keychain was locked, ArcMod deleted all your cookies. That signed you out of every website, and allowing it the next time didn't bring them back.
 
-Your saved passwords, tabs and Spaces weren't touched. Developer mode for extensions was switched off, and with it the extensions you had loaded yourself.
+Your saved passwords stayed. Tabs and Spaces should have too, because they don't use this key. Developer mode for extensions was switched off, and with it the extensions you had loaded yourself.
 
 It's a SEV-1 because the cookies are gone for good.
 
@@ -22,7 +22,7 @@ It's a SEV-1 because the cookies are gone for good.
 
 - You clicked Deny or cancelled when macOS asked about "Arc Safe Storage". It asks the first time you open ArcMod, and usually again after an update.
 - Your Keychain was locked when ArcMod started.
-- ArcMod was started from Terminal or a script with `--user-data-dir` pointing at its own profile folder, or with `--disable-features` twice. A Playwright script that opens ArcMod with your own profile does the first one.
+- ArcMod was started from Terminal or a script with `--user-data-dir` pointing at its own profile folder, or with `--disable-features` twice. A Playwright script that opens ArcMod with your own profile should do the first one, though we haven't tried that.
 
 **Workaround:** choose Always Allow when macOS asks. Don't start ArcMod with those options. Cookies that are already gone can't be brought back, so you have to sign in again.
 
@@ -43,7 +43,7 @@ It's a SEV-1 because the cookies are gone for good.
 
 ### Stop it from happening
 
-- **Running, for v0.4.0:** tests that start ArcMod with the key refused, cancelled and locked, and then look at what's still in the profile. They fail on v0.3.0.
+- **Running, for v0.4.0:** tests that start ArcMod with the key refused, cancelled and locked, and then look at what's still in the profile. A short version of them already showed the loss in v0.3.0.
 - **Running, for v0.4.0:** the same for every way of naming the profile folder, and for the first start after an update from v0.3.0.
 
 ### Notice it sooner
@@ -68,8 +68,8 @@ It's a SEV-1 because the cookies are gone for good.
 | With the key | Kept | Kept | Kept |
 | Refused, cancelled or locked | Deleted | Off | Kept, and filled in again at the next start |
 
-The key itself is never changed.
+The key itself is never changed. From the source, Chromium's own home page, startup pages and pinned tabs are reset together with developer mode. Arc keeps its own tabs and Spaces elsewhere. We haven't measured either.
 
-**Not measured yet:** v0.2.5 and older, and Arc's own engine. v0.1.0 ran on Arc's engine, where the warning may have come up.
+**Not measured yet:** v0.2.5 and older, and Arc's own engine. v0.1.0 ran on Arc's engine, where the warning may have come up. The start options can't have done this in v0.1.0, because the code for them came later.
 
 **The answer that was always yes:** `isEncryptionAvailable` in `arc/api/arc_browser_application.mm` in Arc Engine.
