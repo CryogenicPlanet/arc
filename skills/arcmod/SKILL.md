@@ -1,6 +1,6 @@
 ---
 name: arcmod
-description: Direct browser use. Use whenever the user says "direct browser use", "use my browser" or "arcmod". Uses web pages in the ArcMod browser the user already has open, with their logins, from the shell with the `arcmod` command. Use to open and read pages, fill in forms, click, pull data out of a page or take a picture of one, whenever a site needs the user's login or its scripts to run. Your tabs stay in the background. Also use when the user means a tab they have open, such as "this page" or "the tab I'm looking at".
+description: Direct browser use. Use whenever the user says "direct browser use", "use my browser" or "arcmod". Uses web pages in the ArcMod browser the user already has open, with their logins, from the shell with the `arcmod` command. Use to open and read pages, fill in forms, click, pull data out of a page or take a picture of one, whenever a site needs the user's login or its scripts to run. Your tabs stay in the background. Also use for ArcMod itself: Spaces, the sidebar and split views, and when the user means a tab they have open, such as "this page" or "the tab I'm looking at".
 allowed-tools: Bash(arcmod:*), Bash(arc:*)
 ---
 
@@ -69,8 +69,10 @@ arcmod action tab.split u1 --with u2      # or '{"tab": "u1", "with": "u2"}'
 
 - **The user sees most of this happen.** Do only what they asked for, and don't tidy up on your own.
 - A tab with `"loaded":false` has no page to read until `arcmod action tab.load u3`.
-- If ArcMod refuses, it says why, and sometimes what to do first. Some reasons pass, such as an open command bar or a video
-  that plays with sound. Don't try again in a loop or look for a way around it: tell the user.
+- If ArcMod refuses, it says why, and sometimes what to do first. That can change the user's layout, as `tab.unsplit` and
+  `tab.unpin` do, so do it only if it's part of what they asked for. Otherwise tell them. Some reasons pass, such as an open
+  command bar or a video that plays with sound. Don't try again in a loop or look for a way around it: tell the user.
+- If ArcMod didn't answer, it may have done it all the same. Check before you try again.
 - `arcmod wait u1 --event tab.shown` ends when the user looks at that tab, and `arcmod events --all` also prints what they do
   in ArcMod's windows, from then on. Use it only if the task needs it.
 

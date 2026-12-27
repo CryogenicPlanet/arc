@@ -146,12 +146,15 @@ of Arc Engine's).
   commands, or one JSON object.
 - **Only names go in and out.** Arc has one ID for a tab, also if it's open in two windows with a page in each. The
   command turns its IDs into `t1`, `u1` and `w1`, and only takes these. A tab that isn't loaded gets a name too, by its ID and
-  window. It keeps it when it's loaded. If a page is gone, its name is over, and the tab gets another one.
+  window. It keeps it when it's loaded. If the user loaded it and its page already has a name, both names are that tab's. If a
+  page is gone, its name is over, and the tab gets another one. A tab that isn't loaded is never sent with another window than
+  the one it was listed in, because Arc's ID would mean the same tab there.
 - **It doesn't open a way into more pages.** A page's ID that ArcMod gives goes through `borrow` like any other, so
   `chrome://settings` stays closed off. `ArcMod.call` and `ArcMod.enable` are functions of the proxy's, not messages that a
   client could send, so Playwright's tools have none of it.
 - **Titles, addresses and the names of Spaces are the page's or the user's,** so they're between the marks, one line for each
-  tab or window. ArcMod's reasons for refusing have none of them.
+  tab or window. ArcMod's reasons for refusing have none of them, and tell the
+  agent what to do, so they stay outside. They're cleaned all the same.
 - **`events --all` and `wait --event` listen to ArcMod** (`ArcMod.changed`). ArcMod is only asked to tell once an agent uses one of
   them, so that nobody keeps a list of what the person does for no reason. `--all` means the same as in `tabs --all`: also the
   person's.

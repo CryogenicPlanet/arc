@@ -65,8 +65,10 @@ if (import.meta.main) {
         return;
       }
       const child = Bun.spawn(["/bin/zsh", "-fc", '"$@"; exit $?', "zsh", ...command], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-      if (typeof request.stopAfter === "number") setTimeout(() => { Bun.spawnSync(["/usr/bin/pkill", "-P", String(child.pid)]); }, request.stopAfter);
+      const timer = typeof request.stopAfter === "number" ? setTimeout(() => { Bun.spawnSync(["/usr/bin/pkill", "-P", String(child.pid)]); }, request.stopAfter) : undefined;
       const [said, wrong, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      // Another process can have its number later.
+      clearTimeout(timer);
       process.stdout.write(`${JSON.stringify({ id: request.id, code, said: said + wrong })}\n`);
     })();
   }

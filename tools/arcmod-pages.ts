@@ -5,10 +5,10 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describeActions, eventNames, resultLines, tabArguments } from "./arcmod-actions";
 import { longest, parseStep, type Operation, type Step, type Target } from "./arcmod-operations";
-import { changes, done, failed, emptyFrames, find, focus, framesIn, hideText, noteMissing, outline, pageLetters, readReference, shorten, within, withOwnText, withoutReferences, type Answer } from "./arcmod-text";
+import { changes, done, failed, emptyFrames, find, focus, framesIn, hideText, noteMissing, outline, pageLetters, readReference, shorten, within, withOwnText, withoutMarks, withoutReferences, type Answer } from "./arcmod-text";
 import { createNumbers, type Numbers } from "./arcmod-session";
 import { createEventLog, durationOf, eventLine, follow, isYours, waitFor, type Ending, type Send } from "./arcmod-watch";
-import { PageError, Problem, Replaced, closedTab, createDriver, inTime, sleep, type Driver, type Find, type Page, type PageParts } from "./page-driver";
+import { NoAnswer, PageError, Problem, Replaced, closedTab, createDriver, inTime, sleep, type Driver, type Find, type Page, type PageParts } from "./page-driver";
 import { isRecord, ordinaryPage, type Json, type OpenProfile, type OpenWindow, type OtherTab, type Place, type TabProxy } from "./tab-proxy";
 
 export interface Pages {
@@ -62,6 +62,8 @@ interface Tab {
   // When it's closed, by anyone, and whether that was the agent.
   readonly ended: PromiseWithResolvers<void>;
   isClosing: boolean;
+  // While ArcMod is asked to close it: only its answer tells who did.
+  asked: Promise<void> | undefined;
   // Why it's gone, if it isn't closed.
   left: string | undefined;
   // The dialog that a tab of the user's shows them now, and who hears of the next one.
@@ -216,7 +218,7 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
   };
   // Keeps up with what happens to a tab.
   const follows = (page: Page, name: string, address: string, goes: () => void): Tab => {
-    const tab: Tab = { name, page, incognito: false, shown: undefined, notes: [], queue: Promise.resolve(), ended: Promise.withResolvers<void>(), isClosing: false, left: undefined, dialog: undefined, dialogs: new Set(), leaving: "no", refusals: new Set(), followers: new Set() };
+    const tab: Tab = { name, page, incognito: false, shown: undefined, notes: [], queue: Promise.resolve(), ended: Promise.withResolvers<void>(), isClosing: false, asked: undefined, left: undefined, dialog: undefined, dialogs: new Set(), leaving: "no", refusals: new Set(), followers: new Set() };
     const its = [name];
     const reported = { url: address };
     const moved = (): void => {
@@ -239,9 +241,12 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
         goes();
         if (left !== undefined) tab.left = left;
         else {
-          last.closed = performance.now();
-          if (!tab.isClosing) closedAt.set(tab.name, last.closed);
-          log.add({ event: "closed", tabs: its, by: tab.isClosing ? "you" : "other" });
+          const at = last.closed = performance.now();
+          const tell = (): void => {
+            if (!tab.isClosing) closedAt.set(tab.name, at);
+            log.add({ event: "closed", tabs: its, by: tab.isClosing ? "you" : "other" });
+          };
+          if (tab.asked === undefined) tell(); else void tab.asked.then(tell);
         }
         tab.ended.resolve();
       },
@@ -258,6 +263,7 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
         tab.dialog = undefined;
         const { leaving } = tab;
         tab.leaving = leaving === "asks for the agent" && !yes ? "stays" : "no";
+        if (leaving === "asks for the agent" && yes) tab.isClosing = true;
         if (leaving !== "no" && !yes) for (const hear of tab.refusals) hear();
       },
       wantsTab: (address) => { note(`The page asked for a new tab, which ArcMod only opens if this one is on screen: ${address}`); },
@@ -326,7 +332,13 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
     if (same !== undefined && same.target === target) return same.name;
     const arc = tab === "" ? undefined : { tab, window };
     const known = target === undefined ? undefined : [...theirs.values()].find((one) => one.target === target);
-    if (known !== undefined) { known.arc = arc ?? known.arc; return known.name; }
+    if (known !== undefined) {
+      known.arc = arc ?? known.arc;
+      // The user loaded it, and its page got a name before anyone knew that. Both names are the same tab's now.
+      if (same !== undefined && same.target === undefined) theirs.set(same.name, known);
+      else if (same !== undefined) same.arc = undefined;
+      return known.name;
+    }
     // It was loaded. With another page than the one the name was for, it gets a new name.
     if (same !== undefined && same.target === undefined) { same.target = target; return same.name; }
     if (same !== undefined) same.arc = undefined;
@@ -364,70 +376,113 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
     await inTime(proxy.listen(heard)).catch(inWords);
     state.listens = true;
   };
-  const inWords = (error: unknown): never => { throw error instanceof Problem ? error : new Problem(error instanceof Error ? error.message : String(error)); };
+  // ArcMod's reasons are its own words and tell the agent what to do, so they aren't marked as a page's. They're cleaned
+  // all the same, in case one ever has a page's words in it.
+  const inWords = (error: unknown): never => {
+    if (error instanceof NoAnswer) throw new Problem("ArcMod didn't answer. Try again later.");
+    throw error instanceof Problem ? error : new Problem(withoutMarks(short(error instanceof Error ? error.message : String(error), 500)));
+  };
+  const listActions = async (proxy: TabProxy, stop: AbortSignal): Promise<Json> => {
+    const list = await inTime(proxy.call("actions.list", {}), actionWithin, stop).catch(inWords);
+    if (!Array.isArray(list.actions) || list.actions.length === 0) throw new Problem("ArcMod's list of actions can't be read.");
+    return list;
+  };
   const checkName = (name: string): void => { if (!isYours(name)) tabCalled(name); else if (!theirs.has(name)) throw new Problem(`There is no tab ${name}. tabs --all lists the user's tabs, and action tab.list those of a window.`); };
+  // A tab of the user's can have two names (nameTab). What's told of it has one of them.
+  const nameNow = (name: string | undefined): string | undefined => name === undefined ? undefined : theirs.get(name)?.name ?? name;
   // Arc's IDs for the agent's names.
   const idsFor = (given: Json): Json => {
     const ids: Record<string, unknown> = { ...given };
-    for (const [key, value] of Object.entries(given)) {
-      if (typeof value !== "string") continue;
-      if (key === "window") {
-        const [shared] = [...windowNames].find(([, name]) => name === value) ?? [];
-        if (shared === undefined) throw new Problem(`There is no window ${value}. windows lists them.`);
-        ids.window = shared;
-      } else if (tabArguments.includes(key)) {
-        checkName(value);
-        const one = theirs.get(value);
-        ids[key] = one === undefined ? tabCalled(value).page.id : one.target ?? one.arc?.tab;
-        // Without a page, Arc's ID could also mean the same tab in another window.
-        if (key === "tab" && one?.target === undefined && one?.arc !== undefined && given.window === undefined) ids.window = one.arc.window;
-      }
+    if (typeof given.window === "string") {
+      const [shared] = [...windowNames].find(([, name]) => name === given.window) ?? [];
+      if (shared === undefined) throw new Problem(`There is no window ${given.window}. windows lists them.`);
+      ids.window = shared;
+    }
+    for (const key of tabArguments) {
+      const name = given[key];
+      if (typeof name !== "string") continue;
+      checkName(name);
+      const one = theirs.get(name);
+      ids[key] = one === undefined ? tabCalled(name).page.id : one.target ?? one.arc?.tab;
+      if (one === undefined || one.target !== undefined || one.arc === undefined) continue;
+      // Without a page, Arc's ID alone also means the same tab in another window.
+      if (ids.window === undefined) ids.window = one.arc.window;
+      if (ids.window !== one.arc.window) throw new Problem(`${name} isn't loaded, so ArcMod only knows it in ${windowCalled(one.arc.window)}. Load it first: arcmod action tab.load ${name}`);
     }
     return ids;
   };
   const action = async (name: string | undefined, given: Json, stop: AbortSignal): Promise<Answer> => {
-    const { proxy } = await browser();
-    if (name === undefined || name === "actions.list") return done(describeActions(await inTime(proxy.call("actions.list", {}), actionWithin, stop).catch(inWords)));
+    // Before connecting, which can make ArcMod ask the user.
     const ids = idsFor(given);
+    const { proxy } = await browser();
+    if (name === undefined || name === "actions.list") return done(describeActions(await listActions(proxy, stop)));
     // The user can take their time to allow the connection, and nobody waits for the action any more.
     if (stop.aborted) throw new Problem("the command was stopped");
-    const [one, closing] = typeof given.tab === "string" ? [theirs.get(given.tab), name === "tab.close" ? tabs.get(given.tab) ?? theirs.get(given.tab)?.tab : undefined] : [undefined, undefined];
-    if (closing !== undefined) closing.isClosing = true;
-    const result = await inTime(proxy.call(name, ids), actionWithin, stop).catch((error: unknown) => {
-      if (closing !== undefined && !closing.page.isClosed()) closing.isClosing = false;
-      return inWords(error);
-    });
+    const called = typeof given.tab === "string" ? given.tab : "";
+    const one = theirs.get(called);
+    const closing = name === "tab.close" ? tabs.get(called) ?? one?.tab : undefined;
+    const answered = Promise.withResolvers<void>();
+    if (closing !== undefined) { closing.isClosing = true; closing.asked = answered.promise; if (closing.leaving === "stays") closing.leaving = "no"; }
+    const call = async (): Promise<Json> => {
+      try { return await inTime(proxy.call(name, ids), actionWithin, stop); } catch (error) {
+        // The second one is the engine's.
+        if (error instanceof NoAnswer || (error instanceof Error && error.message === "ArcMod didn't answer")) throw new Problem("ArcMod didn't answer. It may have done it all the same, so check before you try again, such as with action tab.list.");
+        // Nobody knows either what comes of one that was stopped. But if ArcMod refused, it wasn't the agent who closes it,
+        // unless the page asks the user now and they agree.
+        if (closing !== undefined && !(error instanceof Problem)) {
+          closing.isClosing = false;
+          if (closing.leaving === "asks") closing.leaving = "asks for the agent";
+        }
+        return inWords(error);
+      } finally {
+        if (closing !== undefined) closing.asked = undefined;
+        answered.resolve();
+      }
+    };
+    const result = await call();
     // tab.load only answers with the page it gave the tab.
     const about = result.tab === undefined && result.targetId !== undefined && one?.arc !== undefined ? { tab: one.arc.tab, ...result } : result;
     const { text, left } = shorten(resultLines(namedRecord(about, one?.arc?.window ?? "")), 4 * longest);
     return done(text === "" ? `${name}: done.` : left === 0 ? `${name}:` : `${name}, cut short. ${left} more characters.`, text);
   };
   // Not in turn with anything: it only listens.
-  const waitForEvent = async (event: string, { tab, for: limit = "1m" }: Extract<Operation, { name: "wait" }>, stop: AbortSignal): Promise<Answer> => {
-    if (tab !== undefined) checkName(tab);
+  const waitForEvent = async (event: string, { tab: called, for: limit = "1m" }: Extract<Operation, { name: "wait" }>, stop: AbortSignal): Promise<Answer> => {
+    if (called !== undefined) checkName(called);
+    const tab = nameNow(called);
+    // What happens while this one still asks counts too.
+    const since = log.latest();
     const { proxy } = await browser();
-    const known = eventNames(await inTime(proxy.call("actions.list", {}), actionWithin, stop).catch(inWords));
-    if (known.length > 0 && !known.includes(event)) throw new Problem(`ArcMod has no event ${event}. It has: ${known.join(", ")}.`);
-    await listen();
     const { times } = gone;
+    const known = eventNames(await listActions(proxy, stop));
+    if (!known.includes(event)) throw new Problem(`ArcMod has no event ${event}. It has: ${known.join(", ") || "none"}.`);
+    if (tab !== undefined && !event.startsWith("tab.")) throw new Problem(`${event} isn't about a tab, so leave ${tab} out.`);
+    await listen();
     const found: Json[] = [];
     const ends = (line: Json): boolean => {
       const isIts = tab === undefined || (Array.isArray(line.tabs) && line.tabs.includes(tab));
       return line.event === "disconnected" || (isIts && (line.event === event || (tab !== undefined && line.event === "closed")));
     };
-    await follow(log, { tab: undefined, all: true, since: undefined, limit: durationOf(limit) }, stop, async (lines) => { found.push(...lines.filter(ends)); return found.length === 0; });
+    await follow(log, { tab: undefined, all: true, since, limit: durationOf(limit) }, stop, async (lines) => { found.push(...lines.filter(ends)); return found.length === 0; });
     const [line] = found;
     if (gone.times !== times) return { outcome: "not connected", says: `The wait ended because ${brokeOff()}.${startAgain}` };
     if (line === undefined) return stop.aborted ? failed("wait failed: the command was stopped.") : { outcome: "not yet", says: `No ${event} in ${limit}. To go on, wait again.` };
     return line.event === event ? done(`${event}:`, eventLine(line)) : failed(`${tab ?? ""}: the wait ended because the tab was closed.`);
   };
+  // The user may have loaded a tab since it was listed. ArcMod says what page it has now.
+  const lookAgain = async (one: Theirs): Promise<Theirs> => {
+    if (one.target !== undefined || one.arc === undefined) return one;
+    const { proxy } = await browser();
+    named(await inTime(proxy.call("tab.list", { window: one.arc.window })).catch((): Json => ({})));
+    return theirs.get(one.name) ?? one;
+  };
   // The tab a command is about. One of the user's is only attached for the command and a while after it.
   const using = async (name: string | undefined, references: readonly string[], work: (tab: Tab) => Promise<Answer>): Promise<Answer> => {
-    const one = name === undefined ? [...theirs.values()].find(({ tab }) => tab !== undefined && references.some((reference) => tabOf(reference) === tab)) : isYours(name) ? theirs.get(name) : undefined;
-    if (one === undefined) {
+    const found = name === undefined ? [...theirs.values()].find(({ tab }) => tab !== undefined && references.some((reference) => tabOf(reference) === tab)) : isYours(name) ? theirs.get(name) : undefined;
+    if (found === undefined) {
       if (name !== undefined && isYours(name)) throw new Problem(`There is no tab ${name}. tabs --all lists the user's tabs.`);
       return await work(tabFor(name, references));
     }
+    const one = await lookAgain(found);
     one.users += 1;
     clearTimeout(one.timer);
     try { return await work(await attach(one)); } finally {
@@ -586,6 +641,7 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
     if (ending === "refused") return failed(`${name} stays open: the page asked the user whether to leave it, and they said no.`);
     if (ending === "closed" && tab.left !== undefined) return failed(`${name}: the wait ended because ${tab.left}.`);
     if (ending === "closed") {
+      await tab.asked;
       if (!tab.isClosing) await waitForLoss(times);
       if (gone.times !== times) return { outcome: "not connected", says: `${name}: the wait ended because ${brokeOff()}.${startAgain}` };
       if (operation.closed) return done(`${name} is closed.`);
@@ -655,7 +711,8 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
         });
       }
       case "events": {
-        const { tab, all, since } = operation;
+        const { all, since } = operation;
+        const tab = nameNow(operation.tab);
         if (all) await listen();
         const print = async (): Promise<Answer> => {
           await follow(log, { tab, all, since, limit: operation.for === undefined ? undefined : durationOf(operation.for) }, stop, send);
@@ -835,7 +892,7 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
         if (error instanceof Problem && error.message === closedTab) await waitForLoss(times);
         if (gone.times !== times) return { outcome: "not connected", says: `${operation.name} failed: ${brokeOff()}.${startAgain}` };
         const { message, detail } = explain(error);
-        return failed(/[.!?]$/.test(message) ? message : `${operation.name} failed: ${message}.`, detail);
+        return failed(/[.!?…]$/.test(message) ? message : `${operation.name} failed: ${message}.`, detail);
       }
     },
     lost: () => {
@@ -849,7 +906,7 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
       for (const { ended } of tabs.values()) ended.resolve();
       tabs.clear();
       // After a restart, they'd be other tabs.
-      for (const { name, tab, timer } of theirs.values()) {
+      for (const { name, tab, timer } of new Set(theirs.values())) {
         clearTimeout(timer);
         if (tab === undefined) continue;
         log.add({ event: "disconnected", tabs: [name] });

@@ -71,7 +71,7 @@ export const operations: Readonly<Record<Operation["name"], Description>> = {
     fields: {
       tab, text: { type: "string", about: "This text shows, anywhere on the page" }, gone: { type: "string", about: "This text doesn't show any more" },
       url: { type: "string", about: "The whole address fits this. * stands for anything: https://example.com/orders*" }, closed: { type: "boolean", about: "The tab is closed" },
-      event: { type: "string", about: "ArcMod tells of this event from now on, such as tab.shown. Goes with nothing but a tab and for" },
+      event: { type: "string", about: "ArcMod tells of this event from now on, such as tab.shown. What's so already doesn't count, but what you did just before can. Goes with nothing but a tab and for" },
       for: { type: "string", about: "How long at most, such as 30s" },
     },
   },
@@ -91,7 +91,7 @@ export const operations: Readonly<Record<Operation["name"], Description>> = {
   windows: { usage: "windows", about: "List the ArcMod windows and profiles a new tab can go to, for open. What's in the windows isn't shown", readOnly: true, fields: {} },
   action: {
     usage: "action [<name> [tab] [--<argument> <text> …] | <name> '<JSON object>']", readOnly: false,
-    about: "Use ArcMod itself: Spaces, the sidebar, split views, and pinning, moving, showing or loading tabs. Without a name, list what this ArcMod can do and with which arguments. The user sees most of these happen, so do only what they asked for. Tabs are called t1 or u1 and windows w1, as in the other commands. A tab that isn't loaded gets a name too, and can be read once it's loaded",
+    about: "Use ArcMod itself: Spaces, the sidebar, split views, and pinning, moving, showing or loading tabs. Without a name, list what this ArcMod can do and with which arguments. The user sees most of these happen, so do only what they asked for. If ArcMod says that something has to be done first, do that only if it's part of it, and otherwise tell them. Tabs are called t1 or u1 and windows w1, as in the other commands. A tab that isn't loaded gets a name too, and can be read once it's loaded",
     fields: { action: { type: "string", about: "The action's name, such as tab.list. Leave it out for the list" }, arguments: { type: "object", about: 'Its arguments by name, such as {"tab": "u1"}' } },
   },
   close: {
@@ -248,11 +248,15 @@ const readWords = async ([name = "", ...words]: readonly string[], input: () => 
   if (name === "close") return decode(name, { tabs: plain });
   if (name === "open") return plain.length > 1 ? `open takes one address. Usage: arcmod ${usage}` : decode(name, { ...options, ...(plain[0] === undefined ? {} : { url: plain[0] }) });
   if (name === "action") {
-    const [action, first, another] = [plain[0], plain[1], plain[2]];
-    const wrong = another ?? (first === undefined || (/^[tu]\d+$/.test(first) && options.tab === undefined) || (first.startsWith("{") && Object.keys(options).length === 0) ? undefined : first);
-    if (wrong !== undefined) return `action doesn't take "${wrong}" there. Usage: arcmod ${usage}`;
-    if (first?.startsWith("{") !== true) return decode(name, { ...(action === undefined ? {} : { action }), arguments: { ...options, ...(first === undefined ? {} : { tab: first }) } });
-    try { return decode(name, { action, arguments: JSON.parse(first) }); } catch { return `This isn't JSON: ${first}`; }
+    const action = plain.shift();
+    const given = plain[0] ?? "";
+    const isTab = /^[tu]\d+$/.test(given) && options.tab === undefined;
+    const isJson = given.startsWith("{") && Object.keys(options).length === 0;
+    if (isTab || isJson) plain.shift();
+    if (plain.length > 0) return `action doesn't take "${plain[0] ?? ""}" there. Usage: arcmod ${usage}`;
+    if (isTab) options.tab = given;
+    if (!isJson) return decode(name, { ...(action === undefined ? {} : { action }), arguments: options });
+    try { return decode(name, { action, arguments: JSON.parse(given) }); } catch { return `This isn't JSON: ${given}`; }
   }
   if (/^[tu]\d+$/.test(plain[0] ?? "")) options.tab ??= plain.shift();
   if (name === "wait") {

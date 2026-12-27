@@ -19,6 +19,21 @@ export const createFakeBrowser = (send: (message: Json) => void) => {
   // What a test wants a command to answer, and what happens before that.
   const results: Record<string, Json> = {};
   const meanwhile: Record<string, () => void> = {};
+  // ArcMod's own actions, in a window with a tab that's loaded and one that isn't.
+  const arcMod = (action: string, given: Json): Json => {
+    const text = { type: "string", description: "Which." };
+    switch (action) {
+      case "actions.list": return { actions: [{ name: "lamp.light", help: "Lights a lamp.", arguments: { type: "object", properties: { color: text, tab: text }, required: ["tab"] } }], events: [{ name: "tab.shown", help: "" }] };
+      case "window.list": return { windows: [{ window: "WINDOW", incognito: false, spaces: [{ space: "SPACE", name: "Work" }], space: "SPACE", tab: "MAIL", targetId: "yours" }] };
+      case "tab.list": return { window: "WINDOW", tabs: [{ tab: "MAIL", title: "Mail", url: "https://mail.example/", loaded: true, targetId: "yours" }, { tab: "LATER", title: "Later", url: "https://later.example/", loaded: false }] };
+      case "tab.show":
+        send({ method: "ArcMod.changed", params: { name: "tab.shown", data: { window: "WINDOW", incognito: false, tab: "MAIL", targetId: given.tab, title: "Mail", url: "https://mail.example/" } } });
+        return { window: "WINDOW", tab: "MAIL", targetId: given.tab };
+      case "tab.load": return { targetId: "loaded" };
+      case "lamp.light": throw new Error(`Got ${JSON.stringify(given)}.`);
+      default: return {};
+    }
+  };
   const answer = (method: string, params: Json): Json => {
     meanwhile[method]?.();
     const result = results[method];
@@ -47,6 +62,7 @@ export const createFakeBrowser = (send: (message: Json) => void) => {
         privateSessions.add(browserContextId);
         return { browserContextId };
       }
+      case "ArcMod.call": return { result: arcMod(String(params.name), isRecord(params.arguments) ? params.arguments : {}) };
       case "Target.getTargets": return { targetInfos: [...targets.values()] };
       case "Target.getBrowserContexts": return { browserContextIds: ["incognito"], defaultBrowserContextId: profile.id };
       case "Target.getTargetInfo": return { targetInfo: targets.get(id) ?? { targetId: "browser", type: "browser" } };
