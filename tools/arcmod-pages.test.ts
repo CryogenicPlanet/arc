@@ -79,13 +79,14 @@ const setUp = ({ knowsActive = true, keepFor = 60_000, numbers = createNumbers()
       default: return false;
     }
   };
-  const forTab = (tab: FakeTab, method: string, params: Json): Json | Promise<Json> => {
-    tab.got.push(method, ...(params.userGesture === true ? ["a click"] : []));
+  // `isHeld`: it came before, and a dialog kept it waiting.
+  const forTab = (tab: FakeTab, method: string, params: Json, isHeld = false): Json | Promise<Json> => {
+    if (!isHeld) tab.got.push(method, ...(params.userGesture === true ? ["a click"] : []));
     if (method === "Page.captureScreenshot") tab.got.push(`picture ${JSON.stringify(params)}`);
     // A page that shows a dialog stands still.
     if (method === "Emulation.setFocusEmulationEnabled" && params.enabled === true && tab.asksOnFocus === true) { tab.asksOnFocus = false; ask(tab, "Session expired?"); }
     const stands = (): boolean => (tab.dialog || tab.isBusy === true) && tabs.has(tab.id);
-    if (stands() && /^(?:Input|Emulation|Network|Runtime)\.(?!enable)/.test(method)) return (async () => { while (stands()) await Bun.sleep(10); return await forTab(tab, method, params); })();
+    if (stands() && /^(?:Input|Emulation|Network|Runtime)\.(?!enable)/.test(method)) return (async () => { while (stands()) await Bun.sleep(10); return await forTab(tab, method, params, true); })();
     // Another page is the way out of a busy one.
     if (method === "Page.navigate") tab.isBusy = false;
     // The browser says "done" also for what it drops.
@@ -805,10 +806,10 @@ describe("a tab of the user's", () => {
     const tab = yours("https://a.example/1");
     await names(run);
     const typing = run("do", { tab: "u1", steps: [`type textbox "Subject" ${"a".repeat(30)}`] });
-    await Bun.sleep(400);
+    const keys = (): number => tab.got.filter((method) => method === "Input.dispatchKeyEvent").length;
+    while (keys() < 5) await Bun.sleep(5);
     ask(tab, "Really?");
     expect(await typing).toMatchObject({ outcome: "failed", says: expect.stringContaining("asks the user something") });
-    const keys = (): number => tab.got.filter((method) => method === "Input.dispatchKeyEvent").length;
     const before = keys();
     expect(before).toBeGreaterThan(2);
     expect(before).toBeLessThan(50);
@@ -934,6 +935,16 @@ describe("ArcMod itself", () => {
     expect(await run("action", { action: "lamp.light", arguments: { tab: "u1", with: "u2" } })).toMatchObject({ outcome: "failed", says: expect.stringContaining("Load it first: arcmod action tab.load u2") });
     expect(arc.calls.length).toBe(2);
   });
+  test("two tabs that aren't in one window aren't told as gone", async () => {
+    const { run, arc } = await withTabs();
+    await run("action", { action: "tab.list" });
+    arc.answers["lamp.light"] = "No tab has that ID. tab.list gives them. Little Arc's page and pop-ups aren't tabs.";
+    const says = async (given: Json): Promise<string> => (await run("action", { action: "lamp.light", arguments: given })).says;
+    // u2 isn't loaded, so ArcMod only looks in its window.
+    expect(await says({ tab: "u1", with: "u2" })).toStartWith("ArcMod didn't find u1 and u2 together in w1. Both can still be open");
+    expect(await says({ tab: "u1", with: "t1" })).toStartWith("ArcMod didn't find u1 and t1 together in one window. Both can still be open");
+    expect(await says({ tab: "u1" })).toStartWith("No tab has that ID.");
+  });
   test("a name goes on working after the user loads its tab, also once the page has another one", async () => {
     const { run, arc, yours, row, tell, happened } = await withTabs();
     await run("action", { action: "tab.list" });
@@ -979,9 +990,14 @@ describe("ArcMod itself", () => {
       // The connection breaks off once for it, not once for each name.
       await run("read", { tab: "u2" });
       lines.splice(0);
+      const following = [run("events", { tab: "u2", all: true }), run("events", { tab: "u4" })];
+      await Bun.sleep(50);
       lose();
+      // Both end, and don't wait for a tab that's gone.
+      for (const one of following) expect(await one).toMatchObject({ outcome: "done" });
+      lines.splice(0);
       await run("events", { since: 0, all: true });
-      expect(lines.filter((line) => line.event === "disconnected" && String(line.tabs) === "u4").length).toBe(1);
+      expect(lines.filter((line) => line.event === "disconnected" && String(line.tabs) === "u2,u4").length).toBe(1);
     }
   });
   test("ArcMod is only asked what page a tab has now if it wasn't loaded, and may not know", async () => {
