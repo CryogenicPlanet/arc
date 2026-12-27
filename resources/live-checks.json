@@ -380,6 +380,7 @@
     "arcmod: help and mistakes connect to nothing, and one question opens the first tab",
     "arcmod: here names the page in front, also in Little Arc and in a split",
     "arcmod: incognito opens one incognito window behind yours, which goes with its last tab",
+    "arcmod: missing and odd arguments get an answer, and nothing breaks",
     "arcmod: pop-ups, scripts, pictures and uploads",
     "arcmod: quitting ArcMod in the middle of a command ends the command, and the next open works",
     "arcmod: tabs --all names your tabs, and reading one leaves no trace in it",
