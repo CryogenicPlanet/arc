@@ -62,7 +62,7 @@ interface Tab {
   // When it's closed, by anyone, and whether that was the agent.
   readonly ended: PromiseWithResolvers<void>;
   isClosing: boolean;
-  // While ArcMod is asked to close it: only its answer tells who did.
+  // Until ArcMod has answered whether it closes it: only that tells who did.
   asked: Promise<void> | undefined;
   // Why it's gone, if it isn't closed.
   left: string | undefined;
@@ -387,9 +387,18 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
     if (!Array.isArray(list.actions) || list.actions.length === 0) throw new Problem("ArcMod's list of actions can't be read.");
     return list;
   };
-  const checkName = (name: string): void => { if (!isYours(name)) tabCalled(name); else if (!theirs.has(name)) throw new Problem(`There is no tab ${name}. tabs --all lists the user's tabs, and action tab.list those of a window.`); };
-  // A tab of the user's can have two names (nameTab). What's told of it has one of them.
-  const nameNow = (name: string | undefined): string | undefined => name === undefined ? undefined : theirs.get(name)?.name ?? name;
+  const theirsCalled = (name: string): Theirs => {
+    const one = theirs.get(name);
+    if (one === undefined) throw new Problem(`There is no tab ${name}. tabs --all lists the user's tabs, and action tab.list those of a window.`);
+    return one;
+  };
+  const checkName = (name: string): void => { if (isYours(name)) theirsCalled(name); else tabCalled(name); };
+  // A tab of the user's can have two names (nameTab), and nobody may know yet that they're the same tab's. So this has to
+  // be asked for each event.
+  const namesOf = (name: string): readonly string[] => {
+    const one = theirs.get(name);
+    return one === undefined ? [name] : [...theirs].flatMap(([other, its]) => its === one ? [other] : []);
+  };
   // Arc's IDs for the agent's names.
   const idsFor = (given: Json): Json => {
     const ids: Record<string, unknown> = { ...given };
@@ -434,10 +443,7 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
           if (closing.leaving === "asks") closing.leaving = "asks for the agent";
         }
         return inWords(error);
-      } finally {
-        if (closing !== undefined) closing.asked = undefined;
-        answered.resolve();
-      }
+      } finally { answered.resolve(); }
     };
     const result = await call();
     // tab.load only answers with the page it gave the tab.
@@ -446,20 +452,19 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
     return done(text === "" ? `${name}: done.` : left === 0 ? `${name}:` : `${name}, cut short. ${left} more characters.`, text);
   };
   // Not in turn with anything: it only listens.
-  const waitForEvent = async (event: string, { tab: called, for: limit = "1m" }: Extract<Operation, { name: "wait" }>, stop: AbortSignal): Promise<Answer> => {
-    if (called !== undefined) checkName(called);
-    const tab = nameNow(called);
+  const waitForEvent = async (event: string, { tab, for: limit = "1m" }: Extract<Operation, { name: "wait" }>, stop: AbortSignal): Promise<Answer> => {
+    if (tab !== undefined) checkName(tab);
     // What happens while this one still asks counts too.
     const since = log.latest();
-    const { proxy } = await browser();
     const { times } = gone;
+    const { proxy } = await browser();
     const known = eventNames(await listActions(proxy, stop));
     if (!known.includes(event)) throw new Problem(`ArcMod has no event ${event}. It has: ${known.join(", ") || "none"}.`);
     if (tab !== undefined && !event.startsWith("tab.")) throw new Problem(`${event} isn't about a tab, so leave ${tab} out.`);
     await listen();
     const found: Json[] = [];
     const ends = (line: Json): boolean => {
-      const isIts = tab === undefined || (Array.isArray(line.tabs) && line.tabs.includes(tab));
+      const isIts = tab === undefined || (Array.isArray(line.tabs) && line.tabs.some((name) => namesOf(tab).includes(String(name))));
       return line.event === "disconnected" || (isIts && (line.event === event || (tab !== undefined && line.event === "closed")));
     };
     await follow(log, { tab: undefined, all: true, since, limit: durationOf(limit) }, stop, async (lines) => { found.push(...lines.filter(ends)); return found.length === 0; });
@@ -477,11 +482,8 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
   };
   // The tab a command is about. One of the user's is only attached for the command and a while after it.
   const using = async (name: string | undefined, references: readonly string[], work: (tab: Tab) => Promise<Answer>): Promise<Answer> => {
-    const found = name === undefined ? [...theirs.values()].find(({ tab }) => tab !== undefined && references.some((reference) => tabOf(reference) === tab)) : isYours(name) ? theirs.get(name) : undefined;
-    if (found === undefined) {
-      if (name !== undefined && isYours(name)) throw new Problem(`There is no tab ${name}. tabs --all lists the user's tabs.`);
-      return await work(tabFor(name, references));
-    }
+    const found = name === undefined ? [...theirs.values()].find(({ tab }) => tab !== undefined && references.some((reference) => tabOf(reference) === tab)) : isYours(name) ? theirsCalled(name) : undefined;
+    if (found === undefined) return await work(tabFor(name, references));
     const one = await lookAgain(found);
     one.users += 1;
     clearTimeout(one.timer);
@@ -711,11 +713,10 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
         });
       }
       case "events": {
-        const { all, since } = operation;
-        const tab = nameNow(operation.tab);
+        const { tab, all, since } = operation;
         if (all) await listen();
         const print = async (): Promise<Answer> => {
-          await follow(log, { tab, all, since, limit: operation.for === undefined ? undefined : durationOf(operation.for) }, stop, send);
+          await follow(log, { tab, all, since, limit: operation.for === undefined ? undefined : durationOf(operation.for), namesOf }, stop, send);
           return done("");
         };
         // Nothing is known of the user's tabs but what happens while a command uses them. What's past needs none.
@@ -767,8 +768,14 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
       case "action": return await action(operation.action, operation.arguments, stop);
       case "close": {
         // All means the agent's own.
-        const own = operation.tabs.includes("all") ? [...tabs.values()] : operation.tabs.filter((name) => !isYours(name)).map(tabCalled);
-        const yours = operation.tabs.filter(isYours);
+        const given = [...new Set(operation.tabs)];
+        const own = given.includes("all") ? [...tabs.values()] : given.filter((name) => !isYours(name)).map(tabCalled);
+        // Two names of one tab close it once.
+        const found = new Set(await Promise.all(given.filter(isYours).map(async (name) => await lookAgain(theirsCalled(name)))));
+        const yours = [...found].map(({ name, target }) => {
+          if (target === undefined) throw new Problem(`${name} isn't loaded, so nothing was closed. arcmod action tab.close ${name} closes it.`);
+          return name;
+        });
         const close = async (tab: Tab): Promise<Answer> => {
           if (stop.aborted) throw new Problem("the command was stopped");
           tab.isClosing = true;

@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNumbers } from "./arcmod-session";
@@ -189,7 +189,9 @@ describe("events", () => {
     expect([await ends(undefined, undefined), await ends(2, 60_000), await ends(1, 60_000)]).toEqual([[], [], [2]]);
   });
   test("the numbers go on in the next process, which says what it doesn't have", async () => {
-    const path = join(mkdtempSync(join(tmpdir(), "arcmod-numbers-")), "numbers");
+    const folder = mkdtempSync(join(tmpdir(), "arcmod-numbers-"));
+    afterAll(() => { rmSync(folder, { recursive: true }); });
+    const path = join(folder, "numbers");
     add(createEventLog(createNumbers(path)), "t1", "t2", "t3");
     const log = createEventLog(createNumbers(path));
     const read = async (since: number): Promise<readonly unknown[]> => { const { lines, send } = reader(); await follow(log, { tab: undefined, all: false, since, limit: undefined }, never, send); return lines.map((line) => line.number ?? line.missing ?? "restarted"); };

@@ -1,6 +1,6 @@
 // The arcmod command's work on pages, with a stand-in for the browser.
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNumbers, type Numbers } from "./arcmod-session";
@@ -15,6 +15,8 @@ import { createTabProxy, isRecord, type Json, type Kept, type TabProxy } from ".
 // `asksOnFocus`: it shows a dialog as soon as it believes that it has the focus. `isBusy`: a script doesn't let it answer.
 interface FakeTab { seq?: number; hidesFrames?: boolean; asksToLeave?: boolean; asksOnFocus?: boolean; isBusy?: boolean; slowHistory?: boolean; drops?: boolean; passesOn?: FakeTab | undefined; heard?: boolean; readonly id: string; readonly opener: string | undefined; readonly isYours: boolean; readonly parent?: string; url: string; title: string; texts: string[]; loads: number; isLoading: boolean; dialog: boolean; session: string | undefined; readonly changes: Map<string, () => void>; readonly got: string[] }
 const never = new AbortController().signal;
+const scratch = mkdtempSync(join(tmpdir(), "arcmod-pages-"));
+afterAll(() => { rmSync(scratch, { recursive: true }); });
 // The browser is a stand-in. The proxy and the driver are the real ones.
 // A frame that no session has.
 const hiddenFrame = "X1";
@@ -185,7 +187,7 @@ const setUp = ({ knowsActive = true, keepFor = 60_000, numbers = createNumbers()
     await state.proxy.start(state.kept);
     return state.proxy;
   };
-  const pages: Pages = createPages({ connect, folder: mkdtempSync(join(tmpdir(), "arcmod-pages-")), upload: () => ({ copy: "/tmp/note.txt" }), keepFor, numbers }, { injected: "", prepare: "", kit: "", keys: '{"KeyA":{"key":"a","keyCode":65},"Tab":{"key":"Tab","keyCode":9},"Enter":{"key":"Enter","keyCode":13},"Delete":{"key":"Delete","keyCode":46}}', commands: "{}" });
+  const pages: Pages = createPages({ connect, folder: mkdtempSync(join(scratch, "session-")), upload: () => ({ copy: "/tmp/note.txt" }), keepFor, numbers }, { injected: "", prepare: "", kit: "", keys: '{"KeyA":{"key":"a","keyCode":65},"Tab":{"key":"Tab","keyCode":9},"Enter":{"key":"Enter","keyCode":13},"Delete":{"key":"Delete","keyCode":46}}', commands: "{}" });
   // The connection breaks off, as when ArcMod quits.
   const lose = (): void => {
     state.kept = state.proxy?.browserGone();
@@ -938,9 +940,10 @@ describe("ArcMod itself", () => {
     const later = yours("https://later.example", ["At last"]);
     expect((await run("tabs", { all: true })).page).toContain("u4  ");
     arc.answers["tab.list"] = { window: "A", tabs: [row("ARC-LATER", "https://later.example", later.id)] };
-    const read = await run("read", { tab: "u2" });
-    expect(read).toMatchObject({ outcome: "done", says: "u4:", page: expect.stringContaining("At last") });
-    expect((await run("read", { tab: "u4" })).page).toBe(read.page ?? "");
+    // Bun 1.4 puts what toMatchObject expects into what it's given.
+    const { says, page: shown = "" } = await run("read", { tab: "u2" });
+    expect([says, shown]).toEqual(["u4:", expect.stringContaining("At last")]);
+    expect((await run("read", { tab: "u4" })).page).toBe(shown);
     arc.calls = [];
     await run("action", { action: "lamp.light", arguments: { tab: "u2", window: "w2" } });
     expect(arc.calls.map((call) => call.arguments)).toEqual([{ tab: later.id, window: "B" }]);
@@ -956,6 +959,55 @@ describe("ArcMod itself", () => {
     const page = first.yours("https://later.example", ["Second"]);
     first.arc.answers["tab.list"] = { window: "A", tabs: [first.row("ARC-LATER", "https://later.example", page.id)] };
     expect(await first.run("read", { tab: "u2" })).toMatchObject({ says: "u2:", page: expect.stringContaining("Second") });
+  });
+  test("both names hear what happens to the tab, also if only the event shows that they're one tab's", async () => {
+    for (const listed of ["before", "meanwhile"]) {
+      const { run, yours, tell, happened, lose, lines } = await withTabs();
+      await run("action", { action: "tab.list" });
+      await happened({ all: true });
+      const later = yours("https://later.example", ["At last"]);
+      if (listed === "before") await run("tabs", { all: true });
+      const waiting = run("wait", { tab: "u2", event: "tab.shown", for: "2s" });
+      await Bun.sleep(50);
+      if (listed === "meanwhile") await run("tabs", { all: true });
+      await run("read", { tab: "u4" });
+      tell("ArcMod.changed", { name: "tab.shown", data: { window: "A", incognito: false, tab: "ARC-LATER", targetId: later.id, title: "Later", url: "" } });
+      expect(await waiting).toMatchObject({ outcome: "done", page: expect.stringContaining('u4 tab.shown "Later"') });
+      const both = [await happened({ all: true, tab: "u2" }), await happened({ all: true, tab: "u4" })];
+      expect(both[0]?.at(-1)).toContain('u4 tab.shown "Later"');
+      expect(both[1]).toEqual(both[0] ?? []);
+      // The connection breaks off once for it, not once for each name.
+      await run("read", { tab: "u2" });
+      lines.splice(0);
+      lose();
+      await run("events", { since: 0, all: true });
+      expect(lines.filter((line) => line.event === "disconnected" && String(line.tabs) === "u4").length).toBe(1);
+    }
+  });
+  test("ArcMod is only asked what page a tab has now if it wasn't loaded, and may not know", async () => {
+    const { run, arc } = await withTabs();
+    await run("action", { action: "tab.list" });
+    arc.calls = [];
+    expect(await run("read", { tab: "u1" })).toMatchObject({ outcome: "done" });
+    expect(arc.calls).toEqual([]);
+    arc.answers["tab.list"] = "That window closed.";
+    expect(await run("read", { tab: "u2" })).toMatchObject({ outcome: "failed", says: expect.stringContaining("u2 isn't loaded") });
+    expect(arc.calls.map(({ name }) => name)).toEqual(["tab.list"]);
+  });
+  test("close closes a tab once, whichever and however many of its names it gets", async () => {
+    const { run, arc, yours, row, happened, tabs, own, mail } = await withTabs();
+    await run("action", { action: "tab.list" });
+    const later = yours("https://later.example", ["At last"]);
+    await run("tabs", { all: true });
+    // One that isn't loaded keeps the others open.
+    expect(await run("close", { tabs: ["t1", "u2"] })).toMatchObject({ outcome: "failed", says: "u2 isn't loaded, so nothing was closed. arcmod action tab.close u2 closes it." });
+    expect(await run("close", { tabs: ["t1", "u9"] })).toMatchObject({ outcome: "failed", says: expect.stringContaining("There is no tab u9") });
+    expect([tabs.has(own.id), tabs.has(later.id)]).toEqual([true, true]);
+    arc.answers["tab.list"] = { window: "A", tabs: [row("ARC-LATER", "https://later.example", later.id)] };
+    expect(await run("close", { tabs: ["u2", "u4", "u1", "u1", "t1", "t1"] })).toMatchObject({ outcome: "done", says: "Closed t1, u4, u1." });
+    expect([own, later, mail].map(({ id }) => tabs.has(id))).toEqual([false, false, false]);
+    const told = [...await happened(), ...await happened({ tab: "u4" }), ...await happened({ tab: "u1" })].filter((line) => line.includes("closed"));
+    expect(told.map((line) => line.replace(/^\d+ /, ""))).toEqual(["t1 closed by you", "u4 closed by you", "u1 closed by you"]);
   });
   test("once a tab shows another page, only its new name is told", async () => {
     const { run, arc, yours, row, tell, happened, tabs } = await withTabs();
@@ -1104,6 +1156,65 @@ describe("ArcMod itself", () => {
     await Bun.sleep(20);
     expect((await happened({ tab: "u1" })).at(-1)).toEndWith("u1 closed by you");
   });
+  // No test can wait as long as arcmod does.
+  const impatient = async (limit: number, work: () => Promise<void>): Promise<void> => {
+    const real = setTimeout;
+    const timers = spyOn(globalThis, "setTimeout").mockImplementation(Object.assign((then: () => void, ms?: number) => real(then, ms === limit ? 50 : ms), real));
+    try { await work(); } finally { timers.mockRestore(); }
+  };
+  test("after no answer, an action may have happened, and only the page is left out of it", async () => {
+    const { run, hold, own, close, happened } = await withTabs();
+    const release = hold("ArcMod.call");
+    await impatient(35_000, async () => {
+      expect(await run("action", { action: "tab.close", arguments: { tab: "t1" } })).toMatchObject({ outcome: "failed", says: expect.stringMatching(/^ArcMod didn't answer\. It may have done it all the same, so check before you try again/) });
+      expect(await run("action")).toMatchObject({ outcome: "failed", says: "ArcMod didn't answer. Try again later." });
+    });
+    await release();
+    close(own);
+    await Bun.sleep(20);
+    expect((await happened()).at(-1)).toEndWith("t1 closed by you");
+    const other = await withTabs();
+    const free = other.hold("ArcMod.enable");
+    await impatient(15_000, async () => { expect(await other.run("events", { all: true, since: 0 })).toMatchObject({ outcome: "failed", says: "ArcMod didn't answer. Try again later." }); });
+    await free();
+  });
+  test("a tab.close that was stopped, or that ArcMod hasn't answered yet, and who closed the tab", async () => {
+    const stopping = await withTabs();
+    const stop = new AbortController();
+    const release = stopping.hold("ArcMod.call");
+    const stopped = stopping.run("action", { action: "tab.close", arguments: { tab: "t1" } }, stop.signal);
+    await Bun.sleep(50);
+    stop.abort();
+    expect(await stopped).toMatchObject({ outcome: "failed", says: "action failed: the command was stopped." });
+    await release();
+    stopping.close(stopping.own);
+    await Bun.sleep(20);
+    expect((await stopping.happened()).at(-1)).toEndWith("t1 closed by you");
+    // A wait that the closing ends asks who it was only once ArcMod has answered.
+    for (const [answer, says] of [["No.", "maybe by the user"], [{}, "by another command of yours"]] as const) {
+      const { run, arc, own, close, hold } = await withTabs();
+      arc.answers["tab.close"] = answer;
+      const waiting = run("wait", { tab: "t1", text: "Never", for: "5s" });
+      const answers = hold("ArcMod.call");
+      const closing = run("action", { action: "tab.close", arguments: { tab: "t1" } });
+      await Bun.sleep(50);
+      close(own);
+      await Bun.sleep(20);
+      await answers();
+      await closing;
+      expect((await waiting).says).toContain(says);
+    }
+  });
+  test("a no to leaving the page was for that time only", async () => {
+    const { run, arc, mail, answer } = await withTabs();
+    mail.asksToLeave = true;
+    await run("action", { action: "tab.list" });
+    await run("close", { tabs: ["u1"] });
+    await answer(mail);
+    arc.answers["tab.close"] = "That tab is pinned.";
+    await run("action", { action: "tab.close", arguments: { tab: "u1" } });
+    expect(await run("wait", { tab: "u1", closed: true, for: "1s" })).toMatchObject({ outcome: "not yet" });
+  });
   const changed = (tell: Awaited<ReturnType<typeof withTabs>>["tell"], name: string, data: Json = {}): void => { tell("ArcMod.changed", { name, data: { window: "A", incognito: false, ...data } }); };
   test("events tells of what happens in ArcMod only with all, and only from then on", async () => {
     const { run, arc, tell, mail, own, happened, lose, lines } = await withTabs();
@@ -1149,6 +1260,12 @@ describe("ArcMod itself", () => {
     changed(tell, "space.shown", { space: "SPACE", name: "Early" });
     await release();
     expect((await starting).page).toContain("Early");
+    const connected = hold("connect");
+    const connecting = run("wait", { event: "space.shown", for: "5s" });
+    await Bun.sleep(50);
+    changed(tell, "space.shown", { space: "SPACE", name: "Earlier" });
+    await connected();
+    expect((await connecting).page).toContain("Earlier");
     const stop = new AbortController();
     const stopped = run("wait", { event: "tab.shown" }, stop.signal);
     await Bun.sleep(50);

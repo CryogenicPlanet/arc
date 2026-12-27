@@ -149,7 +149,9 @@ export const createEventLog = (numbers: Numbers = createNumbers(), most = mostEv
 export type Send = (lines: readonly Json[]) => Promise<boolean>;
 // Sends the events of a session, or of one tab, as they happen: from now on, or after a number. One that reads slowly
 // misses events rather than filling the memory.
-export const follow = async (log: EventLog, { tab, all, since, limit }: { readonly tab: string | undefined; readonly all: boolean; readonly since: number | undefined; readonly limit: number | undefined }, stop: AbortSignal, send: Send): Promise<void> => {
+export const follow = async (log: EventLog, { tab, all, since, limit, namesOf = (name) => [name] }: { readonly tab: string | undefined; readonly all: boolean; readonly since: number | undefined; readonly limit: number | undefined;
+  // All names of a tab. It can get another one meanwhile.
+  readonly namesOf?: (name: string) => readonly string[] }, stop: AbortSignal, send: Send): Promise<void> => {
   const over = Promise.withResolvers<void>();
   const state = { isOver: false };
   const end = (): void => { state.isOver = true; over.resolve(); };
@@ -160,7 +162,7 @@ export const follow = async (log: EventLog, { tab, all, since, limit }: { readon
   const isOld = since !== undefined && since > log.latest();
   const place = { at: isOld ? 0 : since ?? log.latest() };
   // What the user does has to be asked for, by a tab's name or with all.
-  const isWanted = ({ tabs, window }: TabEvent): boolean => (all || window === undefined) && (tab === undefined ? all || !tabs.some(isYours) : tabs.includes(tab));
+  const isWanted = ({ tabs, window }: TabEvent): boolean => (all || window === undefined) && (tab === undefined ? all || !tabs.some(isYours) : namesOf(tab).some((name) => tabs.includes(name)));
   try {
     for (const lines: Json[] = isOld ? [{ restarted: true }] : []; !state.isOver;) {
       const { events, oldest } = log.after(place.at);
@@ -170,7 +172,7 @@ export const follow = async (log: EventLog, { tab, all, since, limit }: { readon
       place.at = Math.max(place.at, oldest - 1, events.at(-1)?.number ?? 0);
       if (lines.length > 0 && !await send(lines.splice(0))) return;
       // Nothing more comes from a tab that's gone.
-      if (tab !== undefined && log.hasEnded(tab) && place.at >= log.latest()) return;
+      if (tab !== undefined && namesOf(tab).some(log.hasEnded) && place.at >= log.latest()) return;
       // What happened between two commands is asked for with a number and no time.
       if (since !== undefined && limit === undefined && place.at >= log.latest()) return;
       await Promise.race([next, over.promise]);
