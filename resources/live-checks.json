@@ -1194,6 +1194,9 @@
     "a window dragged half off the screen keeps its dialog on it",
     "also while another window stays open, when Arc only hides the closed one",
     "it moves with the window",
-    "its title bar doesn't cover what it says"
+    "its title bar doesn't cover what it says",
+    "with no window at all open, an agent is asked about, and only Allow lets it in",
+    "with only a Little Arc open, an agent is asked about, and only Allow lets it in",
+    "with only an incognito window open, an agent is asked about, and only Allow lets it in"
   ]
 }
