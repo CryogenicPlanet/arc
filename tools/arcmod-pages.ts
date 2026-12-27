@@ -442,6 +442,11 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
           closing.isClosing = false;
           if (closing.leaving === "asks") closing.leaving = "asks for the agent";
         }
+        // It looks for two tabs in one window only: the unloaded one's, or that of the first. The other needn't be gone.
+        const both = tabArguments.flatMap((key) => typeof given[key] === "string" ? [given[key]] : []);
+        if (both.length > 1 && error instanceof Error && error.message.startsWith("No tab has that ID")) {
+          throw new Problem(`ArcMod didn't find ${both.join(" and ")} together in ${typeof ids.window === "string" ? windowCalled(ids.window) : "one window"}. Both can still be open: action tab.list lists the tabs of a window.`);
+        }
         return inWords(error);
       } finally { answered.resolve(); }
     };

@@ -935,6 +935,16 @@ describe("ArcMod itself", () => {
     expect(await run("action", { action: "lamp.light", arguments: { tab: "u1", with: "u2" } })).toMatchObject({ outcome: "failed", says: expect.stringContaining("Load it first: arcmod action tab.load u2") });
     expect(arc.calls.length).toBe(2);
   });
+  test("two tabs that aren't in one window aren't told as gone", async () => {
+    const { run, arc } = await withTabs();
+    await run("action", { action: "tab.list" });
+    arc.answers["lamp.light"] = "No tab has that ID. tab.list gives them. Little Arc's page and pop-ups aren't tabs.";
+    const says = async (given: Json): Promise<string> => (await run("action", { action: "lamp.light", arguments: given })).says;
+    // u2 isn't loaded, so ArcMod only looks in its window.
+    expect(await says({ tab: "u1", with: "u2" })).toStartWith("ArcMod didn't find u1 and u2 together in w1. Both can still be open");
+    expect(await says({ tab: "u1", with: "t1" })).toStartWith("ArcMod didn't find u1 and t1 together in one window. Both can still be open");
+    expect(await says({ tab: "u1" })).toStartWith("No tab has that ID.");
+  });
   test("a name goes on working after the user loads its tab, also once the page has another one", async () => {
     const { run, arc, yours, row, tell, happened } = await withTabs();
     await run("action", { action: "tab.list" });
