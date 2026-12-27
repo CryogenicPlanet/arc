@@ -17,6 +17,8 @@
 #import "../local/ServicePolicy.h"
 #import "../local/ShortcutPolicy.h"
 #import "../local/TidyTabs.h"
+#import "../local/ArcSidebar.h"
+#import "../local/BrowserActions.h"
 #import "../local/SafariStreaming.h"
 
 static NSString *ArcModLogPath(void) {
@@ -2082,6 +2084,8 @@ static void ArcModOpenSettingsPane(void) {
 	ArcModSelectSettingsPane(30);
 }
 
+static BOOL ArcModSettingsPaneShown(void) { return gSettingsPane.window.isVisible; }
+
 // Chromium switches ArcMod needs from the first moment: Arc's hosts resolve to nowhere, and no sync or
 // background networking. The everyday ArcMod keeps cookies and passwords under Arc's own Keychain item
 // ("Arc Safe Storage"), like Arc, and never runs with --use-mock-keychain: that key is Chromium's fixed test
@@ -2416,6 +2420,9 @@ __attribute__((constructor)) static void ArcModInit(void) {
 		ArcModInstallHooks();
 		ArcModInstallReopenHook();
 		ArcModInstallPlayerWindowFix();
+		// Before the AppleScript switch, which holds other apps to a setting and mustn't decide about ArcMod.
+		NSString *noActions = ArcModInstallBrowserActions(ArcModOpenSettingsPane, ArcModSettingsPaneShown);
+		if (noActions) ArcModLog(@"actions: left out, %@", noActions);
 		ArcModInstallAppleScriptFix();
 		ArcModInstallSheetQuitFix();
 		ArcModRefreshAppIcon(NO);

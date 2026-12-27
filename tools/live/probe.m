@@ -601,13 +601,14 @@ static NSDictionary *answer(NSDictionary *request) {
     [iconLog removeAllObjects];
     return @{@"icons": seen};
   }
-  // Sends a menu command to one window, such as openInCurrentSpace: to the Little Arc window.
+  // Sends a menu command to one window, such as openInCurrentSpace: to the Little Arc window. With `number`, to that one.
   if ([action isEqual:@"send"]) {
     SEL command = NSSelectorFromString(request[@"command"]);
     for (NSWindow *window in NSApp.windows.copy) {
-      if (!window.visible || ![NSStringFromClass(window.class) isEqual:request[@"window"]]) continue;
+      if (!window.visible || ![NSStringFromClass(window.class) isEqual:request[@"window"]] || (request[@"number"] && window.windowNumber != [request[@"number"] integerValue])) continue;
       NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"" action:command keyEquivalent:@""];
-      return @{@"sent": @([NSApp sendAction:command to:window from:item] || [window tryToPerform:command with:item])};
+      // Its controller has most of Arc's commands. To the window itself, AppKit would send one it doesn't have, and throw.
+      return @{@"sent": @([window tryToPerform:command with:item])};
     }
     return @{@"sent": @NO};
   }
@@ -827,6 +828,45 @@ static NSDictionary *answer(NSDictionary *request) {
       [all addObject:@{@"window": name, @"title": window.title ?: @"", @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"controls": found}];
     }
     return @{@"windows": all};
+  }
+  // Each browser window's command bar: whether it's open, and what is typed. With `text`, types that in the open one.
+  if ([action isEqual:@"commandBars"]) {
+    NSMutableArray *bars = [NSMutableArray new];
+    for (NSWindow *window in NSApp.windows) {
+      if (!window.visible || ![NSStringFromClass(window.class) isEqual:@"Arc.BrowserWindow"]) continue;
+      // The sidebar's address field is one of the same class.
+      NSView *bar = shownView(window.contentView, ^BOOL(NSView *view) { return [NSStringFromClass(view.class) isEqual:@"CommandBar.CommandBarView"]; });
+      NSTextField *field = shownView(bar, ^BOOL(NSView *view) { return [NSStringFromClass(view.class) isEqual:@"CommandBar.CommandBarTextField"]; });
+      if (field && !field.currentEditor && request[@"text"]) [window makeFirstResponder:field];
+      NSTextView *editor = (NSTextView *)field.currentEditor;
+      if (request[@"text"]) [editor insertText:request[@"text"] replacementRange:NSMakeRange(0, editor.string.length)];
+      [bars addObject:@{@"number": @(window.windowNumber), @"open": bar ? @YES : @NO, @"text": (editor ? editor.string : field.stringValue) ?: @""}];
+    }
+    return @{@"bars": bars};
+  }
+  // With `on`, starts to measure how long the main thread keeps others waiting. Without, the longest wait since then, in milliseconds.
+  if ([action isEqual:@"longestWait"]) {
+    static _Atomic BOOL measures;
+    static double longest;
+    if (![request[@"on"] boolValue]) { measures = NO; return @{@"longest": @(longest * 1000)}; }
+    longest = 0;
+    measures = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+      while (measures) {
+        CFAbsoluteTime asked = CFAbsoluteTimeGetCurrent();
+        dispatch_sync(dispatch_get_main_queue(), ^{ longest = MAX(longest, CFAbsoluteTimeGetCurrent() - asked); });
+        usleep(1000);
+      }
+    });
+    return @{};
+  }
+  // With `on`, the items of menus that nobody opened do nothing, as if Arc ignored them.
+  if ([action isEqual:@"deafMenus"]) {
+    static IMP real;
+    Method perform = class_getInstanceMethod(NSMenu.class, @selector(performActionForItemAtIndex:));
+    if ([request[@"on"] boolValue] && !real) real = method_setImplementation(perform, imp_implementationWithBlock(^(__unused id menu, __unused NSInteger index) {}));
+    else if (![request[@"on"] boolValue] && real) { method_setImplementation(perform, real); real = NULL; }
+    return @{};
   }
   // Puts text in the field with the keyboard, as an input method does. No keystrokes.
   if ([action isEqual:@"type"]) {

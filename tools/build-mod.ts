@@ -122,6 +122,7 @@ sh([
   "-framework", "AppKit", "-framework", "CoreServices", "-framework", "WebKit", "-I", join(root, "build"), "-install_name", DYLIB_INSTALL, "-o", dylib,
   join(root, "mods/hello/ArcMod.m"), join(root, "mods/local/Launch.m"), join(root, "mods/local/ServicePolicy.m"), join(root, "mods/local/CommandLinks.m"),
   join(root, "mods/local/ShortcutPolicy.m"), join(root, "mods/local/TidyTabs.m"),
+  join(root, "mods/local/ArcSidebar.m"), join(root, "mods/local/BrowserActions.m"),
   join(root, "mods/local/SafariStreaming.m"), join(root, "mods/local/StreamingLayers.m"),
 ]);
 

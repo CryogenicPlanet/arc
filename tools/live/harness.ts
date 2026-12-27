@@ -404,6 +404,11 @@ export const useProfile = async (name: string): Promise<void> => {
 export const addEmptySpace = async (title: string): Promise<void> => {
   await start();
   await quit();
+  addSpaceOfSameProfile(title);
+  await start({ keepData: true });
+};
+// Only while the app isn't running.
+export const addSpaceOfSameProfile = (title: string): void => {
   const file = join(data, "StorableSidebar.json");
   const [space, pinned, unpinned] = ["LIVE-TEST-SPACE", "LIVE-TEST-PINNED", "LIVE-TEST-UNPINNED"] as const;
   const container = (id: string): Record<string, unknown> => ({ id, parentID: null, childrenIds: [], title: null, isUnread: false, createdAt: 0, data: { itemContainer: { containerType: { spaceItems: { _0: space } } } } });
@@ -417,7 +422,26 @@ export const addEmptySpace = async (title: string): Promise<void> => {
     return { ...value, spaces: [...(spaces as readonly unknown[]), space, added], items: [...(items as readonly unknown[]), pinned, container(pinned), unpinned, container(unpinned)] };
   };
   writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, "utf8")))));
-  await start({ keepData: true });
+};
+// Puts this many copies of a tab beside it in the sidebar's file, each with an address of its own: `at=<mark>&` becomes `at=many0&` and so on.
+// Only while the app isn't running.
+export const addCopies = (mark: string, count: number): void => {
+  const file = join(userData, "..", "StorableSidebar.json");
+  const added = { times: 0 };
+  const change = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(change);
+    if (!isRecord(value)) return value;
+    const items = Array.isArray(value.items) ? value.items : [];
+    const model = items.find((item) => isRecord(item) && JSON.stringify(item).includes(`at=${mark}&`));
+    if (!isRecord(model)) return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, change(child)]));
+    added.times += 1;
+    const copies = Array.from({ length: count }, (_, index) => ({ ...JSON.parse(JSON.stringify(model).replaceAll(`at=${mark}&`, `at=many${index}&`)), id: crypto.randomUUID().toUpperCase() }));
+    const parents = items.map((item) => isRecord(item) && item.id === model.parentID && Array.isArray(item.childrenIds) ? { ...item, childrenIds: [...item.childrenIds, ...copies.map(({ id }) => id)] } : item);
+    return { ...value, items: [...parents, ...copies.flatMap((copy) => [copy.id, copy])] };
+  };
+  const changed = JSON.stringify(change(JSON.parse(readFileSync(file, "utf8"))));
+  if (added.times === 0) throw new Error(`the sidebar's file has no tab with at=${mark}&`);
+  writeFileSync(file, changed);
 };
 // Adds a Space called "Work" that uses this Chromium profile, as Arc saves one. Only while the app isn't running.
 export const addSpace = (profileName: string): void => {

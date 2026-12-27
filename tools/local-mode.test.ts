@@ -199,6 +199,15 @@ describe.skipIf(!existsSync(binary))("Arc 1.168.0 local-mode binary patch", () =
     expect(patched.subarray(0xfcc07c, 0xfcc084)).toEqual(original.subarray(0xfcc07c, 0xfcc084));
   });
 
+  test("ArcSidebar.m's address for Arc's item menu is the second entry of its table", () => {
+    const source = readFileSync(join(import.meta.dir, "../mods/local/ArcSidebar.m"), "utf8");
+    const [, table, build] = /kMenuTable = (0x[0-9a-f]+), kMenuFunction = (0x[0-9a-f]+)/.exec(source) ?? [];
+    expect([table, build]).toEqual(["0x104172180", "0x1001835bc"]);
+    // A pointer the loader fills in: the low 36 bits are the target, from the start of the image. __DATA_CONST lies at the same distance in the file.
+    const entry = patched.readBigUInt64LE(Number(BigInt(table ?? "") - 0x100000000n) + 8);
+    expect(0x100000000n + (entry & 0xfffffffffn)).toBe(BigInt(build ?? ""));
+  });
+
   test("is idempotent", () => expect(patchLocalMode(patched)).toEqual(patched));
 
   test("rejects another version without mutating its bytes", () => {
