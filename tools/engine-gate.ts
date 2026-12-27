@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { arcmodSources } from "./build-arcmod";
 import { engineRelease } from "./fetch-engine";
-import { liveTestVerdict } from "./live/results";
+import { liveTestVerdict, lockedPackages } from "./live/results";
 
 // Tag discovery must distinguish an untagged development build from a failed Git command.
 export const distributionTag = (root: string): string => {
@@ -33,11 +33,7 @@ export const appFiles = (root: string): readonly string[] => {
 };
 
 // Of the packages, only those that something in the app is made from or with.
-const packages = (root: string): string => {
-  const lines = readFileSync(join(root, "bun.lock"), "utf8").match(/^ +"(?:playwright-core|@scriptc\/[\w-]+)": \[.*$/gm) ?? [];
-  if (!["playwright-core", "@scriptc/"].every((name) => lines.some((line) => line.includes(`"${name}`)))) throw new Error("bun.lock doesn't have both playwright-core and scriptc where they were");
-  return lines.join("\n");
-};
+const packages = (root: string): string => lockedPackages(root, ["playwright-core", "@scriptc/"]);
 export const appChanges = (root: string): string => {
   const hash = new Bun.CryptoHasher("sha256");
   appFiles(root).forEach((file) => { hash.update(`${file}\n`).update(file === "bun.lock" ? packages(root) : readFileSync(join(root, file))); });

@@ -39,6 +39,15 @@ export const withImports = (root: string, files: readonly string[]): readonly st
   return [...all];
 };
 
+// The lines of bun.lock for these packages. A name that ends in "/" stands for all packages that start with it.
+export const lockedPackages = (root: string, names: readonly string[]): string => {
+  const wanted = names.map((name) => ({ name, start: name.endsWith("/") ? `"${name}` : `"${name}": [` }));
+  const lines = readFileSync(join(root, "bun.lock"), "utf8").split("\n").filter((line) => line.includes('": [') && wanted.some(({ start }) => line.trimStart().startsWith(start)));
+  const missing = wanted.find(({ start }) => !lines.some((line) => line.trimStart().startsWith(start)));
+  if (missing !== undefined) throw new Error(`bun.lock doesn't have ${missing.name} where it was`);
+  return lines.join("\n");
+};
+
 // Pin the checks separately from the shipped app. Adding a regression check must invalidate an older pass.
 export const liveSuite = (): string => {
   const hash = new Bun.CryptoHasher("sha256");
@@ -50,7 +59,8 @@ export const liveSuite = (): string => {
   for (const file of withImports(repo, [...checks, "tools/playwright-arcmod.sh", "tools/playwright-arcmod.ts"]).toSorted()) {
     if (!policy.has(file)) hash.update(file).update(readFileSync(join(repo, file)));
   }
-  return hash.digest("hex");
+  // playwright-arcmod.ts starts @playwright/mcp by its path, too.
+  return hash.update(lockedPackages(repo, ["@playwright/mcp", "playwright", "playwright-core"])).digest("hex");
 };
 
 // A stopped run cannot leave a previous success in place. Filtered runs have separate files.

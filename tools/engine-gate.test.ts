@@ -90,7 +90,7 @@ test("every kind of file that ends up in the app counts", () => {
   write("bun.lock", `${lock("one")}\n    "oxlint": ["another"]`);
   expect(refusal()).toBeUndefined();
   write("bun.lock", '    "playwright-core": ["one"]');
-  expect(refusal).toThrow("both playwright-core and scriptc");
+  expect(refusal).toThrow("bun.lock doesn't have @scriptc/");
 });
 
 // So a new file isn't left out: whatever the build loads is in the hash, or is named here with a reason.
@@ -235,6 +235,7 @@ test("a release lists every inventory difference in one refusal", () => {
 const liveCheckout = () => {
   const root = mkdtempSync(join(tmpdir(), "arcmod-live-policy-"));
   folders.push(root);
+  cpSync(join(import.meta.dir, "../bun.lock"), join(root, "bun.lock"));
   for (const folder of ["tools", "resources"]) cpSync(join(import.meta.dir, "..", folder), join(root, folder), { recursive: true });
   const write = (file: string, text: string): void => writeFileSync(join(root, file), text);
   const run = (args: string[]): string => {
@@ -277,6 +278,16 @@ test("a pass ends with a change to any file that the checks run", () => {
     write(file, `${readFileSync(join(root, file), "utf8")}\n`);
     expect(`${file}: ${verdict()}`).toContain("live suite does not match");
   }
+  // Another version of a package counts if the checks start it, and only then.
+  const change = (name: string): void => write("bun.lock", readFileSync(join(root, "bun.lock"), "utf8").replace(`"${name}": ["${name}@`, `"${name}": ["${name}@9`));
+  for (const name of ["@playwright/mcp", "playwright", "playwright-core"]) {
+    save("pass");
+    change(name);
+    expect(`${name}: ${verdict()}`).toContain("live suite does not match");
+  }
+  save("pass");
+  change("oxlint");
+  expect(verdict()).toBe("ok");
 });
 
 test("a reviewed exception can be added and withdrawn after a run", () => {
