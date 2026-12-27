@@ -1,0 +1,254 @@
+// What happens to a filled profile when the Keychain doesn't give the browser its key: the person clicks Deny, or it's
+// locked. In ArcMod v0.3.0 one such start deleted every login and turned off extensions loaded from a folder
+// (incidents/2026-12-26-refused-keychain-signs-you-out.md). No other check sees this, because test builds have Chromium's
+// test key. These starts have the made-up Keychain in keychain.m, never the real one.
+import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { deriveKey, encrypt, TEST_KEY_PASSWORD } from "../oscrypt";
+import type { Group } from "./checks";
+import { appSaid, ends, isRecord, openTab, probe, quit, scratch, start, tell, userData, waitFor, watch, type Page, type Target } from "./harness";
+
+type Tools = { readonly clearDataPage: () => Promise<Page & { readonly target: Target } | undefined> };
+
+// Chromium 159's cookie database, as ArcMod v0.3.0 saved it. The values changed with version 24: since then each has its
+// site's hash in front. Written out here, so that a newer engine still has to open an older one's.
+const cookieTable = `CREATE TABLE meta(key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, value LONGVARCHAR);
+CREATE TABLE cookies(creation_utc INTEGER NOT NULL,host_key TEXT NOT NULL,top_frame_site_key TEXT NOT NULL,name TEXT NOT NULL,value TEXT NOT NULL,encrypted_value BLOB NOT NULL,path TEXT NOT NULL,expires_utc INTEGER NOT NULL,is_secure INTEGER NOT NULL,is_httponly INTEGER NOT NULL,last_access_utc INTEGER NOT NULL,has_expires INTEGER NOT NULL,is_persistent INTEGER NOT NULL,priority INTEGER NOT NULL,samesite INTEGER NOT NULL,source_scheme INTEGER NOT NULL,source_port INTEGER NOT NULL,last_update_utc INTEGER NOT NULL,source_type INTEGER NOT NULL,has_cross_site_ancestor INTEGER NOT NULL);
+CREATE UNIQUE INDEX cookies_unique_index ON cookies(host_key, top_frame_site_key, has_cross_site_ancestor, name, path, source_scheme, source_port);`;
+type Cookie = { readonly host: string; readonly port?: number; readonly inside?: string };
+const writeCookies = (version: 23 | 24, cookies: readonly Cookie[]): void => {
+  const file = join(userData, "Default/Cookies");
+  for (const end of ["", "-journal"]) rmSync(file + end, { force: true });
+  const database = new Database(file, { create: true });
+  database.exec(cookieTable);
+  for (const [key, value] of [["mmap_status", "-1"], ["version", String(version)], ["last_compatible_version", String(version)]] as const) database.query("INSERT INTO meta VALUES(?,?)").run(key, value);
+  const day = 86_400_000_000n;
+  const now = (BigInt(Date.now()) + 11_644_473_600_000n) * 1000n; // Chromium counts microseconds since 1601
+  for (const { host, port = 443, inside } of cookies) {
+    const secure = port === 443 ? 1 : 0;
+    const hash = version === 24 ? createHash("sha256").update(host).digest() : Buffer.alloc(0);
+    database.query("INSERT INTO cookies VALUES(?,?,?,'login','',?,'/',?,?,0,?,1,1,1,?,?,?,?,1,1)").run(now - day, host, inside ?? "",
+      encrypt(deriveKey(TEST_KEY_PASSWORD), Buffer.concat([hash, Buffer.from("kept")])), now + 10n * day, secure, now - day, inside === undefined ? -1 : 0, secure + 1, port, now - day);
+  }
+  database.close();
+};
+const savedCookies = (folder = userData): string => {
+  const database = new Database(join(folder, "Default/Cookies"), { readonly: true });
+  try {
+    return (database.query("SELECT host_key AS host, top_frame_site_key AS inside FROM cookies ORDER BY host_key, top_frame_site_key").all() as readonly { host: string; inside: string }[])
+      .map(({ host, inside }) => inside === "" ? host : `${host} in ${inside}`).join(", ") || "none";
+  } finally {
+    database.close();
+  }
+};
+const at = (value: unknown, path: string): unknown => path.split(".").reduce<unknown>((inner, key) => isRecord(inner) ? inner[key] : undefined, value);
+// A setting that Chromium protects from other programs, once ArcMod has quit.
+const protectedSetting = (path: string): unknown => at(JSON.parse(readFileSync(join(userData, "Default/Secure Preferences"), "utf8")), path);
+
+const homepage = "http://127.0.0.1/made-up-homepage";
+const filled = join(scratch, "filled-profile");
+const restore = (): void => {
+  rmSync(dirname(userData), { recursive: true, force: true });
+  cpSync(filled, dirname(userData), { recursive: true, verbatimSymlinks: true });
+};
+const leave = async (): Promise<void> => { if (!await quit()) throw new Error("ArcMod doesn't quit"); };
+
+export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "without the Keychain's key", run: async (_site, report) => {
+  // A site that remembers a login, and tells which one each page was sent. The extension marks the pages it runs in.
+  const sent = new Map<string, { readonly login: string; extension?: string }>();
+  const count = { pages: 0 };
+  const site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => {
+    const { pathname, searchParams } = new URL(request.url);
+    const page = searchParams.get("page");
+    if (page !== null) {
+      const known = sent.get(page);
+      if (known !== undefined) known.extension = searchParams.get("extension") ?? "";
+      return new Response("");
+    }
+    if (pathname === "/favicon.ico") return new Response(null, { status: 404 });
+    sent.set(pathname, { login: request.headers.get("cookie") ?? "no login" });
+    const login = /^\/(kept|new)-/.exec(pathname)?.[1];
+    return new Response("<title>login</title><script>setTimeout(()=>fetch('/told?page='+location.pathname+'&extension='+(document.documentElement.dataset.extension??'no extension')),1000)</script>",
+      { headers: { "content-type": "text/html", ...(login === undefined ? {} : { "set-cookie": `login=${login}; Max-Age=864000; Path=/` }) } });
+  } });
+  const visit = async (what: "kept" | "new" | "see", host = "127.0.0.1"): Promise<string> => {
+    const path = `/${what}-${count.pages += 1}`;
+    await tell(`tell front window to make new tab with properties {URL:"http://${host}:${site.port}${path}"}`);
+    await waitFor(() => sent.get(path)?.extension, 12);
+    const seen = sent.get(path);
+    return seen?.extension === undefined ? "the page didn't load" : `${seen.login}, ${seen.extension}`;
+  };
+  const sites: readonly Cookie[] = [{ host: "127.0.0.1", port: site.port ?? 0 }, { host: "localhost", port: site.port ?? 0 }];
+  const good = "login=kept, extension runs";
+
+  const says = async (): Promise<string> => JSON.stringify((await probe({ do: "controls" }))?.windows ?? "");
+  const alertShows = async (): Promise<true | undefined> => (await says()).includes("couldn't load your saved logins") ? true : undefined;
+  const press = async (title: string): Promise<boolean> => (await probe({ do: "button", window: "", title }))?.pressed === true;
+
+  const begin = async (keychain: "given" | "refused" | "locked", alert = false): Promise<void> => {
+    await start({ keepData: true, debuggingPort: false, keychain, settings: { ArcModTellAboutLoginsInTests: alert } });
+    const answer = appSaid(/made-up Keychain: asked for the key, (gave it|answered -\d+)/)?.[1];
+    if (answer === undefined || (answer === "gave it") !== (keychain === "given")) throw new Error(`the start says nothing: the made-up Keychain ${answer ?? "wasn't asked for the key"}`);
+  };
+  // What a person does in a start without the key: the site signs them in anew, and they choose another search engine.
+  const useIt = async (): Promise<string> => {
+    const before = await visit("see");
+    if (!before.startsWith("no login")) throw new Error(`the start without the key says nothing: a page got ${before}`);
+    await visit("new");
+    const keyword = (await probe({ do: "otherSearchEngine" }))?.keyword;
+    if (typeof keyword !== "string") throw new Error("the search engine couldn't be changed");
+    return keyword;
+  };
+  // The next two starts with the key: Chromium may accept something in the first one and reset it in the second.
+  const kept = async (searchEngine: string): Promise<string | undefined> => {
+    const wrong: string[] = [];
+    for (const nth of ["next", "second"]) {
+      await begin("given");
+      for (const host of ["127.0.0.1", "localhost"]) {
+        const got = await visit("see", host);
+        if (got !== good) wrong.push(`${nth} start: ${host} got ${got}`);
+      }
+      await leave();
+      for (const [path, wanted] of [["homepage", homepage], ["extensions.ui.developer_mode", true], ["default_search_provider_data.template_url_data.keyword", searchEngine]] as const) {
+        const value = protectedSetting(path);
+        if (value !== wanted) wrong.push(`${nth} start: ${path} is ${JSON.stringify(value) ?? "gone"}`);
+      }
+    }
+    await start({ keepData: true });
+    return wrong.length === 0 ? undefined : wrong.join("; ");
+  };
+
+  try {
+    // Fills a profile, with the test key and the debugging port.
+    const extension = join(scratch, "login-extension");
+    mkdirSync(extension, { recursive: true });
+    writeFileSync(join(extension, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "ArcMod login test", version: "1", content_scripts: [{ matches: ["http://127.0.0.1/*", "http://localhost/*"], js: ["mark.js"], run_at: "document_start" }] }));
+    writeFileSync(join(extension, "mark.js"), "document.documentElement.dataset.extension='extension runs'");
+    await start();
+    // Not through the page protocol: such an extension is gone after a restart.
+    const extensions = await openTab("chrome://extensions");
+    await extensions.evaluate("chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true})");
+    extensions.close();
+    await probe({ do: "loadExtension", path: extension });
+    await Bun.sleep(1500);
+    const settings = await openTab("chrome://settings");
+    await settings.evaluate(`new Promise(done=>chrome.settingsPrivate.setPref('homepage',${JSON.stringify(homepage)},'',done))`);
+    settings.close();
+    for (const host of ["127.0.0.1", "localhost"]) await visit("kept", host);
+    const seen = await visit("see");
+    await leave();
+    if (seen !== good || protectedSetting("homepage") !== homepage || protectedSetting("extensions.ui.developer_mode") !== true) throw new Error(`the profile wasn't filled: a page got ${seen}, homepage ${String(protectedSetting("homepage"))}`);
+    // v0.3.0 saved two checks for each protected setting: an older one, and one that needs the key.
+    for (const check of ["homepage", "homepage_encrypted_hash"]) if (typeof protectedSetting(`protection.macs.${check}`) !== "string") throw new Error(`this engine doesn't save ${check} any more, so the profile isn't as v0.3.0 left it`);
+    cpSync(dirname(userData), filled, { recursive: true, verbatimSymlinks: true });
+
+    restore();
+    await begin("refused", true);
+    report(await watch("refused: ArcMod says why you're signed out, pages go on loading, and Continue ends it for this start", async () => {
+      if (await waitFor(alertShows, 8) === undefined) return "no alert";
+      const text = await says();
+      if (!/wasn't allowed to read them.*Always Allow/.test(text)) return `it says ${text.slice(0, 300)}`;
+      if (appSaid(/started without its Keychain key: not allowed \(-25293\)/) === undefined) return "nothing in the log";
+      if (!(await visit("see")).startsWith("no login")) return "a page behind it didn't load";
+      if (!await press("Continue")) return "it has no Continue button";
+      if (await waitFor(async () => await alertShows() === undefined ? true : undefined, 5) === undefined) return "it stayed open after Continue";
+      await Bun.sleep(4000);
+      return await alertShows() === undefined ? undefined : "it came back in the same start";
+    }));
+    report(await watch("refused: logins, protected settings and a loaded extension are there at the next two starts", async () => {
+      const searchEngine = await useIt();
+      await leave();
+      return await kept(searchEngine);
+    }));
+
+    restore();
+    await begin("locked", true);
+    const shown = await waitFor(alertShows, 8);
+    const text = await says();
+    const locked = { quits: "no alert" as string | undefined };
+    report(await watch("locked: logins, protected settings and a loaded extension are there at the next two starts", async () => {
+      const searchEngine = await useIt();
+      if (shown === true) {
+        const pressed = await press("Quit ArcMod");
+        const ended = pressed && await ends();
+        locked.quits = !/your Keychain is locked.*Mac's password/.test(text) ? `it says ${text.slice(0, 300)}` : !pressed ? "it has no Quit ArcMod button" : ended ? undefined : "ArcMod didn't quit";
+      }
+      if (locked.quits !== undefined) await leave();
+      return await kept(searchEngine);
+    }));
+    report(await watch("locked: ArcMod says so, and Quit ArcMod quits", async () => locked.quits));
+
+    const outside = { quits: "no alert" as string | undefined };
+    report(await watch("a profile as v0.3.0 saved it keeps them too when its first start is refused", async () => {
+      restore();
+      writeCookies(24, sites);
+      await begin("refused", true);
+      const open = await waitFor(alertShows, 8);
+      const searchEngine = await useIt();
+      const ended = await quit();
+      if (open === true) outside.quits = ended ? undefined : "ArcMod didn't quit";
+      if (!ended) throw new Error("ArcMod doesn't quit");
+      return await kept(searchEngine);
+    }));
+    report(await watch("quitting from outside works while the alert is open", async () => outside.quits));
+
+    const quiet = { wrong: "not reached" as string | undefined };
+    report(await watch("a cookie database from before version 24 waits for a start with the key", async () => {
+      restore();
+      writeCookies(23, sites);
+      await begin("refused");
+      const searchEngine = await useIt();
+      quiet.wrong = await alertShows() === true ? "it showed" : appSaid(/started without its Keychain key/) === undefined ? "nothing in the log" : undefined;
+      await leave();
+      return await kept(searchEngine);
+    }));
+    report(await watch("a test build doesn't show the alert by itself, but logs why", async () => quiet.wrong));
+
+    // Deleting needs Chromium's own pages, and so the debugging port, which the engine opens only for another folder. It
+    // doesn't get the key for one either.
+    const elsewhere = join(scratch, "other-folder");
+    const deleting = async (cookies: readonly Cookie[], remove: () => Promise<string | undefined>): Promise<{ readonly before: string; readonly after: string; readonly wrong: string | undefined }> => {
+      restore();
+      writeCookies(24, cookies);
+      rmSync(elsewhere, { recursive: true, force: true });
+      cpSync(userData, elsewhere, { recursive: true, verbatimSymlinks: true });
+      for (const name of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) rmSync(join(elsewhere, name), { force: true });
+      await start({ keepData: true, keychain: "refused", args: [`--user-data-dir=${elsewhere}`] });
+      if (appSaid(/made-up Keychain: in use/) === undefined || !(await visit("see")).startsWith("no login")) throw new Error("the start says nothing: it could read the logins");
+      const before = savedCookies(elsewhere);
+      const wrong = await remove();
+      await leave();
+      const after = savedCookies(elsewhere);
+      await start();
+      return { before, after, wrong };
+    };
+    report(await watch("Delete browsing data also deletes the logins it can't read", async () => {
+      const { before, after, wrong } = await deleting(sites, async () => {
+        const page = await clearDataPage();
+        if (page === undefined) return "Chromium's page for it didn't open";
+        await page.evaluate("import('chrome://resources/js/cr.js').then(cr=>cr.sendWithPromise('clearBrowsingData',['browser.clear_data.cookies'],4)).then(()=>{window.outcome='done'},e=>{window.outcome=String(e)});1");
+        const outcome = await waitFor(async () => { const now = await page.evaluate("window.outcome"); return typeof now === "string" ? now : undefined; }, 20);
+        page.close();
+        return outcome === "done" ? undefined : `Chromium didn't delete them: ${outcome ?? "no answer"}`;
+      });
+      return wrong ?? (before !== "127.0.0.1, localhost" ? `before it, the file had ${before}` : after === "none" ? undefined : `the file still has ${after}`);
+    }));
+    report(await watch("deleting a site's data in Settings deletes the logins it can't read, and no other site's", async () => {
+      const embedded = "embedded.example.net";
+      const { before, after, wrong } = await deleting([...sites, { host: "www.example.com" }, { host: ".accounts.example.com" }, { host: ".example.org" }, { host: embedded }, { host: embedded, inside: "https://example.com" }, { host: embedded, inside: "https://example.org" }], async () => {
+        const page = await openTab("chrome://settings/content/all");
+        await Bun.sleep(2000); // it loads its list
+        await page.evaluate(`chrome.send('clearUnpartitionedUsage',['http://127.0.0.1:${site.port}']);chrome.send('clearSiteGroupDataAndCookies',['etld:example.com']);chrome.send('clearPartitionedUsage',['https://${embedded}','etld:example.org'])`);
+        await Bun.sleep(2000);
+        page.close();
+        return undefined;
+      });
+      const left = `.example.org, ${embedded}, localhost`;
+      return wrong ?? (before.split(", ").length !== 8 ? `before it, the file had ${before}` : after === left ? undefined : `the file has ${after}, not ${left}`);
+    }));
+  } finally {
+    await site.stop(true);
+  }
+} });

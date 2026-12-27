@@ -22,7 +22,7 @@ const decrypt = (key: Buffer, body: Buffer): Buffer | undefined => {
   }
 };
 
-const encrypt = (key: Buffer, plain: Buffer): Buffer => {
+export const encrypt = (key: Buffer, plain: Buffer): Buffer => {
   const cipher = createCipheriv("aes-128-cbc", key, iv);
   return Buffer.concat([v10, cipher.update(plain), cipher.final()]);
 };
