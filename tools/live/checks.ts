@@ -2441,6 +2441,8 @@ const littleArcEarlier: Group = { name: "One Little Arc: text on earlier pages",
     { name: "a page changed again after it was sent and Back stays", stays: true, cache: true, by: async (page) => {
       await page.evaluate("window.before=true");
       await type(page, "comment");
+      // Chromium loads the page again on Back if a field with the cursor in it still reports while the page is put away.
+      await page.evaluate("document.activeElement.blur()");
       await press(page, "send");
       await Bun.sleep(2000); // a script that runs in the page while it goes into the cache takes it out again
       const gone = await arrives(page, "location.pathname==='/next'");
