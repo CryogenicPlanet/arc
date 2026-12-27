@@ -3846,6 +3846,14 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     if (pressed !== true && pressed !== 1) return `the question has no ${button} button: ${texts} ${JSON.stringify((await probe({ do: "controls" }))?.windows ?? []).slice(0, 900)}`;
     return await isAnswered() ? undefined : `the question stayed after ${button}`;
   };
+  // Looks which app is in front before you go back to ?yours: disturbed() puts the other app in front again, so a second
+  // look finds nothing wrong.
+  const backToYours = async (): Promise<string | undefined> => {
+    const came = cameForward();
+    await asPerson(async () => await observer.send("Target.activateTarget", { targetId: (await pages()).find(({ url }) => url.includes("?yours"))?.id ?? "" }));
+    if (await waitFor(async () => await disturbed() === undefined ? true : undefined, 8) === undefined) return await disturbed();
+    return came === undefined ? undefined : `before you went back to your tab, ${came}`;
+  };
   // A question that's left open would fail every check after this one, and keep ArcMod from quitting.
   const leavingNoQuestion = async (query: string, step: () => Promise<string | undefined>): Promise<string | undefined> => {
     try { return await step(); } finally {
@@ -4042,8 +4050,7 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     const agreed = await agreeing;
     if (agreed.code !== 0 || !agreed.said.includes(`${name} is closed`)) return `after you said yes, wait answered ${agreed.said.slice(0, 400)}`;
     if (await waitFor(async () => await shown("?draft") ? undefined : true, 5) === undefined) return "it didn't close although you said yes";
-    await observer.send("Target.activateTarget", { targetId: (await pages()).find(({ url }) => url.includes("?yours"))?.id ?? "" });
-    return await waitFor(async () => await disturbed() === undefined ? true : undefined, 8) === undefined ? await disturbed() : undefined;
+    return await backToYours();
   })));
   report(await watch("arcmod: an alert in a tab of yours waits for you, and the tab works again once you've answered", async () => await leavingNoQuestion("alerts", async () => {
     await openYours("alerts");
@@ -4059,8 +4066,7 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
     if (after === undefined) return `after you answered, read says ${(await say(one, "read", name)).slice(0, 400)}`;
     await say(one, "close", name);
     if (await waitFor(async () => await shown("?alerts") ? undefined : true, 5) === undefined) return "it didn't close";
-    await observer.send("Target.activateTarget", { targetId: (await pages()).find(({ url }) => url.includes("?yours"))?.id ?? "" });
-    return await waitFor(async () => await disturbed() === undefined ? true : undefined, 8) === undefined ? await disturbed() : undefined;
+    return await backToYours();
   })));
   report(await watch("arcmod: a tab that you close while the agent uses it is told as closed", async () => {
     await openYours("closing");
