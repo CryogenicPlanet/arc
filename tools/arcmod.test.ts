@@ -351,6 +351,13 @@ describe("a session", () => {
     expect(await until(() => !existsSync(join(tmpdir(), folder)))).toBe(true);
   }, 30_000);
 
+  test("with nothing to read, what reads its input ends at once", async () => {
+    mkdirSync(join(scratch, "nothing"));
+    const one = agent("nothing");
+    for (const words of [["do"], ["do", "t1"], ["do", "t1", "-"], ["script"], ["script", "t1", "--"]]) expect([words, await one.run(words, { stopAfter: 5000 })]).toEqual([words, { code: 1, said: expect.stringMatching(/^(?:do needs steps|script needs code)\. Usage: /) }]);
+    expect(await one.run(["mcp"], { stopAfter: 5000 })).toEqual({ code: 0, said: "" });
+  }, 40_000);
+
   test("the same over MCP, in a session of its own", async () => {
     await browser("mcp");
     const { child, ask } = mcpServer("mcp");
