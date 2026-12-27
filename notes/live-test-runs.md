@@ -33,6 +33,7 @@ Arc's own engine quits in some of them: an extension's pop-up, private, or sign-
 | An extension's pop-up and web sign-in windows are drawn by Chrome | They have a size and no sidebar, which Arc's windows don't offer. Arc's engine quits when an extension opens one |
 | Quitting with unsaved Developer Tools edits doesn't ask | Arc's engine doesn't ask either |
 | When a tool answers a page's question straight over DevTools, the question stays open on the window | The page gets the answer, but ArcMod can't quit until someone closes the question. Arc's own engine and v0.2.5 do the same (2026-12-23). With the real buttons it closes and quitting works. Playwright through `tools/tab-proxy.ts` never brings these questions up |
+| ArcMod comes to the front when an agent opens a pop-up from a tab that you left on screen before going to another app | Arc's own code does it for any new tab that the page on screen opens (2026-12-27). An agent's page behind your tab doesn't, and the pop-up stays the agent's |
 
 ## At each Chromium update
 
