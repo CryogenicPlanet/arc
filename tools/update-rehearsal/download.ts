@@ -39,6 +39,9 @@ export const diskImage = async ({ plan, report }: Lab): Promise<void> => {
   mkdirSync(inside("served"), { recursive: true });
   make(kept(plan.next), join(contents, "ArcMod.app"), newest);
   must(["hdiutil", "create", "-volname", "ArcMod", "-srcfolder", contents, "-ov", "-format", "ULMO", image]);
+  // macOS sometimes keeps the image it just made attached, which would look like something the updaters left behind.
+  const attached = output(["hdiutil", "info"]).split("image-path").find((one) => one.includes(image))?.match(/^\/dev\/disk\d+/m)?.[0];
+  if (attached !== undefined) must(["hdiutil", "detach", "-force", attached]);
   writeFileSync(`${image}.sha256`, `${must(["shasum", "-a", "256", image]).split(" ")[0]}  ArcMod-arm64.dmg\n`);
   writeFileSync(inside("served", "version"), newest);
   remove(contents);
