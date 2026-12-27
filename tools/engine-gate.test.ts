@@ -2,12 +2,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize } from "node:path";
+import { join } from "node:path";
 import { appChanges, appFiles, buildRefusal, namedAppFiles } from "./engine-gate";
 import checks from "../resources/live-checks.json";
 import { parseBuildOptions } from "./agent-session";
 import { engineRelease } from "./fetch-engine";
-import { beginFullRun, missingCoverage, type Result, saveResults } from "./live/results";
+import { beginFullRun, missingCoverage, type Result, saveResults, withImports } from "./live/results";
 
 const folders: string[] = [];
 afterEach(() => { folders.splice(0).forEach((folder) => { rmSync(folder, { recursive: true, force: true }); }); });
@@ -105,17 +105,9 @@ test("the hash covers all the code that makes the app", () => {
     "resources/shortcut-menu-inventory.json", "resources/shortcut-generated-inventory.json", // checks
   ]);
   const covered = new Set(appFiles(root));
-  const imports = (file: string): readonly string[] => file.endsWith(".ts")
-    ? new Bun.Transpiler({ loader: "ts" }).scanImports(readFileSync(join(root, file), "utf8").replace(/^#!.*/, "")).filter((found) => found.path.startsWith("."))
-      .map((found) => normalize(join(dirname(file), found.path))).map((path) => /\.(ts|json)$/.test(path) ? path : `${path}.ts`)
-    : [];
-  const reach = (files: readonly string[], seen: ReadonlySet<string>): ReadonlySet<string> => {
-    const fresh = [...new Set(files)].filter((file) => !seen.has(file));
-    return fresh.length === 0 ? seen : reach(fresh.flatMap(imports), new Set([...seen, ...fresh]));
-  };
-  const loaded = reach(["tools/build-mod.ts", "tools/patch-local-mode.ts", "tools/insert-dylib.ts", "tools/import-arc-data.ts"], new Set());
-  expect(loaded.size).toBeGreaterThan(20);
-  expect([...loaded].filter((file) => !covered.has(file) && !notInApp.has(file))).toEqual([]);
+  const loaded = withImports(root, ["tools/build-mod.ts", "tools/patch-local-mode.ts", "tools/insert-dylib.ts", "tools/import-arc-data.ts"]);
+  expect(loaded.length).toBeGreaterThan(20);
+  expect(loaded.filter((file) => !covered.has(file) && !notInApp.has(file))).toEqual([]);
 });
 
 test("a change to a unit test alone changes nothing", () => {
@@ -274,6 +266,17 @@ test("correcting the inventory rechecks the saved run in both directions", () =>
   expect(verdict()).toBe("ok");
   inventory("second", "third");
   expect(verdict()).toContain("third");
+});
+
+test("a pass ends with a change to any file that the checks run", () => {
+  const { root, write, save, verdict } = liveCheckout();
+  // Imported by a check, imported by an imported file, started by a path, and imported by that one.
+  for (const file of ["tools/oscrypt.ts", "tools/agent-session.ts", "tools/playwright-arcmod.sh", "tools/playwright-arcmod.ts", "tools/agent-tools-setting.ts"]) {
+    save("pass");
+    expect(verdict()).toBe("ok");
+    write(file, `${readFileSync(join(root, file), "utf8")}\n`);
+    expect(`${file}: ${verdict()}`).toContain("live suite does not match");
+  }
 });
 
 test("a reviewed exception can be added and withdrawn after a run", () => {

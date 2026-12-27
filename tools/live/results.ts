@@ -1,6 +1,6 @@
 // The live tests' results, one file for each engine they ran on: build/live-tests/<engine id>.json.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import inventory from "../../resources/live-checks.json";
 import { excuse } from "./known";
 import { exceptions, type Exception } from "./exceptions";
@@ -14,7 +14,8 @@ export type Result = { readonly group?: string; readonly name: string; readonly 
 // `app`: ArcMod's own changes to Arc that the run was made with (ArcModAppChanges in the app).
 type Summary = { readonly engine: string; readonly suite: string; readonly passes: readonly Result[]; readonly complete: boolean; readonly app: string; readonly passed: number; readonly failed: readonly Result[]; readonly known: readonly Result[]; readonly untested: readonly Result[] };
 
-const folder = join(import.meta.dir, "../../build/live-tests");
+const repo = join(import.meta.dir, "../..");
+const folder = join(repo, "build/live-tests");
 const fileFor = (place: string, engine: string, part = ""): string => join(place, `${engine}${part}.json`);
 
 // An answer later than this passes, but it's counted, so an engine that makes extensions slower shows up here.
@@ -26,21 +27,28 @@ export const extensionAnswers = (results: readonly Result[]): string | undefined
   return `${answers.length} extension answers: median ${answers[Math.floor(answers.length / 2)] ?? 0} ms, slowest ${answers.at(-1) ?? 0} ms, ${answers.filter((ms) => ms > LATE).length} later than ${LATE / 1000} s${late.length === 0 ? "" : ` (${late.map((result) => result.name).join("; ")})`}`;
 };
 
+// The given files and everything they import, as paths from the repository's folder.
+export const withImports = (root: string, files: readonly string[]): readonly string[] => {
+  const all = new Set(files); // the loop also reaches what is added during it
+  for (const file of all) {
+    if (!file.endsWith(".ts")) continue;
+    for (const { path } of new Bun.Transpiler({ loader: "ts" }).scanImports(readFileSync(join(root, file), "utf8").replace(/^#!.*/, ""))) {
+      if (path.startsWith(".")) all.add(join(dirname(file), /\.(ts|json)$/.test(path) ? path : `${path}.ts`));
+    }
+  }
+  return [...all];
+};
+
 // Pin the checks separately from the shipped app. Adding a regression check must invalidate an older pass.
 export const liveSuite = (): string => {
   const hash = new Bun.CryptoHasher("sha256");
-  const inputs = [
-    "../test-google-signin.ts", "../arcmod-fixture.ts", "../browser-connection.ts", "../tab-proxy-server.ts", "../tab-proxy.ts",
-    "../patient-websocket.ts", "../playwright-session.ts", "../running-browser.ts", "../agent-lease.ts", "../build-paths.ts",
-    "../../resources/shortcut-menu-routing.json", "../../resources/shortcut-menu-inventory.json",
-    "../../resources/shortcut-generated-inventory.json", "../../resources/local-shortcut-policy.json",
-  ];
-  for (const file of inputs) hash.update(file).update(readFileSync(join(import.meta.dir, file)));
-  for (const file of readdirSync(import.meta.dir).filter((name) => /\.(ts|m|h|c)$/.test(name) && !name.endsWith(".test.ts")).sort()) {
-    // The inventory, known failures and exceptions are policy applied to the
-    // saved observations at release time. None changes how a check runs.
-    if (file === "known.ts" || file === "exceptions.ts") continue;
-    hash.update(file).update(readFileSync(join(import.meta.dir, file)));
+  // The inventory, known failures and exceptions are policy applied to the
+  // saved observations at release time. None changes how a check runs.
+  const policy = new Set(["resources/live-checks.json", "tools/live/known.ts", "tools/live/exceptions.ts"]);
+  const checks = readdirSync(import.meta.dir).filter((name) => /\.(ts|m|h|c)$/.test(name) && !name.endsWith(".test.ts")).map((name) => `tools/live/${name}`);
+  // playwright.ts starts these two by their path.
+  for (const file of withImports(repo, [...checks, "tools/playwright-arcmod.sh", "tools/playwright-arcmod.ts"]).toSorted()) {
+    if (!policy.has(file)) hash.update(file).update(readFileSync(join(repo, file)));
   }
   return hash.digest("hex");
 };
