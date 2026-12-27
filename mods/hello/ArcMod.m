@@ -1527,6 +1527,7 @@ static BOOL ArcModShowSheet(NSAlert *(^make)(void), void (^answered)(NSModalResp
 // open longer.
 static void ArcModOfferImport(int triesLeft) {
 	if (!gOfferImport) return;
+	ArcModWatchQuitting(); // before Arc has written the sidebar, so the offer knows if ArcMod quits meanwhile
 	NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
 	NSString *sidebar = [[support stringByAppendingPathComponent:NSBundle.mainBundle.infoDictionary[@"CFBundleName"]] stringByAppendingPathComponent:@"StorableSidebar.json"];
 	if ([NSFileManager.defaultManager fileExistsAtPath:sidebar] && ArcModShowSheet(^{
@@ -1553,22 +1554,20 @@ static void ArcModOfferImport(int triesLeft) {
 
 // Arc's app has an alert for an engine that can't decrypt, but it only lets people quit, and those who always refuse the key
 // go on without their logins. So the engine still tells Arc that encryption is there, and ArcMod shows its own alert.
-static void ArcModTellAboutLogins(BOOL locked) {
+static void ArcModTellAboutLogins(NSString *message, NSString *information) {
 	if (ArcModShowSheet(^{
-		NSAlert *alert = ArcModNewAlert(@"ArcMod couldn't load your saved logins", locked
-			? @"They're still there, but your Keychain is locked, so you're signed out for now. Quit ArcMod, open it again, and enter your Mac's password when macOS asks."
-			: @"They're still there, but ArcMod wasn't allowed to read them, so you're signed out for now. Quit ArcMod, open it again, and choose Always Allow when macOS asks about \"Arc Safe Storage\".");
+		NSAlert *alert = ArcModNewAlert(message, information);
 		alert.alertStyle = NSAlertStyleCritical; // as Arc's
-		[alert addButtonWithTitle:@"Quit ArcMod"];
+		[alert addButtonWithTitle:@"Quit ArcMod"].keyEquivalent = @""; // it comes down by itself, maybe while someone types an address
 		[alert addButtonWithTitle:@"Continue"].keyEquivalent = @"\e";
 		return alert;
 	}, ^(NSModalResponse answer) {
 		if (answer == NSAlertFirstButtonReturn) [NSApp terminate:nil];
 		else if (answer != NSAlertSecondButtonReturn) // another sheet came
-			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModTellAboutLogins(locked); });
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModTellAboutLogins(message, information); });
 	})) return;
 	// Only a Little Arc or an incognito window may be open for a long time.
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModTellAboutLogins(locked); });
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ArcModTellAboutLogins(message, information); });
 }
 
 // The engine says on the main thread when it didn't get its key. One that deletes the logins then never says so.
@@ -1580,7 +1579,11 @@ static void ArcModWatchKey(void) {
 		int error = [note.userInfo[@"error"] intValue]; // 0: there was no key, and a new one couldn't be saved
 		BOOL locked = [note.userInfo[@"locked"] boolValue];
 		ArcModLog(@"started without its Keychain key: %@ (%d)", !error ? @"no key saved" : locked ? @"the Keychain is locked" : @"not allowed", error);
-		if (error && ((ArcModUsesKeychain() && !ArcModAgentSession().length) || [NSUserDefaults.standardUserDefaults boolForKey:@"ArcModTellAboutLoginsInTests"])) ArcModTellAboutLogins(locked);
+		if (!(ArcModUsesKeychain() && !ArcModAgentSession().length) && ![NSUserDefaults.standardUserDefaults boolForKey:@"ArcModTellAboutLoginsInTests"]) return;
+		if (!error) ArcModTellAboutLogins(@"ArcMod couldn't save its key in your Keychain", @"Without it, logins from this session won't be kept after you quit. Quit ArcMod, open it again, and enter your Mac's password if macOS asks.");
+		else ArcModTellAboutLogins(@"ArcMod couldn't load your saved logins", locked
+			? @"They're still there, but your Keychain is locked, so you're signed out for now. Quit ArcMod, open it again, and enter your Mac's password when macOS asks."
+			: @"They're still there, but ArcMod wasn't allowed to read them, so you're signed out for now. Quit ArcMod, open it again, and choose Always Allow when macOS asks about \"Arc Safe Storage\".");
 	}];
 }
 

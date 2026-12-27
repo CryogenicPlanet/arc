@@ -3,12 +3,12 @@
 // (incidents/2026-12-26-refused-keychain-signs-you-out.md). No other check sees this, because test builds have Chromium's
 // test key. These starts have the made-up Keychain in keychain.m, never the real one.
 import { Database } from "bun:sqlite";
-import { createHash } from "node:crypto";
+import { createECDH, createHash } from "node:crypto";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { deriveKey, encrypt, TEST_KEY_PASSWORD } from "../oscrypt";
 import type { Group } from "./checks";
-import { appSaid, ends, isRecord, openTab, probe, quit, scratch, start, tell, userData, waitFor, watch, type Page, type Target } from "./harness";
+import { appSaid, ends, isRecord, openTab, probe, quit, scratch, start, stop, tell, userData, waitFor, watch, type Page, type Target } from "./harness";
 
 type Tools = { readonly clearDataPage: () => Promise<Page & { readonly target: Target } | undefined> };
 
@@ -49,7 +49,8 @@ const protectedSetting = (path: string): unknown => at(JSON.parse(readFileSync(j
 
 const homepage = "http://127.0.0.1/made-up-homepage";
 const filled = join(scratch, "filled-profile");
-const restore = (): void => {
+const restore = async (): Promise<void> => {
+  await stop(); // or it goes on writing into the new one
   rmSync(dirname(userData), { recursive: true, force: true });
   cpSync(filled, dirname(userData), { recursive: true, verbatimSymlinks: true });
 };
@@ -58,7 +59,15 @@ const leave = async (): Promise<void> => { if (!await quit()) throw new Error("A
 export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "without the Keychain's key", run: async (_site, report) => {
   // A site that remembers a login, and tells which one each page was sent. The extension marks the pages it runs in.
   const sent = new Map<string, { readonly login: string; extension?: string }>();
-  const count = { pages: 0 };
+  const count = { pages: 0, push: 0 };
+  // Websites' push, which goes through Google's servers. A page with it tells which subscription it has.
+  const subscriptions = new Map<string, string>();
+  const pushKey = createECDH("prime256v1").generateKeys("base64url");
+  const subscription = async (seconds: number): Promise<string> => {
+    const path = `/push-${count.push += 1}`;
+    await tell(`tell front window to make new tab with properties {URL:"http://127.0.0.1:${site.port}${path}"}`);
+    return await waitFor(() => subscriptions.get(path), seconds) ?? "no answer";
+  };
   const site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => {
     const { pathname, searchParams } = new URL(request.url);
     const page = searchParams.get("page");
@@ -68,6 +77,13 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
       return new Response("");
     }
     if (pathname === "/favicon.ico") return new Response(null, { status: 404 });
+    if (pathname === "/worker.js") return new Response("", { headers: { "content-type": "text/javascript" } });
+    if (pathname.startsWith("/push")) {
+      if (searchParams.has("says")) { subscriptions.set(pathname, searchParams.get("says") ?? ""); return new Response(""); }
+      // Subscribes on its first visit, and only asks later.
+      return new Response(`<title>push</title><script>(async()=>{await navigator.serviceWorker.register('/worker.js');const push=(await navigator.serviceWorker.ready).pushManager;
+        const has=await push.getSubscription()??(location.pathname==='/push-1'?await push.subscribe({userVisibleOnly:true,applicationServerKey:'${pushKey}'}):null);return has?.endpoint??'none'})().catch(String).then(says=>fetch('?says='+encodeURIComponent(says)))</script>`, { headers: { "content-type": "text/html" } });
+    }
     sent.set(pathname, { login: request.headers.get("cookie") ?? "no login" });
     const login = /^\/(kept|new)-/.exec(pathname)?.[1];
     return new Response("<title>login</title><script>setTimeout(()=>fetch('/told?page='+location.pathname+'&extension='+(document.documentElement.dataset.extension??'no extension')),1000)</script>",
@@ -83,12 +99,16 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
   const sites: readonly Cookie[] = [{ host: "127.0.0.1", port: site.port ?? 0 }, { host: "localhost", port: site.port ?? 0 }];
   const good = "login=kept, extension runs";
 
-  const says = async (): Promise<string> => JSON.stringify((await probe({ do: "controls" }))?.windows ?? "");
-  const alertShows = async (): Promise<true | undefined> => (await says()).includes("couldn't load your saved logins") ? true : undefined;
+  const says = async (): Promise<string> => {
+    const open = (await probe({ do: "controls" }))?.windows;
+    if (open === undefined) throw new Error("ArcMod doesn't answer, so it isn't known which alert is open");
+    return JSON.stringify(open);
+  };
+  const alertShows = async (title = "couldn't load your saved logins"): Promise<true | undefined> => (await says()).includes(title) ? true : undefined;
   const press = async (title: string): Promise<boolean> => (await probe({ do: "button", window: "", title }))?.pressed === true;
 
-  const begin = async (keychain: "given" | "refused" | "locked", alert = false): Promise<void> => {
-    await start({ keepData: true, debuggingPort: false, keychain, settings: { ArcModTellAboutLoginsInTests: alert } });
+  const begin = async (keychain: "given" | "refused" | "locked" | "unsaved", alert = false, googleUpdates = false): Promise<void> => {
+    await start({ keepData: true, debuggingPort: false, googleUpdates, keychain, settings: { ArcModTellAboutLoginsInTests: alert } });
     const answer = appSaid(/made-up Keychain: asked for the key, (gave it|answered -\d+)/)?.[1];
     if (answer === undefined || (answer === "gave it") !== (keychain === "given")) throw new Error(`the start says nothing: the made-up Keychain ${answer ?? "wasn't asked for the key"}`);
   };
@@ -144,12 +164,13 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
     for (const check of ["homepage", "homepage_encrypted_hash"]) if (typeof protectedSetting(`protection.macs.${check}`) !== "string") throw new Error(`this engine doesn't save ${check} any more, so the profile isn't as v0.3.0 left it`);
     cpSync(dirname(userData), filled, { recursive: true, verbatimSymlinks: true });
 
-    restore();
+    await restore();
     await begin("refused", true);
     report(await watch("refused: ArcMod says why you're signed out, pages go on loading, and Continue ends it for this start", async () => {
       if (await waitFor(alertShows, 8) === undefined) return "no alert";
       const text = await says();
       if (!/wasn't allowed to read them.*Always Allow/.test(text)) return `it says ${text.slice(0, 300)}`;
+      if (/"onReturn":"[^"]/.test(text)) return "Return would press a button, and someone may be typing an address when it comes down";
       if (appSaid(/started without its Keychain key: not allowed \(-25293\)/) === undefined) return "nothing in the log";
       if (!(await visit("see")).startsWith("no login")) return "a page behind it didn't load";
       if (!await press("Continue")) return "it has no Continue button";
@@ -163,12 +184,12 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
       return await kept(searchEngine);
     }));
 
-    restore();
+    await restore();
     await begin("locked", true);
-    const shown = await waitFor(alertShows, 8);
-    const text = await says();
     const locked = { quits: "no alert" as string | undefined };
     report(await watch("locked: logins, protected settings and a loaded extension are there at the next two starts", async () => {
+      const shown = await waitFor(alertShows, 8);
+      const text = await says();
       const searchEngine = await useIt();
       if (shown === true) {
         const pressed = await press("Quit ArcMod");
@@ -182,7 +203,7 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
 
     const outside = { quits: "no alert" as string | undefined };
     report(await watch("a profile as v0.3.0 saved it keeps them too when its first start is refused", async () => {
-      restore();
+      await restore();
       writeCookies(24, sites);
       await begin("refused", true);
       const open = await waitFor(alertShows, 8);
@@ -194,9 +215,48 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
     }));
     report(await watch("quitting from outside works while the alert is open", async () => outside.quits));
 
+    report(await watch("no key, and none could be saved: ArcMod says that logins won't be kept, and Continue ends it for this start", async () => {
+      await restore();
+      await begin("unsaved", true);
+      const shows = async (): Promise<true | undefined> => await alertShows("couldn't save its key in your Keychain");
+      if (await waitFor(shows, 8) === undefined) return "no alert";
+      const text = await says();
+      if (!/won't be kept after you quit/.test(text) || text.includes("still there")) return `it says ${text.slice(0, 300)}`;
+      if (!await press("Continue")) return "it has no Continue button";
+      await Bun.sleep(4000);
+      return await shows() === undefined ? undefined : "it's still open, or came back";
+    }));
+
+    // Chromium deletes a subscription that it can't read, and one that it can't confirm when the site asks for it.
+    const push = { subscribed: false };
+    const pushed = await watch("a site's push subscription is there after starts without the key, also if the site asked for it in one", async () => {
+      await restore();
+      await start({ keepData: true, googleUpdates: true });
+      const page = await openTab("chrome://settings/content/notifications");
+      await Bun.sleep(1500);
+      await page.evaluate(`chrome.send('setCategoryPermissionForPattern',['http://127.0.0.1:${site.port}','','notifications','allow',false])`);
+      page.close();
+      const first = await subscription(45);
+      if (!first.startsWith("https://")) return `the site couldn't subscribe, which needs Google's servers: ${first.slice(0, 200)}`;
+      push.subscribed = true;
+      const wrong: string[] = [];
+      for (const keychain of ["refused", "locked"] as const) {
+        await leave();
+        await begin(keychain, false, true);
+        const during = await subscription(8);
+        if (during === "none") wrong.push(`${keychain}: the site was told that it has none`);
+        await leave();
+        await begin("given", false, true);
+        const after = await subscription(20);
+        if (after !== first) wrong.push(`the start after ${keychain}: ${after === "none" ? "it's gone" : after.slice(0, 80)}`);
+      }
+      return wrong.length === 0 ? undefined : wrong.join("; ");
+    });
+    report(push.subscribed ? pushed : { ...pushed, outcome: "untested" });
+
     const quiet = { wrong: "not reached" as string | undefined };
     report(await watch("a cookie database from before version 24 waits for a start with the key", async () => {
-      restore();
+      await restore();
       writeCookies(23, sites);
       await begin("refused");
       const searchEngine = await useIt();
@@ -247,6 +307,23 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
       });
       const left = `.example.org, ${embedded}, localhost`;
       return wrong ?? (before.split(", ").length !== 8 ? `before it, the file had ${before}` : after === left ? undefined : `the file has ${after}, not ${left}`);
+    }));
+    // Settings lists the sites whose cookies it knows, so not one with nothing but cookies that it can't read.
+    report(await watch("Delete all data in Settings also deletes the logins of sites that it can't list", async () => {
+      const { before, after, wrong } = await deleting([...sites, { host: "www.example.com" }, { host: "embedded.example.net", inside: "https://example.org" }], async () => {
+        await visit("new"); // so that the list isn't empty
+        const page = await openTab("chrome://settings/content/all");
+        await Bun.sleep(2000); // it loads its list
+        const find = "const find=(selector,from=document)=>{for(const each of from.querySelectorAll('*')){if(each.matches(selector))return each;const inside=each.shadowRoot&&find(selector,each.shadowRoot);if(inside)return inside}};";
+        const listed = await page.evaluate(`(()=>{${find}return find('all-sites')?.filteredList_.map(group=>group.displayName).join()??'no list'})()`);
+        await page.evaluate(`(()=>{${find}find('#clearAllButton cr-button').click()})()`);
+        await Bun.sleep(1000);
+        const confirmed = await page.evaluate(`(()=>{${find}const button=find('all-sites').shadowRoot.querySelector('cr-dialog[open] .action-button');button?.click();return button!==null})()`);
+        await Bun.sleep(2000);
+        page.close();
+        return confirmed !== true ? "Settings didn't ask to confirm" : String(listed).includes("example") ? `the site is in the list (${String(listed)}), so this proves nothing` : undefined;
+      });
+      return wrong ?? (before.split(", ").length !== 4 ? `before it, the file had ${before}` : after === "none" ? undefined : `the file still has ${after}`);
     }));
   } finally {
     await site.stop(true);

@@ -1,6 +1,7 @@
 // A Keychain that's made up here, for the starts that harness.ts gives one. The test app then takes its key the way the
 // everyday app does, instead of Chromium's test key: it's the same key, so a profile opens either way. With an error number
-// in ARCMOD_LIVE_KEYCHAIN the Keychain answers that instead, as when a person clicks Deny. Nothing reaches the real one.
+// in ARCMOD_LIVE_KEYCHAIN the Keychain answers that instead, as when a person clicks Deny. With errSecItemNotFound it has no
+// key and doesn't save one. Nothing reaches the real one.
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #import <objc/runtime.h>
@@ -15,6 +16,8 @@ static OSStatus asked(BOOL forKey) {
   return error;
 }
 
+static OSStatus saved(void) { return atoi(getenv("ARCMOD_LIVE_KEYCHAIN") ?: "0") == errSecItemNotFound ? errSecAuthFailed : errSecSuccess; }
+
 static OSStatus copyItem(CFDictionaryRef query, CFTypeRef *result) {
   NSDictionary *wanted = (__bridge NSDictionary *)query;
   if (result) *result = NULL;
@@ -24,7 +27,7 @@ static OSStatus copyItem(CFDictionaryRef query, CFTypeRef *result) {
   *result = [wanted[(__bridge id)kSecReturnAttributes] boolValue] ? CFBridgingRetain(@{(__bridge id)kSecValueData: data}) : CFBridgingRetain(data);
   return errSecSuccess;
 }
-static OSStatus addItem(CFDictionaryRef attributes, CFTypeRef *result) { if (result) *result = NULL; return errSecSuccess; }
+static OSStatus addItem(CFDictionaryRef attributes, CFTypeRef *result) { if (result) *result = NULL; return saved(); }
 static OSStatus updateItem(CFDictionaryRef query, CFDictionaryRef changes) { return errSecItemNotFound; }
 static OSStatus deleteItem(CFDictionaryRef query) { return errSecItemNotFound; }
 static OSStatus findPassword(CFTypeRef keychains, UInt32 serviceLength, const char *service, UInt32 accountLength, const char *account, UInt32 *length, void **data, SecKeychainItemRef *item) {
@@ -34,7 +37,7 @@ static OSStatus findPassword(CFTypeRef keychains, UInt32 serviceLength, const ch
   if (data) *data = strdup(key);
   return errSecSuccess;
 }
-static OSStatus addPassword(SecKeychainRef keychain, UInt32 serviceLength, const char *service, UInt32 accountLength, const char *account, UInt32 length, const void *data, SecKeychainItemRef *item) { return errSecSuccess; }
+static OSStatus addPassword(SecKeychainRef keychain, UInt32 serviceLength, const char *service, UInt32 accountLength, const char *account, UInt32 length, const void *data, SecKeychainItemRef *item) { return saved(); }
 static OSStatus allowQuestions(Boolean allowed) { return errSecSuccess; }
 static OSStatus getStatus(SecKeychainRef keychain, SecKeychainStatus *status) {
   BOOL locked = atoi(getenv("ARCMOD_LIVE_KEYCHAIN") ?: "0") == errSecInteractionNotAllowed;
