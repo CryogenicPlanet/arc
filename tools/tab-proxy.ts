@@ -629,6 +629,9 @@ export const createTabProxy = (toBrowser: (message: Json) => boolean, { uploadab
     if (isBare) quietly("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 0, mobile: false }, sessionId);
     // The person's tab keeps its dialogs, its pop-ups and its links to other apps.
     if (info.type !== "worker" && !isBorrowed) {
+      // The engine refuses it before a window comes to the front, also to a page that gets around the scripts below. A pop-up
+      // runs before this is there, but it needs a click in it first. DevTools could only hold everyone's pop-ups.
+      if (info.type === "page") quietly("Page.setDocumentPictureInPictureAllowed", { isAllowed: false }, sessionId);
       quietly("Page.enable", {}, sessionId);
       quietly("Page.addScriptToEvaluateOnNewDocument", { source: onOrdinaryPages(answerDialogs), runImmediately: true }, sessionId);
       quietly("Page.addScriptToEvaluateOnNewDocument", { source: onOrdinaryPages(closeFloating), worldName: guardWorld, runImmediately: true }, sessionId);

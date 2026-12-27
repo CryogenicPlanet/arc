@@ -365,6 +365,7 @@
     "arcmod: a step that can't be done says why, and stops there",
     "arcmod: a tab goes to the window it's meant for, in the background, and a closed window is refused",
     "arcmod: a tab goes to your incognito window only if asked for both, and shares that window's session",
+    "arcmod: a tab of yours can float a window while an agent uses it",
     "arcmod: a tab of yours moves or closes only by its own command",
     "arcmod: a tab that you close while the agent uses it is told as closed",
     "arcmod: acts in a tab of yours behind the one on screen, and hands it back as it was",

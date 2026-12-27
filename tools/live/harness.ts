@@ -2,7 +2,7 @@
 // A check fails if the browser crashes, if Chromium writes a crash report while it keeps running, if the app stops
 // answering, or if the visible result is wrong. Asking only the page isn't enough: a page can report full screen or
 // picture-in-picture while the window shows nothing.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { finalApp, runningAt } from "../build-paths";
@@ -171,17 +171,67 @@ const pickersBefore = new Set(colorPickers());
 export const endColorPickers = (): void => {
   for (const pid of colorPickers()) if (!pickersBefore.has(pid)) process.kill(pid, "SIGKILL");
 };
+// What decides whether macOS puts a new app in front, noted just before each start. On 2026-12-27 the same checks passed and
+// failed on one Mac, and nothing told what was different.
+const lastEnd = join(homedir(), ".arcmod", "live-tests", "last-end"); // also for the next run
+const noteEnd = (): void => writeFileSync(lastEnd, "");
+const launch = { at: 0, before: "nothing noted" };
+const noteLaunch = (): void => {
+  const owners = output(["osascript", "-l", "JavaScript", "-e", `ObjC.import("CoreGraphics"); ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0)).js.map((each) => each.js).filter((each) => each.kCGWindowLayer.js === 0).map((each) => each.kCGWindowOwnerName.js).join(", ")`]);
+  const ended = existsSync(lastEnd) ? `${Math.round((Date.now() - statSync(lastEnd).mtimeMs) / 1000)} s after a test app ended` : "with no earlier test app known";
+  launch.before = `${ended}, ${frontApp()} in front, windows from front to back: ${owners || "none, or macOS didn't say"}`;
+  launch.at = Date.now();
+};
+const aboutLaunch = (): string => `ArcMod was opened ${Math.round((Date.now() - launch.at) / 1000)} s ago, ${launch.before}`;
+// Another app with a window, for the checks that ArcMod stays behind it. The app that happens to be in front won't do: if
+// it has no window, as Finder often doesn't, macOS puts a new app in front of it, and then nothing shows that ArcMod
+// came forward by itself.
+const otherApp = join(scratch, "Other App.app");
+const frontApp = (): string => output(["lsappinfo", "info", "-only", "name", output(["lsappinfo", "front"])]).split('"')[3] ?? "no app";
+export const toOtherApp = async (): Promise<void> => {
+  if (!existsSync(otherApp)) {
+    mkdirSync(join(otherApp, "Contents/MacOS"), { recursive: true });
+    writeFileSync(join(otherApp, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>arcmod.live.other-app</string><key>CFBundleName</key><string>Other App</string><key>CFBundleExecutable</key><string>other-app</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>`);
+    const built = Bun.spawnSync(["clang", "-fobjc-arc", "-framework", "AppKit", join(import.meta.dir, "other-app.m"), "-o", join(otherApp, "Contents/MacOS/other-app")]);
+    if (!built.success) throw new Error(`the other app didn't compile:\n${built.stderr.toString()}`);
+  }
+  output(["open", otherApp, "--args", String(process.pid)]);
+  if (await waitFor(() => frontApp() === "Other App" ? true : undefined, 8) === undefined) throw new Error(`the other app didn't come to the front; ${frontApp()} is there (${aboutLaunch()})`);
+};
+// The same, after the person has used ArcMod. Until an app has been in front once, macOS doesn't let it come forward by
+// itself in its first minute, and a check would pass for that reason.
+export const fromArcModToOtherApp = async (): Promise<void> => {
+  await toOtherApp();
+  output(["open", app]);
+  if (await waitFor(() => frontApp() === "Other App" ? undefined : true, 8) === undefined) throw new Error(`ArcMod didn't come to the front when it was opened (${aboutLaunch()})`);
+  await toOtherApp();
+};
+export const cameForward = (): string | undefined => frontApp() === "Other App" ? undefined : `${frontApp()} came to the front (${aboutLaunch()})`;
+// Something that the person does in ArcMod, which Arc brings to the front for it, before they go back to the other app.
+export const asPerson = async (act: () => Promise<unknown>): Promise<void> => {
+  await act();
+  await waitFor(() => frontApp() === "Other App" ? undefined : true, 1.5);
+  await Bun.sleep(400); // Arc may ask macOS twice
+  await toOtherApp();
+};
+const otherAppRunning = (command: "pgrep" | "pkill"): boolean => output([command, "-f", join(otherApp, "Contents/MacOS/other-app")]) !== "";
+// After the person had to do something in ArcMod. Does nothing in the checks without the other app.
+export const backToOtherApp = async (): Promise<void> => { if (otherAppRunning("pgrep")) await toOtherApp(); };
 export const stop = async (): Promise<void> => {
+  otherAppRunning("pkill");
   const pid = processId();
   if (pid === undefined || !hasTurn()) return;
   process.kill(pid, "SIGKILL");
   await waitFor(() => processId() === undefined ? true : undefined, 8);
+  noteEnd();
   await Bun.sleep(400);
 };
 // Quits the way a person does, so the app saves its state. Returns false if it's still running after a while.
 export const quit = async (): Promise<boolean> => {
   await tell("quit");
-  return await waitFor(() => processId() === undefined ? true : undefined, 12) === true;
+  if (await waitFor(() => processId() === undefined ? true : undefined, 12) === undefined) return false;
+  noteEnd();
+  return true;
 };
 // An earlier test app that is still exiting keeps the debugging port, and then the next one shows no pages.
 const portOwner = (): string => output(["lsof", "-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]).split("\n")[0] ?? "";
@@ -239,6 +289,7 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   // `opening`: links or files that another app opens while the browser isn't running, so they start it. A Little Arc may
   // then be its only window.
   const opening = options.opening ?? [];
+  noteLaunch();
   output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, ...(opening.length === 0 ? [app] : ["-a", app, ...opening]), "--args", marked, "--use-mock-keychain",
     "--no-default-browser-check", "--disable-sync", ...(options.googleUpdates === true ? [] : ["--disable-background-networking"]), "--disable-backgrounding-occluded-windows", `--host-resolver-rules=${resolverRules()}`,
     ...(options.debuggingPort === false ? [] : ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`]), "--enable-unsafe-extension-debugging", "--enable-logging=stderr", ...(options.args ?? [])]);

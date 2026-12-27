@@ -302,7 +302,7 @@ describe("what a tab brings along", () => {
     expect(sent("Runtime.evaluate")).toMatchObject([{ sessionId: "session-tab2", params: { expression: 'location.href = "https://example.com/dropped"' } }]);
     // Dialogs are taken care of before the page loads.
     const order = browser.received.filter((message) => message.sessionId === "session-tab2").map((message) => message.method);
-    expect(order).toEqual(["Page.enable", "Page.addScriptToEvaluateOnNewDocument", "Page.addScriptToEvaluateOnNewDocument", "Page.setPrerenderingAllowed", "Runtime.evaluate"]);
+    expect(order).toEqual(["Page.setDocumentPictureInPictureAllowed", "Page.enable", "Page.addScriptToEvaluateOnNewDocument", "Page.addScriptToEvaluateOnNewDocument", "Page.setPrerenderingAllowed", "Runtime.evaluate"]);
     // A frame's pop-up belongs to the page around the frame.
     proxy.fromBrowser({ method: "Target.attachedToTarget", sessionId: session, params: { sessionId: "frame", targetInfo: { targetId: "frame", type: "iframe", url: "https://ads.example/" } } });
     await popUp(proxy, agent, "frame", "https://bank.example/");
