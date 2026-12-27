@@ -368,9 +368,16 @@ describe("a session", () => {
   test("with nothing to read, what reads its input ends at once", async () => {
     mkdirSync(join(scratch, "nothing"));
     const one = agent("nothing");
-    for (const words of [["do"], ["do", "t1"], ["do", "t1", "-"], ["script"], ["script", "t1", "--"]]) expect([words, await one.run(words, { stopAfter: 5000 })]).toEqual([words, { code: 1, said: expect.stringMatching(/^(?:do needs steps|script needs code)\. Usage: /) }]);
-    expect(await one.run(["mcp"], { stopAfter: 5000 })).toEqual({ code: 0, said: "" });
-  }, 40_000);
+    const given = async (input: string, ...words: readonly string[]) => await one.run([], { command: ["/bin/sh", "-c", `exec "$@" ${input}`, "sh", ...command, ...words], stopAfter: 5000 });
+    // The last one is closed.
+    for (const input of ["< /dev/null", "< /tmp", "<&-"]) {
+      for (const words of [["do"], ["do", "t1", "-"], ["script", "t1"]]) expect([input, words, await given(input, ...words)]).toEqual([input, words, { code: 1, said: expect.stringMatching(/^(?:do needs steps|script needs code)\. Usage: /) }]);
+      expect([input, await given(input, "mcp")]).toEqual([input, { code: 0, said: "" }]);
+    }
+    // A terminal has something to read, until control-D.
+    const typed = { command: ["/bin/sh", "-c", `(sleep 0.5; printf '3\\n\\004'; sleep 1) | /usr/bin/script -q /dev/null "$@"`, "sh", ...command, "script", "t1"], stopAfter: 5000 };
+    expect(await one.run([], typed)).toMatchObject({ code: 0, said: expect.stringContaining("xxx") });
+  }, 80_000);
 
   // Bun runs what the compiled program can't, such as an array with a word that's missing.
   test("ArcMod's own actions and events, in the program itself", async () => {
