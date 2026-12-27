@@ -7,9 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserWindows, clickLink, linkOpens, markOf, pdf, rightClick, selectTab, selectWithMouse, shownPage, splitIsShown, tabId, tabPlaces, unexpectedWindow, withPlaces, type Group, type TabPlace } from "./checks";
 import { finalApp } from "../build-paths";
-import { addEmptySpace, bundleId, closeTab, isVisible, openFromOutside, openTab, probe, quit, start, targets, tell, waitFor, watch, windows } from "./harness";
+import { addEmptySpace, bundleId, closeTab, isVisible, lostByMacOS, openFromOutside, openTab, probe, quit, start, targets, tell, waitFor, watch, windows } from "./harness";
 import menuInventory from "../../resources/shortcut-menu-inventory.json";
 import { offReason, type MenuState } from "./off-items";
+import type { Result } from "./results";
 
 type Item = { readonly path: string; readonly enabled: boolean; readonly action: string; readonly target: string; readonly shortcut: string };
 type Menu = { readonly on: string; readonly view: string; readonly items: readonly Item[] };
@@ -81,6 +82,10 @@ const allTabsWork = async (origin: string | undefined): Promise<string | undefin
   return undefined;
 };
 
+const closeAllWindows = async (): Promise<string | undefined> => {
+  const closed = await waitFor(async () => { if (await browserWindows() === 0) return true; await tell("close front window"); await Bun.sleep(600); return undefined; }, 15);
+  return closed === undefined ? "a window is still open after closing them all" : undefined;
+};
 // What is in front when a menu opens. Each starts from the one before, so one start of the app is enough.
 const states: readonly { readonly name: MenuState; readonly window: string; readonly rightClicks?: false; readonly prepare: (site: Site) => Promise<string | undefined> }[] = [
   ...tabPlaces.map((place) => ({
@@ -114,10 +119,7 @@ const states: readonly { readonly name: MenuState; readonly window: string; read
     await tell(`tell front window to make new tab with properties {URL:"${site.url}/menu?incognito"}`);
     return await shownPage("?incognito") === undefined ? "its page didn't open" : undefined;
   } },
-  { name: "no window open", window: "", prepare: async () => {
-    const closed = await waitFor(async () => { if (await browserWindows() === 0) return true; await tell("close front window"); await Bun.sleep(600); return undefined; }, 15);
-    return closed === undefined ? "the windows didn't close" : undefined;
-  } },
+  { name: "no window open", window: "", prepare: async () => await closeAllWindows() },
 ];
 const record = (entry: unknown): void => { const file = process.env.ARCMOD_ENTRY_LOG; if (file !== undefined) appendFileSync(file, `${JSON.stringify(entry)}\n`); };
 const itemsOf = (reply: Record<string, unknown> | undefined): readonly Item[] => (Array.isArray(reply?.items) ? reply.items : []) as readonly Item[];
@@ -321,23 +323,29 @@ const allOpen = async (parts: readonly string[]): Promise<string | undefined> =>
 // windows are back (AppState.urlsToOpenAfterStateRestoration) and opens them then, a path that a running Arc never uses.
 // macOS brings the windows back only if "Close windows when quitting an application" is off, so both ways are tried.
 // It often starts an app without its link, whatever the app: 45 of 60 times on one Mac (notes/live-test-runs.md). Then
-// ArcMod is as it was before, so only the start is tried again, until the event arrives. Returns why there's nothing to
-// look at. `leave` comes before each time it quits.
-const notDelivered = "macOS started ArcMod without delivering the link or file, again and again for 5 minutes";
-const startWith = async (opening: readonly string[], restore: boolean, prepare: () => Promise<void> = async () => {}, leave: () => Promise<void> = async () => {}): Promise<string | undefined> => {
+// ArcMod is as it was before, so only the start is tried again, until the event arrives. Only a start that macOS's own
+// log names counts as that. `leave` comes before each time it quits. Returns what's wrong, or why nothing could be tested.
+const notDelivered = "macOS started ArcMod without delivering the link or file, again and again for 15 minutes";
+const startWith = async (opening: readonly string[], restore: boolean, prepare: () => Promise<void> = async () => {}, leave: () => Promise<string | undefined> = async () => undefined): Promise<string | undefined> => {
   await start({ restore });
   await prepare();
-  const until = Date.now() + 5 * 60_000;
-  while (Date.now() < until) {
-    await leave();
+  const until = Date.now() + 15 * 60_000;
+  for (let lost = 1; Date.now() < until; lost += 1) {
+    const left = await leave();
+    if (left !== undefined) return left;
     if (!await quit()) return "it didn't quit";
     const wrong = await start({ keepData: true, restore, opening }).then(() => undefined, (error: unknown) => `it didn't start: ${String(error)}`);
     if (wrong !== undefined) return wrong;
     const seen = (await probe({ do: "events" }))?.events;
-    if (Array.isArray(seen) && seen.some((event) => /^(GURL\/GURL|aevt\/odoc)/.test(String(event)))) return undefined;
+    if (!Array.isArray(seen)) return "the probe doesn't say which events arrived";
+    if (seen.some((event) => /^(GURL\/GURL|aevt\/odoc)/.test(String(event)))) return undefined;
+    if (!await lostByMacOS()) return "it started without the link or file, and macOS's log doesn't say that it lost it";
+    console.log(`  (macOS lost what should start ArcMod, ${lost} times so far)`);
   }
   return notDelivered;
 };
+// For what watch() says. startWith is inside it, so that a crash report from any of the starts counts.
+const untestedIfLost = (result: Result): Result => result.outcome === "wrong" && result.detail === notDelivered ? { ...result, outcome: "untested" } : result;
 export const startedByLink: Group = { name: "links that start ArcMod", run: async (site, report) => {
   const folder = mkdtempSync(join(tmpdir(), "arcmod-live-"));
   const file = join(folder, "starts.html");
@@ -352,11 +360,8 @@ export const startedByLink: Group = { name: "links that start ArcMod", run: asyn
   ];
   // Two sites: Arc itself reuses a Little Arc for the same one.
   for (const one of cases) {
-    const wrong = await startWith(one.opening, one.restore, async () => { (await openTab(link("before"))).close(); }, async () => {
-      if (one.windowless === true) await waitFor(async () => { if (await browserWindows() === 0) return true; await tell("close front window"); await Bun.sleep(600); return undefined; }, 15);
-    });
-    if (wrong === notDelivered) { report({ name: one.name, outcome: "untested", detail: wrong }); continue; }
-    report(await watch(one.name, async () => {
+    report(untestedIfLost(await watch(one.name, async () => {
+      const wrong = await startWith(one.opening, one.restore, async () => { (await openTab(link("before"))).close(); }, async () => one.windowless === true ? await closeAllWindows() : undefined);
       if (wrong !== undefined) return wrong;
       const problem = await allOpen(one.parts);
       if (problem !== undefined) return problem;
@@ -372,12 +377,10 @@ export const startedByLink: Group = { name: "links that start ArcMod", run: asyn
       if (await waitFor(async () => await browserWindows() > 0 ? true : undefined, 8) === undefined) return "File > New Window opened nothing";
       const before = await waitFor(async () => (await tabs()).find((tab) => tab.url.includes("/menu?before")), 8);
       return before === undefined ? "the tab from before is gone" : await tabWorks(before, false);
-    }));
+    })));
   }
-  const settings = await startWith(["arcbrowser://max-preferences"], true);
-  if (settings === notDelivered) report({ name: "arcBrowser://max-preferences starts ArcMod and opens Settings", outcome: "untested", detail: settings });
-  else report(await watch("arcBrowser://max-preferences starts ArcMod and opens Settings", async () =>
-    settings ?? (await waitFor(async () => (await picture()).settings ? true : undefined, 8) === undefined ? "no settings window opened" : undefined)));
+  report(untestedIfLost(await watch("arcBrowser://max-preferences starts ArcMod and opens Settings", async () =>
+    await startWith(["arcbrowser://max-preferences"], true) ?? (await waitFor(async () => (await picture()).settings ? true : undefined, 8) === undefined ? "no settings window opened" : undefined))));
   rmSync(folder, { recursive: true, force: true });
 } };
 

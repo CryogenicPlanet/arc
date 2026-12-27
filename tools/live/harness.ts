@@ -329,6 +329,16 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   await keepDownloadsHere();
 };
 
+// Whether macOS's log says that it lost what the last start() should open: it still had another app under that process ID.
+export const lostByMacOS = async (): Promise<boolean> => {
+  const text = `process == "appleeventsd" AND eventMessage BEGINSWITH "Attempted to hint an app for which we already have an app" AND eventMessage CONTAINS "pid=${running.pid} "`;
+  return await waitFor(() => {
+    const read = Bun.spawnSync(["/usr/bin/log", "show", "--last", "2m", "--style", "compact", "--predicate", text]);
+    if (!read.success) throw new Error(`macOS's log can't be read: ${read.stderr.toString().trim().slice(0, 200)}`);
+    return read.stdout.toString().includes("Attempted to hint") ? true : undefined;
+  }, 5) === true;
+};
+
 // What ArcMod logged since the last start.
 export const appSaid = (what: RegExp): RegExpExecArray | undefined => (existsSync(appLog) ? what.exec(readFileSync(appLog, "utf8")) : null) ?? undefined;
 
