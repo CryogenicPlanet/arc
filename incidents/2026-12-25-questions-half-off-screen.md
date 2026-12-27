@@ -1,6 +1,6 @@
 # Some questions opened half off the screen
 
-**SEV-3** · Found 2026-12-25 · In v0.2.0 to v0.3.0 · Fixed in the next version
+**SEV-3** · Found 2026-12-25 · In v0.2.0 to v0.3.0 · Fixed in v0.4.0
 
 Some of Chromium's own questions, such as **Allow remote debugging?**, opened in the top left corner of the screen with their left half cut off, and not over the ArcMod window they were about. You could still press **Allow**, but not read the question.
 
@@ -33,18 +33,18 @@ Arc's own questions, and Chromium's questions that belong to one tab, such as pa
 
 ## Immediate fixes
 
-- **Done, next version:** every dialog of this kind opens over the middle of its ArcMod window, moves with it, and stays whole on the screen. Its title bar no longer covers its first line.
+- **Done, v0.4.0:** every dialog of this kind opens over the middle of its ArcMod window, moves with it, and stays whole on the screen. Its title bar no longer covers its first line.
 
 ## Structural fixes
 
 ### Stop it from happening
 
-- **Done, next version:** the fix is in the one place where Chromium makes all of these dialogs, so it isn't only for this question.
-- **Done, next version:** tests for where the dialog is: over the window, after moving it, at the edge of the screen, with a small window, and with a minimized one. All of them fail on the build before the fix.
+- **Done, v0.4.0:** the fix is in the one place where Chromium makes all of these dialogs, so it isn't only for this question.
+- **Done, v0.4.0:** tests for where the dialog is: over the window, after moving it, at the edge of the screen, with a small window, and with a minimized one. All of them fail on the build before the fix.
 
 ### Notice it sooner
 
-- **Done, next version:** those tests measure the dialog on the screen, so one that can't be seen in full fails them.
+- **Done, v0.4.0:** those tests measure the dialog on the screen, so one that can't be seen in full fails them.
 - **Planned:** the same check for every window that appears during any other test.
 
 ### Find the cause faster
@@ -53,7 +53,7 @@ Nothing to change.
 
 ### Do less harm
 
-- **Done, next version:** a dialog now closes when its window closes, and counts as **Cancel**. It used to stay behind, or disappear while the agent kept waiting for an answer.
+- **Done, v0.4.0:** a dialog now closes when its window closes, and counts as **Cancel**. It used to stay behind, or disappear while the agent kept waiting for an answer.
 
 ## Details
 
