@@ -126,8 +126,8 @@ static void Guarded(ArcModReply reply, dispatch_block_t step) {
 		step();
 	} @catch (id thrown) { // any object can be thrown, not only an NSException
 		NSLog(@"ArcMod: an action raised %@", [thrown isKindOfClass:NSException.class] ? ((NSException *)thrown).name : NSStringFromClass([thrown class]));
-		// Answering looks at Arc again, for the events.
-		@try { reply(nil, @"Something went wrong in Arc. The action may be half done."); } @catch (__unused id again) {}
+		// Answering may go back to another tab first.
+		if (reply) @try { reply(nil, @"Something went wrong in Arc. The action may be half done."); } @catch (__unused id again) {}
 	}
 }
 
@@ -571,7 +571,7 @@ static void SplitTab(Arguments *arguments, ArcModWanted wanted, ArcModReply repl
 				if (!opens) return reply(nil, @"Arc doesn't offer to open that tab in a split view.");
 			}
 			AnswerOnce(in, both, nil, @"Arc didn't open the split view.", ^(NSDictionary *result, NSString *failure) {
-				if (failure) GoBackFrom(with.id, in, back);
+				if (failure) Guarded(nil, ^{ GoBackFrom(with.id, in, back); });
 				reply(result, failure);
 			});
 		});
@@ -701,7 +701,8 @@ static void Call(NSString *name, NSDictionary *arguments, ArcModReply reply, Arc
 		if (refusal) return reply(nil, refusal);
 		return kActions[i].run(arguments ?: @{}, wanted, ^(NSDictionary *result, NSString *error) {
 			reply(result, error);
-			Look();
+			// By itself: an exception here is no failure of the action, which would undo it.
+			Guarded(nil, ^{ Look(); });
 		});
 	}
 	reply(nil, @"ArcMod has no such action. actions.list gives them.");
@@ -776,7 +777,7 @@ static void WantEvents(BOOL wanted) {
 	gLooking = nil;
 	gSeen = nil;
 	if (!wanted) return;
-	dispatch_block_t look = ^{ Guarded(^(__unused NSDictionary *result, __unused NSString *error) {}, ^{ Look(); }); };
+	dispatch_block_t look = ^{ Guarded(nil, ^{ Look(); }); };
 	gLooking = [NSTimer timerWithTimeInterval:kEventsEvery repeats:YES block:^(__unused NSTimer *timer) { look(); }];
 	gLooking.tolerance = kEventsEvery / 5;
 	[NSRunLoop.mainRunLoop addTimer:gLooking forMode:NSRunLoopCommonModes];
