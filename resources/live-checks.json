@@ -1217,5 +1217,21 @@
     "with no window at all open, an agent is asked about, and only Allow lets it in",
     "with only a Little Arc open, an agent is asked about, and only Allow lets it in",
     "with only an incognito window open, an agent is asked about, and only Allow lets it in"
+  ],
+  "without the Keychain's key": [
+    "Delete all data in Settings also deletes the logins of sites that it can't list",
+    "Delete browsing data also deletes the logins it can't read",
+    "a Keychain with another problem: ArcMod doesn't promise that the logins are still there",
+    "a cookie database from before version 24 waits for a start with the key",
+    "a profile as v0.3.0 saved it keeps them too when its first start is refused",
+    "a site's push subscription is there after starts without the key, also if the site asked for it in one",
+    "a test build doesn't show the alert by itself, but logs why",
+    "deleting a site's data in Settings deletes the logins it can't read, and no other site's",
+    "locked: ArcMod says so, and Quit ArcMod quits",
+    "locked: logins, protected settings and a loaded extension are there at the next two starts",
+    "no key, and none could be saved: ArcMod says that logins won't be kept, and Continue ends it for this start",
+    "quitting from outside works while the alert is open",
+    "refused: ArcMod says why you're signed out, pages go on loading, and Continue ends it for this start",
+    "refused: logins, protected settings and a loaded extension are there at the next two starts"
   ]
 }

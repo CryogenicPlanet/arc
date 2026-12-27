@@ -825,7 +825,7 @@ static NSDictionary *answer(NSDictionary *request) {
       if (!window.visible || (request[@"window"] ? ![name isEqual:request[@"window"]] : [name isEqual:@"Arc.BrowserWindow"])) continue;
       NSMutableArray *found = [NSMutableArray new];
       listControls(window, found, 0);
-      [all addObject:@{@"window": name, @"title": window.title ?: @"", @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"controls": found}];
+      [all addObject:@{@"window": name, @"title": window.title ?: @"", @"width": @(window.frame.size.width), @"height": @(window.frame.size.height), @"sheet": @(window.sheetParent != nil), @"onReturn": window.defaultButtonCell.title ?: @"", @"focusFirst": [window.initialFirstResponder isKindOfClass:NSButton.class] ? ((NSButton *)window.initialFirstResponder).title : @"", @"controls": found}];
     }
     return @{@"windows": all};
   }

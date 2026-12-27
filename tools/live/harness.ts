@@ -39,9 +39,14 @@ export const downloads = join(scratch, "downloads");
 // The lines of the browser's log with this in them.
 export const logged = (part: string): readonly string[] => existsSync(appLog) ? readFileSync(appLog, "utf8").split("\n").filter((line) => line.includes(part)) : [];
 const probeLibrary = join(scratch, "probe.dylib");
+// What keychain.m answers when it's asked for the key.
+const keychainAnswers = { given: 0, refused: -25293, locked: -25308, unsaved: -25300, broken: -25307 } as const;
+const keychainLibrary = join(scratch, "keychain.dylib");
 const buildProbe = (): void => {
-  const built = Bun.spawnSync(["clang", "-dynamiclib", "-fobjc-arc", "-arch", "arm64", "-framework", "AppKit", "-framework", "WebKit", join(import.meta.dir, "probe.m"), join(import.meta.dir, "entry-probe.m"), "-o", probeLibrary]);
-  if (!built.success) throw new Error(`the probe didn't compile:\n${built.stderr.toString()}`);
+  for (const [library, frameworks, sources] of [[probeLibrary, ["AppKit", "WebKit"], ["probe.m", "entry-probe.m"]], [keychainLibrary, ["Foundation", "Security"], ["keychain.m"]]] as const) {
+    const built = Bun.spawnSync(["clang", "-dynamiclib", "-fobjc-arc", "-arch", "arm64", ...frameworks.flatMap((name) => ["-framework", name]), ...sources.map((name) => join(import.meta.dir, name)), "-o", library]);
+    if (!built.success) throw new Error(`${sources.join(" and ")} didn't compile:\n${built.stderr.toString()}`);
+  }
 };
 
 const processId = (): number | undefined => {
@@ -178,10 +183,12 @@ export const stop = async (): Promise<void> => {
   await waitFor(() => processId() === undefined ? true : undefined, 8);
   await Bun.sleep(400);
 };
+// Whether the app ends by itself within a while, once something has told it to.
+export const ends = async (): Promise<boolean> => await waitFor(() => processId() === undefined ? true : undefined, 12) === true;
 // Quits the way a person does, so the app saves its state. Returns false if it's still running after a while.
 export const quit = async (): Promise<boolean> => {
   await tell("quit");
-  return await waitFor(() => processId() === undefined ? true : undefined, 12) === true;
+  return await ends();
 };
 // An earlier test app that is still exiting keeps the debugging port, and then the next one shows no pages.
 const portOwner = (): string => output(["lsof", "-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"]).split("\n")[0] ?? "";
@@ -213,7 +220,7 @@ export const inPersonalDownloads = (): ReadonlySet<string> | undefined => {
 // Keeps the test app away from the servers of Arc's own services.
 export const resolverRules = (): string => output(["/usr/libexec/PlistBuddy", "-c", "Print :ArcModHostResolverRules", join(app, "Contents/Info.plist")]);
 const running: { pid: number | undefined } = { pid: undefined }; // the test app that start() last started
-export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly settings?: Readonly<Record<string, boolean | string>>; readonly opening?: readonly string[]; readonly googleUpdates?: boolean } = {}, tries = 3): Promise<void> => {
+export const start = async (options: { readonly keepData?: boolean; readonly restore?: boolean; readonly args?: readonly string[]; readonly debuggingPort?: boolean; readonly keychain?: keyof typeof keychainAnswers; readonly settings?: Readonly<Record<string, boolean | string>>; readonly opening?: readonly string[]; readonly googleUpdates?: boolean } = {}, tries = 3): Promise<void> => {
   if (!existsSync(app)) throw new Error(`no test build at ${app}; make one with bun tools/build-mod.ts --validation`);
   if (!existsSync(probeLibrary)) buildProbe();
   await takeTurn();
@@ -235,11 +242,14 @@ export const start = async (options: { readonly keepData?: boolean; readonly res
   // is for a start after quit(), where the open tab has to come back as it does in the everyday app.
   output(["defaults", "write", bundleId, "ApplePersistenceIgnoreState", "-bool", options.restore === true ? "NO" : "YES"]);
   rmSync(appLog, { force: true });
+  // `keychain`: the app takes its key from the Keychain in keychain.m, as the everyday app does from the real one. The
+  // engine doesn't open the debugging port then, except for another data folder.
   // `googleUpdates`: leaves Chromium's own background downloads on, as in the everyday app; only for checking those.
   // `opening`: links or files that another app opens while the browser isn't running, so they start it. A Little Arc may
   // then be its only window.
   const opening = options.opening ?? [];
-  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${probeLibrary}`, "--env", `ARCMOD_PROBE=${scratch}`, ...(opening.length === 0 ? [app] : ["-a", app, ...opening]), "--args", marked, "--use-mock-keychain",
+  output(["open", "-g", "--stderr", appLog, "--env", `DYLD_INSERT_LIBRARIES=${[probeLibrary, ...(options.keychain === undefined ? [] : [keychainLibrary])].join(":")}`, "--env", `ARCMOD_PROBE=${scratch}`,
+    ...(options.keychain === undefined ? [] : ["--env", `ARCMOD_LIVE_KEYCHAIN=${keychainAnswers[options.keychain]}`]), ...(opening.length === 0 ? [app] : ["-a", app, ...opening]), "--args", marked, "--use-mock-keychain",
     "--no-default-browser-check", "--disable-sync", ...(options.googleUpdates === true ? [] : ["--disable-background-networking"]), "--disable-backgrounding-occluded-windows", `--host-resolver-rules=${resolverRules()}`,
     ...(options.debuggingPort === false ? [] : ["--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${port}`]), "--enable-unsafe-extension-debugging", "--enable-logging=stderr", ...(options.args ?? [])]);
   // Without the port, as the everyday app runs: only a window to wait for, and the checks can't use the page protocol.
