@@ -19,14 +19,16 @@ int main(void) {
 		NSString *const check = @"--no-default-browser-check", *const sync = @"--disable-sync", *const rules = @"--host-resolver-rules=MAP a.test ~NOTFOUND";
 		NSArray<NSString *> *const own = @[@"Arc", check, sync, rules];
 		gKeychain = YES;
-		for (NSString *test in @[@"--use-mock-keychain", @"-use-mock-keychain", @" --use-mock-keychain", @"\t--use-mock-keychain\n", @"--use-mock-keychain ", @" -use-mock-keychain=1"])
+		for (NSString *test in @[@"--use-mock-keychain", @"-use-mock-keychain", @" --use-mock-keychain", @"\t--use-mock-keychain\n", @"--use-mock-keychain ", @" -use-mock-keychain=1", @"--use-mock-keychain=\u0338", @"--use-mock-keychain=\u0301"])
 			Require([NSString stringWithFormat:@"the everyday app would run on the test key with '%@'", test], @[test], own);
 		Require(@"after -- it isn't a switch", @[@" -- ", @"--use-mock-keychain"], [own arrayByAddingObjectsFromArray:@[@"--", @"--use-mock-keychain"]]);
 		Require(@"other rules replace ArcMod's", @[@" --host-resolver-rules=MAP b.test ~NOTFOUND"], @[@"Arc", check, sync, @"--host-resolver-rules=MAP a.test ~NOTFOUND, MAP b.test ~NOTFOUND"]);
+		for (NSString *empty in @[@"--host-resolver-rules", @"--host-resolver-rules="])
+			Require(@"ArcMod's rules are left out", @[empty], @[@"Arc", check, sync, rules]);
 		gKeychain = NO;
 		Require(@"a test build has the test key once", @[@" --use-mock-keychain"], [own arrayByAddingObject:@"--use-mock-keychain"]);
 		Require(@"a test build asks for the Keychain", @[], @[@"Arc", @"--use-mock-keychain", check, sync, rules]);
-		puts("Launch switches: spaces around an argument change nothing.");
+		puts("Launch switches: neither a space, a combining character nor an empty value gets around ArcMod's own.");
 	}
 	return 0;
 }

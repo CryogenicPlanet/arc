@@ -2096,9 +2096,16 @@ static NSString *ArcModTrimmed(NSString *argument) {
 	return [argument stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" \t\n\v\f\r"]];
 }
 
+// Literally, as Chromium looks for it: otherwise "=" and a combining character after it count as another character.
+static NSRange ArcModEquals(NSString *argument) {
+	return [argument rangeOfString:@"=" options:NSLiteralSearch];
+}
+
 // The switch's name, with Chromium's one- or two-dash forms treated alike.
 static NSString *ArcModSwitchName(NSString *argument) {
-	NSString *name = [ArcModTrimmed(argument) componentsSeparatedByString:@"="].firstObject;
+	NSString *name = ArcModTrimmed(argument);
+	NSRange equals = ArcModEquals(name);
+	if (equals.location != NSNotFound) name = [name substringToIndex:equals.location];
 	while ([name hasPrefix:@"-"]) name = [name substringFromIndex:1];
 	return name;
 }
@@ -2120,10 +2127,10 @@ static NSArray<NSString *> *ArcModWithLaunchSwitches(NSArray<NSString *> *argv) 
 			NSString *name = ArcModSwitchName(argument);
 			if (keychain && [name isEqualToString:@"use-mock-keychain"]) continue;
 			[present addObject:name];
-			NSRange equals = [argument rangeOfString:@"="];
+			NSRange equals = ArcModEquals(argument);
 			NSString *value = equals.location == NSNotFound ? @"" : [argument substringFromIndex:NSMaxRange(equals)];
-			if ([name isEqualToString:@"host-resolver-rules"] && rules.length && equals.location != NSNotFound && ![value hasPrefix:rules]) {
-				[result addObject:[NSString stringWithFormat:@"--host-resolver-rules=%@, %@", rules, value]];
+			if ([name isEqualToString:@"host-resolver-rules"] && rules.length && ![value hasPrefix:rules]) {
+				[result addObject:[NSString stringWithFormat:@"--host-resolver-rules=%@%@%@", rules, value.length ? @", " : @"", value]];
 				continue;
 			}
 			if ([name isEqualToString:@"enable-features"] && ArcModFairPlayOn() && ![value containsString:@"ArcFairPlay"]) {
