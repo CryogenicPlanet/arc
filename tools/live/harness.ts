@@ -40,7 +40,7 @@ export const downloads = join(scratch, "downloads");
 export const logged = (part: string): readonly string[] => existsSync(appLog) ? readFileSync(appLog, "utf8").split("\n").filter((line) => line.includes(part)) : [];
 const probeLibrary = join(scratch, "probe.dylib");
 // What keychain.m answers when it's asked for the key.
-const keychainAnswers = { given: 0, refused: -25293, locked: -25308, unsaved: -25300 } as const;
+const keychainAnswers = { given: 0, refused: -25293, locked: -25308, unsaved: -25300, broken: -25307 } as const;
 const keychainLibrary = join(scratch, "keychain.dylib");
 const buildProbe = (): void => {
   for (const [library, frameworks, sources] of [[probeLibrary, ["AppKit", "WebKit"], ["probe.m", "entry-probe.m"]], [keychainLibrary, ["Foundation", "Security"], ["keychain.m"]]] as const) {

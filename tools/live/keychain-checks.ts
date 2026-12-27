@@ -62,11 +62,14 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
   const count = { pages: 0, push: 0 };
   // Websites' push, which goes through Google's servers. A page with it tells which subscription it has.
   const subscriptions = new Map<string, string>();
+  const asked = new Set<string>();
   const pushKey = createECDH("prime256v1").generateKeys("base64url");
   const subscription = async (seconds: number): Promise<string> => {
     const path = `/push-${count.push += 1}`;
     await tell(`tell front window to make new tab with properties {URL:"http://127.0.0.1:${site.port}${path}"}`);
-    return await waitFor(() => subscriptions.get(path), seconds) ?? "no answer";
+    const has = await waitFor(() => subscriptions.get(path), seconds);
+    if (!asked.has(path)) throw new Error(`the page never got to ask for its subscription: ${has ?? "it didn't load"}`);
+    return has ?? "no answer";
   };
   const site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => {
     const { pathname, searchParams } = new URL(request.url);
@@ -79,9 +82,10 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
     if (pathname === "/favicon.ico") return new Response(null, { status: 404 });
     if (pathname === "/worker.js") return new Response("", { headers: { "content-type": "text/javascript" } });
     if (pathname.startsWith("/push")) {
+      if (searchParams.has("asks")) { asked.add(pathname); return new Response(""); }
       if (searchParams.has("says")) { subscriptions.set(pathname, searchParams.get("says") ?? ""); return new Response(""); }
       // Subscribes on its first visit, and only asks later.
-      return new Response(`<title>push</title><script>(async()=>{await navigator.serviceWorker.register('/worker.js');const push=(await navigator.serviceWorker.ready).pushManager;
+      return new Response(`<title>push</title><script>(async()=>{await navigator.serviceWorker.register('/worker.js');const push=(await navigator.serviceWorker.ready).pushManager;await fetch('?asks');
         const has=await push.getSubscription()??(location.pathname==='/push-1'?await push.subscribe({userVisibleOnly:true,applicationServerKey:'${pushKey}'}):null);return has?.endpoint??'none'})().catch(String).then(says=>fetch('?says='+encodeURIComponent(says)))</script>`, { headers: { "content-type": "text/html" } });
     }
     sent.set(pathname, { login: request.headers.get("cookie") ?? "no login" });
@@ -107,7 +111,7 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
   const alertShows = async (title = "couldn't load your saved logins"): Promise<true | undefined> => (await says()).includes(title) ? true : undefined;
   const press = async (title: string): Promise<boolean> => (await probe({ do: "button", window: "", title }))?.pressed === true;
 
-  const begin = async (keychain: "given" | "refused" | "locked" | "unsaved", alert = false, googleUpdates = false): Promise<void> => {
+  const begin = async (keychain: "given" | "refused" | "locked" | "unsaved" | "broken", alert = false, googleUpdates = false): Promise<void> => {
     await start({ keepData: true, debuggingPort: false, googleUpdates, keychain, settings: { ArcModTellAboutLoginsInTests: alert } });
     const answer = appSaid(/made-up Keychain: asked for the key, (gave it|answered -\d+)/)?.[1];
     if (answer === undefined || (answer === "gave it") !== (keychain === "given")) throw new Error(`the start says nothing: the made-up Keychain ${answer ?? "wasn't asked for the key"}`);
@@ -171,6 +175,8 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
       const text = await says();
       if (!/wasn't allowed to read them.*Always Allow/.test(text)) return `it says ${text.slice(0, 300)}`;
       if (/"onReturn":"[^"]/.test(text)) return "Return would press a button, and someone may be typing an address when it comes down";
+      const focused = /"focusFirst":"([^"]*)"/.exec(text)?.[1];
+      if (focused !== "Continue") return `with macOS's keyboard navigation on, Space would press ${focused}`;
       if (appSaid(/started without its Keychain key: not allowed \(-25293\)/) === undefined) return "nothing in the log";
       if (!(await visit("see")).startsWith("no login")) return "a page behind it didn't load";
       if (!await press("Continue")) return "it has no Continue button";
@@ -227,8 +233,16 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
       return await shows() === undefined ? undefined : "it's still open, or came back";
     }));
 
+    report(await watch("a Keychain with another problem: ArcMod doesn't promise that the logins are still there", async () => {
+      await restore();
+      await begin("broken", true);
+      if (await waitFor(alertShows, 8) === undefined) return "no alert";
+      const text = await says();
+      return text.includes("couldn't get its key from your Keychain") && !/still there|Always Allow/.test(text) ? undefined : `it says ${text.slice(0, 300)}`;
+    }));
+
     // Chromium deletes a subscription that it can't read, and one that it can't confirm when the site asks for it.
-    const push = { subscribed: false };
+    const unreachable = "the site couldn't subscribe, which needs Google's servers";
     const pushed = await watch("a site's push subscription is there after starts without the key, also if the site asked for it in one", async () => {
       await restore();
       await start({ keepData: true, googleUpdates: true });
@@ -237,8 +251,7 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
       await page.evaluate(`chrome.send('setCategoryPermissionForPattern',['http://127.0.0.1:${site.port}','','notifications','allow',false])`);
       page.close();
       const first = await subscription(45);
-      if (!first.startsWith("https://")) return `the site couldn't subscribe, which needs Google's servers: ${first.slice(0, 200)}`;
-      push.subscribed = true;
+      if (!first.startsWith("https://")) return `${unreachable}: ${first.slice(0, 200)}`;
       const wrong: string[] = [];
       for (const keychain of ["refused", "locked"] as const) {
         await leave();
@@ -252,7 +265,7 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
       }
       return wrong.length === 0 ? undefined : wrong.join("; ");
     });
-    report(push.subscribed ? pushed : { ...pushed, outcome: "untested" });
+    report(pushed.outcome === "wrong" && pushed.detail.startsWith(unreachable) ? { ...pushed, outcome: "untested" } : pushed);
 
     const quiet = { wrong: "not reached" as string | undefined };
     report(await watch("a cookie database from before version 24 waits for a start with the key", async () => {
@@ -270,7 +283,7 @@ export const withoutKeyGroup = ({ clearDataPage }: Tools): Group => ({ name: "wi
     // doesn't get the key for one either.
     const elsewhere = join(scratch, "other-folder");
     const deleting = async (cookies: readonly Cookie[], remove: () => Promise<string | undefined>): Promise<{ readonly before: string; readonly after: string; readonly wrong: string | undefined }> => {
-      restore();
+      await restore();
       writeCookies(24, cookies);
       rmSync(elsewhere, { recursive: true, force: true });
       cpSync(userData, elsewhere, { recursive: true, verbatimSymlinks: true });

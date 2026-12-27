@@ -4,6 +4,7 @@
 
 #import <AppKit/AppKit.h>
 #import <CoreServices/CoreServices.h>
+#import <Security/SecBase.h>
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
@@ -1559,7 +1560,9 @@ static void ArcModTellAboutLogins(NSString *message, NSString *information) {
 		NSAlert *alert = ArcModNewAlert(message, information);
 		alert.alertStyle = NSAlertStyleCritical; // as Arc's
 		[alert addButtonWithTitle:@"Quit ArcMod"].keyEquivalent = @""; // it comes down by itself, maybe while someone types an address
-		[alert addButtonWithTitle:@"Continue"].keyEquivalent = @"\e";
+		NSButton *goOn = [alert addButtonWithTitle:@"Continue"];
+		goOn.keyEquivalent = @"\e";
+		alert.window.initialFirstResponder = goOn; // with macOS's keyboard navigation on, Space presses the button in focus
 		return alert;
 	}, ^(NSModalResponse answer) {
 		if (answer == NSAlertFirstButtonReturn) [NSApp terminate:nil];
@@ -1578,12 +1581,14 @@ static void ArcModWatchKey(void) {
 		told = YES;
 		int error = [note.userInfo[@"error"] intValue]; // 0: there was no key, and a new one couldn't be saved
 		BOOL locked = [note.userInfo[@"locked"] boolValue];
-		ArcModLog(@"started without its Keychain key: %@ (%d)", !error ? @"no key saved" : locked ? @"the Keychain is locked" : @"not allowed", error);
+		BOOL refused = error == errSecAuthFailed || error == errSecUserCanceled;
+		ArcModLog(@"started without its Keychain key: %@ (%d)", !error ? @"no key saved" : locked ? @"the Keychain is locked" : refused ? @"not allowed" : @"the Keychain has a problem", error);
 		if (!(ArcModUsesKeychain() && !ArcModAgentSession().length) && ![NSUserDefaults.standardUserDefaults boolForKey:@"ArcModTellAboutLoginsInTests"]) return;
 		if (!error) ArcModTellAboutLogins(@"ArcMod couldn't save its key in your Keychain", @"Without it, logins from this session won't be kept after you quit. Quit ArcMod, open it again, and enter your Mac's password if macOS asks.");
 		else ArcModTellAboutLogins(@"ArcMod couldn't load your saved logins", locked
 			? @"They're still there, but your Keychain is locked, so you're signed out for now. Quit ArcMod, open it again, and enter your Mac's password when macOS asks."
-			: @"They're still there, but ArcMod wasn't allowed to read them, so you're signed out for now. Quit ArcMod, open it again, and choose Always Allow when macOS asks about \"Arc Safe Storage\".");
+			: refused ? @"They're still there, but ArcMod wasn't allowed to read them, so you're signed out for now. Quit ArcMod, open it again, and choose Always Allow when macOS asks about \"Arc Safe Storage\"."
+			: @"ArcMod couldn't get its key from your Keychain, so you're signed out for now. Quit ArcMod and open it again."); // maybe the key is gone, and the logins with it
 	}];
 }
 
