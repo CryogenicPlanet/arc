@@ -1,10 +1,10 @@
 # Refusing the Keychain question signed you out everywhere
 
-**SEV-1** · Found 2026-12-26 · In v0.3.0, probably earlier too · Fixed in the next version
+**SEV-1** · Found 2026-12-26 · From v0.2.0 to v0.3.0 · Fixed in the next version
 
 When ArcMod starts, macOS may ask whether it can use "Arc Safe Storage". If you clicked Deny, or your Keychain was locked, ArcMod deleted all your cookies. That signed you out of every website, and allowing it the next time didn't bring them back.
 
-Your saved passwords stayed. Tabs and Spaces should have too, because they don't use this key. Developer mode for extensions was switched off, and with it the extensions you had loaded yourself.
+Your saved passwords stayed. Tabs and Spaces should have too, because they don't use this key. Your extensions were removed, both the ones from the store and the ones you had loaded yourself, and developer mode for extensions was switched off. Websites could no longer send you notifications either, until they signed you up again.
 
 It's a SEV-1 because the cookies are gone for good.
 
@@ -38,6 +38,7 @@ It's a SEV-1 because the cookies are gone for good.
 
 - **Running, for v0.4.0:** without the key, your cookies stay where they are. You're signed out while ArcMod runs, and signed in again the next time it gets the key.
 - **Running, for v0.4.0:** the start options no longer make ArcMod lose its key.
+- **Running, for v0.4.0:** extensions and website notifications outlive such a start too. We went through everything else that uses this key. Saved payment cards could lose their number if you used or changed one without the key, so ArcMod doesn't save cards then.
 
 ## Structural fixes
 
@@ -48,11 +49,11 @@ It's a SEV-1 because the cookies are gone for good.
 
 ### Notice it sooner
 
-- **Planned:** these tests become part of the run before every release.
+- **Running, for v0.4.0:** these tests become part of the run before every release, as the group "without the Keychain's key".
 
 ### Find the cause faster
 
-- **Planned:** a line in the log when ArcMod starts without its key.
+- **Running, for v0.4.0:** a line in the log when ArcMod starts without its key.
 
 ### Do less harm
 
@@ -61,15 +62,18 @@ It's a SEV-1 because the cookies are gone for good.
 
 ## Details
 
-**What was measured,** with the engines of v0.3.0 and of the version after it, a throwaway profile and a stand-in for the Keychain:
+**What was measured,** with throwaway profiles and a stand-in for the Keychain. Each time the key was refused, cancelled or locked once, and there again at the next start:
 
-| Start | Cookies | Developer mode | Saved passwords |
-|---|---|---|---|
-| With the key | Kept | Kept | Kept |
-| Refused, cancelled or locked | Deleted | Off | Kept, and filled in again at the next start |
+| Release | Engine | Cookies | Extensions | Developer mode | Saved passwords |
+|---|---|---|---|---|---|
+| v0.1.0 | Arc's own | Kept | Kept | Kept | Kept |
+| v0.2.0 | Arc Engine v0.2.1 | Deleted | Removed | Off | Kept |
+| v0.3.0 | Arc Engine v0.3.0 | Deleted | Removed | Off | Kept |
 
-The key itself is never changed. From the source, Chromium's own home page, startup pages and pinned tabs are reset together with developer mode. Arc keeps its own tabs and Spaces elsewhere. We haven't measured either.
+With Arc's own engine, Arc's warning comes up and only lets you quit. The two older engines ran in today's ArcMod, so this shows what they do to a profile, not what people saw at the time. The releases between v0.2.0 and v0.3.0 weren't run one by one.
 
-**Not measured yet:** v0.2.5 and older, and Arc's own engine. v0.1.0 ran on Arc's engine, where the warning may have come up. The start options can't have done this in v0.1.0, because the code for them came later.
+**Extensions:** one loaded from a folder was tested on all three, one from the store only on v0.3.0. Its files stayed on disk, but Chromium no longer knew it. **Home page:** Chromium's own setting is reset too, measured on v0.3.0. Arc keeps its tabs and Spaces elsewhere.
+
+**Website notifications:** the loss was measured on the test build after v0.3.0, which is built on the same version of Chromium. **Payment cards:** found by reading Chromium's code, not seen happen yet.
 
 **The answer that was always yes:** `isEncryptionAvailable` in `arc/api/arc_browser_application.mm` in Arc Engine.
