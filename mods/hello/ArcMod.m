@@ -2091,9 +2091,14 @@ static void ArcModOpenSettingsPane(void) {
 // Arc's app hands Chromium its arguments through ArcBrowserApplicationConfiguration (the same initializer in
 // Arc's engine and in Arc Engine), so they're added there; that lets ArcMod open like any app (Finder, Dock,
 // Spotlight). tools/run-mod.sh passes the same ones, and a switch that's already there isn't added twice.
+// Chromium drops the spaces around an argument before it reads it, so " --use-mock-keychain" counts too.
+static NSString *ArcModTrimmed(NSString *argument) {
+	return [argument stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" \t\n\v\f\r"]];
+}
+
 // The switch's name, with Chromium's one- or two-dash forms treated alike.
 static NSString *ArcModSwitchName(NSString *argument) {
-	NSString *name = [argument componentsSeparatedByString:@"="].firstObject;
+	NSString *name = [ArcModTrimmed(argument) componentsSeparatedByString:@"="].firstObject;
 	while ([name hasPrefix:@"-"]) name = [name substringFromIndex:1];
 	return name;
 }
@@ -2107,8 +2112,9 @@ static NSArray<NSString *> *ArcModWithLaunchSwitches(NSArray<NSString *> *argv) 
 	NSMutableSet<NSString *> *present = [NSMutableSet new];
 	const BOOL keychain = ArcModUsesKeychain();
 	BOOL switches = YES;
-	for (id argument in argv) {
-		if (![argument isKindOfClass:NSString.class]) continue;
+	for (id given in argv) {
+		if (![given isKindOfClass:NSString.class]) continue;
+		NSString *argument = result.count ? ArcModTrimmed(given) : given;
 		if ([argument isEqualToString:@"--"]) switches = NO;
 		if (switches && result.count && [argument hasPrefix:@"-"]) {
 			NSString *name = ArcModSwitchName(argument);
