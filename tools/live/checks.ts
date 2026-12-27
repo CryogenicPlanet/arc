@@ -945,7 +945,13 @@ const worker = async (): Promise<Page> => {
   // priority of Spotlight's indexing, so on a busy Mac an answer can take several seconds longer (2026-12-22).
   const page = await waitFor(async () => {
     const target = (await targets()).find((candidate) => candidate.type === "service_worker" && candidate.url.includes(String(loaded.id)));
-    return target === undefined ? undefined : await attach(target.webSocketDebuggerUrl, 20_000).catch(() => undefined);
+    const attached = target === undefined ? undefined : await attach(target.webSocketDebuggerUrl, 20_000).catch(() => undefined);
+    if (attached === undefined) return undefined;
+    // A worker that has only just started doesn't have Chromium's functions for extensions yet.
+    const ready = await attached.send("Runtime.evaluate", { expression: "typeof chrome === 'object' && typeof chrome.tabs === 'object'", returnByValue: true });
+    if (isRecord(ready.result) && ready.result.value === true) return attached;
+    attached.close();
+    return undefined;
   }, 8);
   if (page === undefined) throw new Error(`the test extension didn't load: ${JSON.stringify(loaded)}`);
   return page;
