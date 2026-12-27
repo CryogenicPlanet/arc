@@ -8,7 +8,13 @@ static void Check(BOOL ok, NSString *what) {
 	if (!ok) exit(1);
 }
 static NSString *gRaises; // where Arc raises an exception
-static void Raise(NSString *where) { if ([gRaises isEqualToString:where]) [NSException raise:NSInternalInconsistencyException format:@"the test's"]; }
+static BOOL gThrowsText, gRaisesOnce;
+static void Raise(NSString *where) {
+	if (![gRaises isEqualToString:where]) return;
+	if (gRaisesOnce) gRaises = nil;
+	if (gThrowsText) @throw @"no NSException";
+	[NSException raise:NSInternalInconsistencyException format:@"the test's"];
+}
 static void Run(NSTimeInterval seconds) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]]; }
 
 #pragma mark - Stand-in for the engine
@@ -68,6 +74,7 @@ static BOOL gWrongPane; // Arc separates another one than it says
 	Check([[command.evaluatedReceivers id] isEqual:self.id], @"a tab is asked for with itself as the receiver");
 	if (self.stubborn) return;
 	self.window.activeTab = self;
+	Raise(@"selecting");
 	[self.window.selections addObject:self.id];
 	// The window goes to the tab's Space. A favorite is in none.
 	for (FakeSpace *space in self.window.appleScriptSpaces) if ([space.appleScriptTabs containsObject:self]) self.window.activeSpace = space;
@@ -168,6 +175,7 @@ static BOOL gSplits = YES;
 	[self.tab load];
 	FakeTab *with = self.tab.window.activeTab;
 	if (gSplits) self.tab.split = with.split = with.split ?: @"split";
+	if ([gRaises isEqualToString:@"finding a page after the split"]) gRaises = @"finding a page";
 }
 @end
 @interface FakeSeparateTarget : NSObject
@@ -412,6 +420,11 @@ int main(void) {
 		Check([byID[@"pinned"][@"targetId"] isEqual:@"T-pinned"] && [byID[@"pinned"][@"loaded"] isEqual:@YES] && [byID[@"pinned"][@"space"] isEqual:@"S-home"], @"a loaded tab has its target ID");
 		Check([byID[@"other"][@"loaded"] isEqual:@NO] && !byID[@"other"][@"targetId"] && [byID[@"other"][@"space"] isEqual:@"S-work"], @"one that isn't loaded has none");
 		Check([Ask(@"tab.list", @{@"space": @"work"}).result[@"tabs"] count] == 1, @"the tabs of one Space");
+		two.isIncognito = YES;
+		windows = Ask(@"window.list", @{}).result[@"windows"];
+		Check(windows[1][@"incognito"] == (id)kCFBooleanTrue && Ask(@"tab.list", @{@"window": @"W2"}).result[@"incognito"] == (id)kCFBooleanTrue, @"tab.list says that a window is incognito, as window.list does");
+		Check(windows[0][@"incognito"] == (id)kCFBooleanFalse && Ask(@"tab.list", @{}).result[@"incognito"] == (id)kCFBooleanFalse, @"and that an ordinary one isn't");
+		two.isIncognito = NO;
 		FakeTab *odd = AddTab(one, work, @"odd", @"unknown", NO), *lost = AddTab(one, nil, @"lost", @"unknown", NO);
 		byID = ByID(Ask(@"tab.list", @{}).result[@"tabs"], @"tab");
 		Check(byID.count == 5 && [byID[@"odd"][@"place"] isEqual:@"other"] && [byID[@"odd"][@"space"] isEqual:@"S-work"] && !byID[@"lost"], @"a tab in no known place isn't called a favorite");
@@ -685,6 +698,11 @@ int main(void) {
 		dispatch_async(dispatch_get_main_queue(), ^{ gRaises = @"finding a page"; });
 		Check([Ask(@"tab.show", @{@"tab": @"T-little"}).error containsString:@"went wrong"], @"also while it looks for one");
 		gRaises = nil;
+		gThrowsText = YES;
+		dispatch_async(dispatch_get_main_queue(), ^{ gRaises = @"finding a page"; });
+		Check([Ask(@"tab.list", @{@"window": @"W2"}).error containsString:@"went wrong"], @"also if what's thrown is no NSException");
+		gRaises = nil;
+		gThrowsText = NO;
 		two.activeTab = left;
 		gSplits = NO;
 		from(@"finding a page", 0.1);
@@ -694,7 +712,26 @@ int main(void) {
 			gRaises = each[0];
 			Check(Ask(each[1], each[2]).error && two.activeTab == left, [@"the window is back at its tab after an exception in " stringByAppendingString:each[1]]);
 		}
-		gRaises = nil;
+		FakeTab *slow = AddTab(two, two.activeSpace, @"slow", @"unpinned", NO), *mate = two.appleScriptTabs[2];
+		gRaises = @"selecting";
+		Check(Ask(@"tab.load", @{@"tab": @"slow"}).error && two.activeTab == left, @"also if Arc raises it after it has gone to the other tab");
+		mate.split = right.split = nil;
+		gRaises = @"finding a page after the split";
+		gRaisesOnce = YES;
+		Check([Ask(@"tab.split", @{@"tab": right.id, @"with": mate.id}).error containsString:@"went wrong"] && right.split && two.activeTab == left, @"and if it comes with the first look after the split");
+		mate.split = right.split = nil;
+		slow.pageless = YES;
+		slow.page = nil;
+		for (NSNumber *once in @[@YES, @NO]) {
+			two.activeTab = left;
+			gRaisesOnce = once.boolValue;
+			from(@"finding a page", 0.1);
+			Check([Ask(@"tab.show", @{@"tab": @"slow"}).error containsString:@"went wrong"], once.boolValue ? @"tab.show doesn't call an exception a success" : @"nor leaves its caller waiting if they keep coming");
+			gRaises = nil;
+		}
+		gRaisesOnce = NO;
+		[two.appleScriptTabs removeObject:slow];
+		[two.activeSpace.appleScriptTabs removeObject:slow];
 
 		// A window that closes meanwhile.
 		FakeWindow *brief = AddWindow(@"W-brief");
@@ -725,7 +762,10 @@ int main(void) {
 		Check(!gSent.count, @"no events without a listener");
 		one.activeSpace = home;
 		one.activeTab = other;
+		gRaises = @"looking for changes";
 		gWanted(YES);
+		Check(gLooking != nil, @"an exception in the first look for events doesn't keep them off");
+		gRaises = nil;
 		Run(0.7);
 		Check(!gSent.count, @"how it was isn't news");
 		gRaises = @"looking for changes";
@@ -760,6 +800,11 @@ int main(void) {
 		two.sidebar = NO;
 		Run(0.7);
 		Check(!gSent.count && !gLooking, @"nothing runs after the last listener left");
+		gWanted(YES);
+		two.sidebar = YES;
+		Run(0.7);
+		Check([Sent() isEqual:@[@"sidebar.shown"]], @"a change is told even right after someone started listening");
+		gWanted(NO);
 	}
 	return 0;
 }

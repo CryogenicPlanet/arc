@@ -124,10 +124,10 @@ static Tab TabWithID(NSArray<Tab> *tabs, NSString *item) {
 static void Guarded(ArcModReply reply, dispatch_block_t step) {
 	@try {
 		step();
-	} @catch (NSException *exception) {
-		NSLog(@"ArcMod: an action raised %@", exception.name);
+	} @catch (id thrown) { // any object can be thrown, not only an NSException
+		NSLog(@"ArcMod: an action raised %@", [thrown isKindOfClass:NSException.class] ? ((NSException *)thrown).name : NSStringFromClass([thrown class]));
 		// Answering looks at Arc again, for the events.
-		@try { reply(nil, @"Something went wrong in Arc. The action may be half done."); } @catch (__unused NSException *again) {}
+		@try { reply(nil, @"Something went wrong in Arc. The action may be half done."); } @catch (__unused id again) {}
 	}
 }
 
@@ -215,7 +215,8 @@ static void AnswerBefore(NSTimeInterval end, NSString *in, BOOL (^done)(Window w
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kLook * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ Guarded(reply, ^{ AnswerBefore(end, in, done, result, otherwise, reply); }); });
 }
 static void AnswerOnce(NSString *in, BOOL (^done)(Window window), NSDictionary *(^result)(void), NSString *otherwise, ArcModReply reply) {
-	AnswerBefore(NSProcessInfo.processInfo.systemUptime + kPatience, in, done, result, otherwise, reply);
+	// Also the first look: `reply` may still have to go back to the tab shown before.
+	Guarded(reply, ^{ AnswerBefore(NSProcessInfo.processInfo.systemUptime + kPatience, in, done, result, otherwise, reply); });
 }
 
 // To one window's own controller, without making the window key.
@@ -344,7 +345,7 @@ static void ListTabs(Arguments *arguments, ArcModWanted wanted, ArcModReply repl
 	OverTurns(found, 0, reply, ^BOOL(NSArray *one) {
 		[described addObject:TabNote(one.firstObject, one.count > 1 ? one[1] : nil, ArcModWindowOf(window))];
 		return wanted();
-	}, ^{ if (described.count == found.count) reply(@{@"window": Text(window.id), @"tabs": described}, nil); });
+	}, ^{ if (described.count == found.count) reply(@{@"window": Text(window.id), @"incognito": @(window.isIncognito), @"tabs": described}, nil); });
 }
 
 static void ShowTab(Arguments *arguments, ArcModWanted wanted, ArcModReply reply) {
@@ -362,9 +363,10 @@ static void ShowTab(Arguments *arguments, ArcModWanted wanted, ArcModReply reply
 			if (open) return reply(nil, open);
 			[tab select:CommandFor(tab)];
 		}
+		NSString *late = @"Arc didn't show that tab.";
 		// Arc selects it at once and puts up its page in a later turn. An item that isn't a web page never gets one.
-		AnswerOnce(in, ^BOOL(Window now) { return selected(now) && ArcModPageIsShown(ArcModPageOf(tab), shown); }, result, @"Arc didn't show that tab.", ^(NSDictionary *note, NSString *failure) {
-			if (failure && selected(WindowWithID(in))) reply(result(), nil);
+		AnswerOnce(in, ^BOOL(Window now) { return selected(now) && ArcModPageIsShown(ArcModPageOf(tab), shown); }, result, late, ^(NSDictionary *note, NSString *failure) {
+			if (failure == late && selected(WindowWithID(in))) reply(result(), nil);
 			else reply(note, failure);
 		});
 	});
@@ -460,8 +462,8 @@ static NSString *Visit(Window window, Tab tab, dispatch_block_t then) {
 	BOOL away = ![ShownTab(window).id isEqualToString:tab.id];
 	NSString *playing = away ? Playing(window) : nil;
 	if (playing) return playing;
-	if (away) [tab select:CommandFor(tab)];
 	@try {
+		if (away) [tab select:CommandFor(tab)];
 		if (then) then();
 	} @finally {
 		if (away) back();
@@ -740,6 +742,7 @@ static void Look(void) {
 	if (!gLooking) return;
 	NSArray<NSDictionary *> *before = gSeen, *now = Snapshot();
 	gSeen = now;
+	if (!before) return; // the first look
 	NSDictionary *old = ByID(before, @"window"), *new = ByID(now, @"window");
 	for (NSDictionary *window in before) if (!new[window[@"window"]]) Tell(@"window.closed", window, nil);
 	for (NSDictionary *window in now) {
@@ -773,10 +776,11 @@ static void WantEvents(BOOL wanted) {
 	gLooking = nil;
 	gSeen = nil;
 	if (!wanted) return;
-	gSeen = Snapshot();
-	gLooking = [NSTimer timerWithTimeInterval:kEventsEvery repeats:YES block:^(__unused NSTimer *timer) { Guarded(^(__unused NSDictionary *result, __unused NSString *error) {}, ^{ Look(); }); }];
+	dispatch_block_t look = ^{ Guarded(^(__unused NSDictionary *result, __unused NSString *error) {}, ^{ Look(); }); };
+	gLooking = [NSTimer timerWithTimeInterval:kEventsEvery repeats:YES block:^(__unused NSTimer *timer) { look(); }];
 	gLooking.tolerance = kEventsEvery / 5;
 	[NSRunLoop.mainRunLoop addTimer:gLooking forMode:NSRunLoopCommonModes];
+	look();
 }
 
 NSString *ArcModInstallBrowserActions(void (*openSettings)(void), BOOL (*settingsShown)(void)) {

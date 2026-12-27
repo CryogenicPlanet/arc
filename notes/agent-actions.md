@@ -15,6 +15,7 @@ does find the page, in the same call: it reads `evaluatedReceivers` and `evaluat
 - Right page for: on screen, in the background, pinned, in a folder, favorite, both panes of a split view, incognito, and one tab in two windows (a page each).
 - A tab that isn't loaded gives nothing and stays that way.
 - No script ran, and the pages saw no event, DOM change, error or new global.
+- `tab.list` says whether its window is incognito, from the same property as `window.list`. Without a window it lists the front one, which can be an incognito one.
 - About a millisecond a tab. All of 306 tabs at once held the main thread for 268 ms, so `tab.list` does 25 a turn.
 - Neither ArcMod's "Let apps run JavaScript in tabs" nor `isJavaScriptFromAppleEventsAllowed` is asked on this path.
 
@@ -88,7 +89,8 @@ So the limit is on ArcMod's own share: less than 50 ms on top of what Arc needs 
 ## What plays in the tab shown
 
 `tab.load`, `tab.pin` and `tab.unpin` select another tab and come back in the same turn. Nothing is drawn, but Arc brings up what it shows when the user leaves a tab that plays with sound, and doesn't take
-it away again: a picture-in-picture window for a video from a file, its player at the bottom of the sidebar for a live stream or audio. Nothing comes up for paused or muted media.
+it away again: a picture-in-picture window for a video from a file, its player at the bottom of the sidebar for a live stream or audio. Nothing comes up for paused media. Muted media
+bring up nothing either, except a live stream that has a sound track: it brings up the player.
 
 Coming back later instead (pictures of the window, about 100 a second):
 
@@ -101,9 +103,10 @@ Coming back later instead (pictures of the window, about 100 a second):
 | 100 ms | yes | gone | stays | gone |
 
 No way was found to load a tab without selecting it. So these three refuse while a tab on the screen, or the other pane of its split view, plays with sound. `ArcModPagePlays` asks the page's media session for
-its players, which leaves out muted ones, and takes playback rate 0 as paused. The engine has no rate for a live stream or for several players at once, so a paused one of those counts as playing.
+its players that can make sound. That leaves out muted files and muted streams without sound, but has a muted stream that has a sound track. If there are any, the engine's `arcmodMediaIsPlaying` on `ArcWebContents` says
+whether one plays. An engine without it only has a playback rate, and 0 counts as paused there. It has none for a live stream or for several players at once, so ArcMod takes those as playing.
 
-What Arc brings up when the user leaves such a tab, and what ArcMod does, agree in these cases too:
+What Arc brings up when the user leaves such a tab, and what ArcMod does, agree in these cases (engine 2726d590):
 
 | In the tab shown | Arc brings up | `tab.load` |
 |---|---|---|
@@ -111,10 +114,10 @@ What Arc brings up when the user leaves such a tab, and what ArcMod does, agree 
 | a file muted after it began | player | refused |
 | a sounding stream beside a muted one, a silent picture or a paused file | player or picture in picture | refused |
 | two sounding streams | player | refused |
+| a muted stream that has a sound track | player | refused |
 | a stream with sound only, or Web Audio | nothing | loads |
-
-**Known gap:** the rate is also 0 while a video buffers or seeks, so ArcMod takes it as paused then, and Arc's player may come up. Agreed with the engine side: a read-only `arcmodMediaIsPlaying` on
-`ArcWebContents`, from the media session's own state, in a later commit there.
+| a muted file, a muted stream without sound, a paused file or stream | nothing | loads |
+| a video that waits for more data | player | refused (loads with an engine without `arcmodMediaIsPlaying`) |
 
 ## The saved sidebar
 
@@ -123,8 +126,8 @@ restart every tab had the same place and Space.
 
 ## Exceptions
 
-Chromium runs the main thread's later turns, so an Objective-C exception there ends the browser. The engine catches those of the turn it calls an action in; `Guarded` catches those of every later turn and
-answers with an error. `Visit` and `tab.split` go back to the user's tab even then.
+Chromium runs the main thread's later turns, so an Objective-C exception there ends the browser. The engine catches those of the turn it calls an action in; `Guarded` catches those of every later turn, also
+objects that aren't an `NSException`, and answers with an error. `Visit` and `tab.split` go back to the user's tab even then.
 
 A window the user closes during an action stays in Arc's list until the action lets go of it, at most 4 seconds. The action answers with an error.
 

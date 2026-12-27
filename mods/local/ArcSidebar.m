@@ -76,7 +76,12 @@ ArcModShown ArcModPagePlays(id page) {
 	if (!types || strcmp(method_getTypeEncoding(types), "@24@0:8^@16") != 0) return ArcModShownUnknown;
 	// Every player that can make sound, also a paused one. Nil, with an error, for a page that never had any.
 	if (![((NSIndexSet *(*)(id, SEL, NSError **))objc_msgSend)(session, list, NULL) count]) return ArcModShownNo;
-	// The engine only has a position if there's one player, and none for a live stream. Without one, take it as playing.
+	SEL playing = NSSelectorFromString(@"arcmodMediaIsPlaying");
+	Method says = class_getInstanceMethod([page class], playing);
+	NSNumber *plays = says && strcmp(method_getTypeEncoding(says), "@16@0:8") == 0 ? ((id (*)(id, SEL))objc_msgSend)(page, playing) : nil;
+	if (plays) return plays.boolValue ? ArcModShownYes : ArcModShownNo;
+	// An older engine only has a position, whose rate is also 0 while a player waits for data. It has none for a live stream or several players.
+	// Without one, take it as playing.
 	id position = [session respondsToSelector:where] ? ((id (*)(id, SEL))objc_msgSend)(session, where) : nil;
 	return [position respondsToSelector:rate] && ((double (*)(id, SEL))objc_msgSend)(position, rate) == 0 ? ArcModShownNo : ArcModShownYes;
 }

@@ -8,7 +8,7 @@ import { startAgent, type TestAgent } from "../arcmod-fixture";
 import { connect } from "../browser-connection";
 import { isWholeScript } from "../tab-proxy-server";
 import type { Json as Message } from "../tab-proxy";
-import { app, addSpace, appSaid, arcsOwnEngine, attach, browserPage, bundleId, chromeWindows, closeTab, downloads, endColorPickers, engineId, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, scratch, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
+import { app, addCopies, addSpace, addSpaceOfSameProfile, appSaid, arcsOwnEngine, attach, browserPage, bundleId, chromeWindows, closeTab, downloads, endColorPickers, engineId, isRecord, isVisible, openFromOutside, openTab, output, overrideFlags, pinEverywhere, pixels, placeTabs, port, probe, quit, scratch, shows, start, stop, targets, tell, useProfile, userData, waitFor, watch, windows, type MenuItem, type Page, type Target } from "./harness";
 import { callbackGroups } from "./callback-checks";
 import { devToolsGroups } from "./devtools-checks";
 import { engineGroups } from "./engine-checks";
@@ -2979,8 +2979,8 @@ const sizeOfPicture = (path: string): string => {
 
 // The app as the everyday ArcMod runs, with your tab on screen. A connection of the test's own, allowed like the others,
 // says which tabs there really are.
-const behindYourTab = async (yours: string) => {
-  const [portNumber, path] = await startWithRemoteDebugging() ?? [];
+const behindYourTab = async (yours: string, prepare?: () => Promise<void>) => {
+  const [portNumber, path] = await startWithRemoteDebugging(prepare) ?? [];
   await tell(`tell front window to make new tab with properties {URL:"${yours}"}`);
   const connecting = attach(`ws://127.0.0.1:${portNumber}${path}`);
   const refused = await answerRemoteDebugging("Allow");
@@ -4205,6 +4205,410 @@ const arcmodCommand: Group = { name: "arcmod command", run: async (site, report)
   await start();
 } };
 
+// What the sidebar's file has: each item's children, and what doesn't fit together. Only while the app isn't running.
+const savedSidebar = (): { readonly children: ReadonlyMap<string, readonly string[]>; readonly wrong: string | undefined } => {
+  const [children, wrong] = [new Map<string, readonly string[]>(), new Set<string>()];
+  const walk = (value: unknown): void => {
+    if (!Array.isArray(value)) { if (isRecord(value)) Object.values(value).forEach(walk); return; }
+    const items = value.filter(isRecord).filter((item) => Array.isArray(item.childrenIds));
+    const parents = new Map(items.map((item) => [String(item.id), item.parentID]));
+    const placed = items.flatMap((item) => (item.childrenIds as readonly unknown[]).map((child) => [String(child), String(item.id)] as const));
+    for (const [child, parent] of placed) if (parents.get(child) !== parent) wrong.add(`${child} is in ${parent}, but says ${String(parents.get(child))}`);
+    if (new Set(placed.map(([child]) => child)).size !== placed.length) wrong.add("an item is in two places");
+    for (const item of items) children.set(String(item.id), (item.childrenIds as readonly unknown[]).map(String));
+    value.forEach(walk);
+  };
+  walk(JSON.parse(readFileSync(join(userData, "..", "StorableSidebar.json"), "utf8")));
+  if (children.size < 5) wrong.add(`only ${children.size} items were read`);
+  return { children, wrong: wrong.size === 0 ? undefined : [...wrong].slice(0, 4).join("; ") };
+};
+// Each browser window's command bar, by the window's number.
+type CommandBar = { readonly number: number; readonly open: boolean; readonly text: string };
+const commandBars = async (text?: string): Promise<readonly CommandBar[]> => {
+  const bars = (await probe({ do: "commandBars", ...(text === undefined ? {} : { text }) }))?.bars;
+  if (!Array.isArray(bars)) throw new Error("the command bars can't be read");
+  return bars.filter(isRecord).map((bar) => ({ number: Number(bar.number), open: bar.open === true || bar.open === 1, text: String(bar.text) }));
+};
+// Opens a window's command bar over its tab and types in it. Returns what's wrong.
+const typeInCommandBar = async (number: number, text: string): Promise<string | undefined> => {
+  await probe({ do: "send", window: "Arc.BrowserWindow", number, command: "newWindowForTab:" });
+  if (await waitFor(async () => (await commandBars()).find((bar) => bar.number === number)?.open === true ? true : undefined, 5) === undefined) return "the command bar didn't open";
+  await commandBars(text);
+  await Bun.sleep(500);
+  return await commandBarHas(number, text);
+};
+const commandBarHas = async (number: number, text: string): Promise<string | undefined> => {
+  const bar = (await commandBars()).find((one) => one.number === number);
+  return bar?.open !== true ? "the command bar closed" : bar.text === text ? undefined : `the command bar has "${bar.text}" instead of "${text}"`;
+};
+// Presses Remove beside an agent in ArcMod's settings. Returns what's wrong.
+const removeAgent = async (name: string): Promise<string | undefined> => {
+  const press = async (control: string): Promise<true | undefined> => { const answer = (await probe({ do: "pressControl", window: "Settings.", name: control }))?.pressed; return answer === true || answer === 1 ? true : undefined; };
+  await probe({ do: "press", item: "Arc > Settings…" });
+  if (await waitFor(async () => await press("ArcMod"), 6) === undefined) return "there is no ArcMod tab in Settings";
+  return await waitFor(async () => await press(`Remove ${name}`), 6) === undefined ? "there is no Remove button" : undefined;
+};
+// Plays a tone from a recording, over and over, as a music site does.
+const playsTone = `(async()=>{const n=64000,b=new DataView(new ArrayBuffer(44+n*2)),t=(o,s)=>{for(let i=0;i<s.length;i++)b.setUint8(o+i,s.charCodeAt(i))};
+t(0,'RIFF');b.setUint32(4,36+n*2,true);t(8,'WAVEfmt ');b.setUint32(16,16,true);b.setUint16(20,1,true);b.setUint16(22,1,true);b.setUint32(24,8000,true);b.setUint32(28,16000,true);b.setUint16(32,2,true);b.setUint16(34,16,true);t(36,'data');b.setUint32(40,n*2,true);
+for(let i=0;i<n;i++)b.setInt16(44+i*2,Math.sin(i*.35)*1500,true);window.tune=new Audio(URL.createObjectURL(new Blob([b.buffer],{type:'audio/wav'})));tune.loop=true;await tune.play()})()`;
+
+// What an allowed agent does with ArcMod itself, and what it must leave alone. The agent uses the command, over a connection that was asked about.
+const arcmodActions: Group = { name: "arcmod action", run: async (site, report) => {
+  const folder = join(tmpdir(), "arcmod-live-actions");
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(join(folder, "known"), { recursive: true });
+  const at = (mark: string): string => `${site.url}/form?at=${mark}&`;
+  const command = [join(app, "Contents/Helpers/arcmod")];
+  // All of these pages have the same title. "Second" has the first Space's profile, and "Work" another one.
+  const { observer, pages, disturbed } = await behindYourTab(`${site.url}/color/20c040?yours`, async () => {
+    await placeTabs({ favorite: at("favorite"), pinned: at("pinned"), folder: at("folder"), others: at("others") });
+    for (const mark of ["left", "right", "third", "far"]) (await openTab(at(mark))).close();
+    await probe({ do: "makeProfile", name: "Testing" });
+    const profile = await waitFor(async () => { const made = (await probe({ do: "makeProfile" }))?.folder; return typeof made === "string" && made !== "" ? made : undefined; }, 15);
+    if (profile === undefined || !await quit()) throw new Error("the test couldn't make a profile");
+    addSpaceOfSameProfile("Second");
+    addSpace(profile);
+    await start({ keepData: true });
+  });
+  const agent = startAgent(folder, command);
+  const lists = async (text: string): Promise<readonly string[]> => {
+    const answer = await probe({ do: "script", source: `tell application id "${bundleId}" to ${text}` }, 8);
+    if (!Array.isArray(answer?.list) || answer.error !== "") throw new Error(`Arc answered ${JSON.stringify(answer)} to ${text}`);
+    return answer.list.map(String);
+  };
+  const one = async (text: string): Promise<string> => { const said = await tell(text); if (said === "") throw new Error(`Arc has no answer to ${text}`); return said; };
+  const idOf = async (mark: string): Promise<string> => await one(`tell front window to get id of (first tab whose URL contains "${mark}")`);
+  const shown = async (): Promise<string> => `${await one("get id of active space of front window")} ${await one("get id of active tab of front window")}`;
+  // Every tab with its place, and which Space has which tabs. As Arc says it, not ArcMod.
+  const placed = async (): Promise<string> => {
+    const spaces = await lists("get title of every space of front window");
+    const inSpaces: string[] = [];
+    for (const index of spaces.keys()) inSpaces.push((await lists(`get id of every tab of space ${index + 1} of front window`)).join(" "));
+    const [ids, locations] = [await lists("get id of every tab of front window"), await lists("get location of every tab of front window")];
+    // In no order of the sidebar's: it changes with a restart.
+    return JSON.stringify([spaces, inSpaces, ids.map((id, index) => `${id} ${locations[index]}`).toSorted()]);
+  };
+  // The command's name for a tab, such as u4. An unloaded one has a name too.
+  const nameOf = async (mark: string): Promise<string> => {
+    const { said } = await agent.run(["action", "tab.list"]);
+    const line = said.split("\n").find((text) => text.startsWith("{") && text.includes(mark));
+    const row: unknown = line === undefined ? undefined : JSON.parse(line);
+    if (!isRecord(row) || typeof row.tab !== "string") throw new Error(`tab.list doesn't have ${mark}: ${said.slice(0, 500)}`);
+    return row.tab;
+  };
+  const did = async (...words: readonly string[]): Promise<string | undefined> => { const { code, said } = await agent.run(["action", ...words]); return code === 0 ? undefined : `${words.join(" ")} answered ${said.slice(0, 300)}`; };
+  const refused = async (reason: string, ...words: readonly string[]): Promise<string | undefined> => { const { code, said } = await agent.run(["action", ...words]); return code !== 0 && said.includes(reason) ? undefined : `${words.join(" ")} should be refused because of "${reason}". It answered ${said.slice(0, 300)}`; };
+  // The first thing that's wrong. The later steps don't run then.
+  const inTurn = async (...steps: readonly (() => Promise<string | undefined>)[]): Promise<string | undefined> => { for (const step of steps) { const wrong = await step(); if (wrong !== undefined) return wrong; } return undefined; };
+  const same = async (what: string, before: string, now: () => Promise<string>): Promise<string | undefined> => { await Bun.sleep(1000); const after = await now(); return after === before ? undefined : `${what} changed from ${before.slice(0, 700)} to ${after.slice(0, 700)}`; };
+  const player = async (): Promise<string | undefined> => { const views = (await probe({ do: "views", match: "MediaControlsView" }))?.views; return Array.isArray(views) && views.length === 0 ? undefined : "Arc's player came up in the sidebar"; };
+
+  report(await watch("arcmod action: one question, and then ArcMod says what it can do", async () => {
+    const listing = agent.run(["action"]);
+    const wrong = await answerRemoteDebugging("Allow");
+    if (wrong !== undefined) return wrong;
+    const { code, said } = await listing;
+    return code === 0 && said.includes("tab.load <tab>") && said.includes("tab.shown") ? await disturbed() : `action answered ${said.slice(0, 400)}`;
+  }));
+  report(await watch("arcmod action: loading and pinning tabs leaves your Space and your tab on screen, also with a favorite there", async () => {
+    const [far, folded] = [await nameOf("at=far&"), await nameOf("at=folder&")];
+    const [farID, second] = [await idOf("at=far&"), async (): Promise<readonly string[]> => await lists('get id of every tab of (first space of front window whose title is "Second")')];
+    const moved = await did("tab.move", far, "--space", "Second");
+    if (moved !== undefined || !(await second()).includes(farID)) return moved ?? "tab.move did nothing";
+    // Arc says where the tab went, as after its own "Move to".
+    await waitFor(async () => (await windows()).some((window) => window.class.includes("ToastWindow")) ? undefined : true, 15);
+    const wrong = await disturbed();
+    if (wrong !== undefined) return wrong;
+    await selectTab(await idOf("at=favorite&"));
+    await Bun.sleep(1500);
+    const before = await shown();
+    const where = async (): Promise<string> => await one(`tell front window to get location of (first tab whose id is "${farID}")`);
+    return await inTurn(async () => await did("tab.load", folded), async () => await same("what's on screen", before, shown), async () => (await pages()).some(({ url }) => url.includes("at=folder&")) ? undefined : "tab.load loaded nothing",
+      async () => await did("tab.pin", far), async () => await where() === "pinned" ? undefined : "tab.pin pinned nothing", async () => await same("what's on screen", before, shown),
+      async () => await did("tab.unpin", far), async () => await same("what's on screen", before, shown), async () => { await selectTab(await idOf("?yours")); await Bun.sleep(1000); return await disturbed(); });
+  }));
+  report(await watch("arcmod action: what you're typing in the command bar stays, and so does the bar", async () => {
+    const [cold, third, right, yours] = [await nameOf("at=pinned&"), await nameOf("at=third&"), await nameOf("at=right&"), await nameOf("?yours")];
+    const [view, places, words] = [await shown(), await placed(), "half a question"];
+    const window = (await commandBars())[0]?.number ?? 0;
+    const open = async (): Promise<string | undefined> => await commandBarHas(window, words);
+    const notReady = await typeInCommandBar(window, words);
+    if (notReady !== undefined) return `before the agent did anything, ${notReady}`;
+    for (const action of [["tab.load", cold], ["tab.show", third], ["space.show", "--space", "Second"], ["tab.pin", third], ["tab.move", third, "--space", "Second"], ["tab.split", third, "--with", right], ["tab.close", yours]]) {
+      const wrong = await refused("command bar", ...action);
+      await Bun.sleep(500);
+      const lost = await open();
+      if (lost !== undefined || wrong !== undefined) return lost === undefined ? wrong : `after ${action.join(" ")}, ${lost}`;
+    }
+    const changed = await same("what's on screen", view, shown) ?? await same("the sidebar", places, placed);
+    // Selecting another tab closes it.
+    for (const mark of ["at=third&", "?yours"]) { await selectTab(await idOf(mark)); await Bun.sleep(1000); }
+    return changed ?? await disturbed();
+  }));
+  report(await watch("arcmod action: a tab that plays goes on playing, without Arc's player or a window for it", async () => {
+    const [cold, third, targetId] = [await nameOf("at=pinned&"), await nameOf("at=third&"), (await pages()).find(({ url }) => url.endsWith("?yours"))?.id ?? ""];
+    const { sessionId } = await observer.send("Target.attachToTarget", { targetId, flatten: true });
+    const run = async (expression: string): Promise<unknown> => { const { result } = await observer.send("Runtime.evaluate", { expression, userGesture: true, awaitPromise: true, returnByValue: true }, String(sessionId)); return isRecord(result) ? result.value : undefined; };
+    const plays = async (): Promise<string | undefined> => {
+      const from = Number(await run("tune.currentTime"));
+      await Bun.sleep(700);
+      return await run("!tune.paused") === true && Number(await run("tune.currentTime")) !== from && (await probe({ do: "audio", page: "?yours" }))?.audible === true ? undefined : "the sound stopped";
+    };
+    await run(playsTone);
+    if (await waitFor(async () => await plays() === undefined ? true : undefined, 8) === undefined) return "the page never made a sound, so this proves nothing";
+    const quiet = async (): Promise<string | undefined> => { await Bun.sleep(1500); return await player() ?? await disturbed(); };
+    const wrong = await inTurn(async () => await refused("playing something", "tab.load", cold), async () => await refused("playing something", "tab.pin", third), plays, quiet);
+    // Paused, there's nothing to interrupt.
+    await run("tune.pause()");
+    await Bun.sleep(1500);
+    const later = wrong ?? await inTurn(async () => await did("tab.load", cold), quiet);
+    await observer.send("Target.detachFromTarget", { sessionId: String(sessionId) });
+    return later;
+  }));
+  report(await watch("arcmod action: a favorite or a pinned tab can't be closed", async () => {
+    const before = await placed();
+    return await inTurn(...["favorite", "pinned", "folder"].map((mark) => async () => await refused("remove it from the sidebar", "tab.close", await nameOf(`at=${mark}&`))), async () => await same("the sidebar", before, placed), disturbed);
+  }));
+  report(await watch("arcmod action: a tab doesn't go to another profile, and Arc doesn't ask you about it", async () => {
+    const before = await placed();
+    return await inTurn(async () => await refused("another profile", "tab.move", await nameOf("at=third&"), "--space", "Work"), async () => await same("the sidebar", before, placed), disturbed);
+  }));
+  report(await watch("arcmod action: the right one of three tabs leaves a split view, and the saved sidebar is the same after a restart", async () => {
+    const [left, right, third] = [await nameOf("at=left&"), await nameOf("at=right&"), await nameOf("at=third&")];
+    const [leftID, rightID, thirdID] = [await idOf("at=left&"), await idOf("at=right&"), await idOf("at=third&")];
+    const wrong = await inTurn(async () => await did("tab.split", right, "--with", left), async () => { await Bun.sleep(1000); return await did("tab.split", third, "--with", left); }, async () => {
+      await Bun.sleep(1000);
+      // Arc's menu for the split view shortens this one, and the other two have the same title.
+      const targetId = (await pages()).find(({ url }) => url.includes("at=left&"))?.id ?? "";
+      const { sessionId } = await observer.send("Target.attachToTarget", { targetId, flatten: true });
+      await observer.send("Runtime.evaluate", { expression: "document.title='A title that is so long that no menu would show it from one end to the other, because it goes on and on'" }, String(sessionId));
+      await observer.send("Target.detachFromTarget", { sessionId: String(sessionId) });
+      await selectTab(await idOf("?yours"));
+      await Bun.sleep(1000);
+      return await did("tab.unsplit", right);
+    }, async () => { await Bun.sleep(1000); return await disturbed(); });
+    if (wrong !== undefined) return wrong;
+    const before = await placed();
+    if (!await quit()) return "ArcMod didn't quit";
+    const saved = savedSidebar();
+    const together = [...saved.children.values()].find((children) => children.includes(leftID) && children.includes(thirdID));
+    await start({ keepData: true });
+    if (saved.wrong !== undefined) return `the saved sidebar doesn't fit together: ${saved.wrong}`;
+    if (together?.length !== 2 || together.includes(rightID)) return `the split view has ${JSON.stringify(together)}, and should have ${leftID} and ${thirdID}`;
+    return await same("the sidebar", before, placed);
+  }));
+  agent.child.kill("SIGKILL");
+  observer.close();
+
+  // Only Always Allow has a Remove.
+  await startWithRemoteDebugging(async () => { await start({ keepData: true }); });
+  const known = startAgent(join(folder, "known"), command);
+  report(await watch("arcmod action: Remove in Settings ends the agent's access", async () => {
+    const listing = known.run(["action", "window.list"]);
+    const says = await waitFor(questionSays, 8);
+    if (says?.includes(`"Always Allow arcmod"`) !== true) return `the question has no button "Always Allow arcmod": ${says?.slice(0, 900) ?? "there was no question"}`;
+    const wrong = await answerRemoteDebugging("Always Allow arcmod");
+    if (wrong !== undefined) return wrong;
+    const listed = await listing;
+    if (listed.code !== 0 || !listed.said.includes('"Second"')) return `window.list answered ${listed.said.slice(0, 400)}`;
+    // After a start no tab is shown.
+    const space = async (): Promise<string> => await one("get id of active space of front window");
+    const before = await space();
+    const waiting = known.run(["wait", "--event", "space.shown", "--for", "30s"]);
+    await Bun.sleep(1500);
+    const removed = await removeAgent("arcmod");
+    if (removed !== undefined) return removed;
+    const ended = await Promise.race([waiting, Bun.sleep(8000).then(() => undefined)]);
+    if (ended === undefined || ended.code === 0) return `it was still connected 8 seconds after Remove: ${ended?.said.slice(0, 300) ?? "no answer"}`;
+    const next = known.run(["action", "space.show", "--space", "Second"]);
+    const asked = await answerRemoteDebugging("Cancel");
+    if (asked !== undefined) return `the next action: ${asked}`;
+    const { code, said } = await next;
+    return code === 0 ? `the next action answered ${said.slice(0, 300)}` : await same("the Space", before, space);
+  }));
+  known.child.kill("SIGKILL");
+  await start();
+} };
+
+// The same actions with several windows, a split view that plays, and three hundred tabs. Asked for in the protocol, which also gives target IDs.
+const arcmodActionsAround: Group = { name: "arcmod action around you", run: async (site, report) => {
+  const at = (mark: string): string => `${site.url}/form?at=${mark}&`;
+  const { observer, pages } = await behindYourTab(`${site.url}/color/20c040?yours`, async () => {
+    await start();
+    for (const mark of ["left", "right", "third"]) (await openTab(at(mark))).close();
+    await Bun.sleep(1000);
+    if (!await quit()) throw new Error("ArcMod didn't quit");
+    addCopies("third", 300);
+    await start({ keepData: true });
+  });
+  const ask = async (name: string, given: Record<string, string> = {}): Promise<{ readonly result: Record<string, unknown>; readonly error: string | undefined }> => {
+    const reply = await observer.send("ArcMod.call", { name, arguments: given });
+    if (isRecord(reply.result)) return { result: reply.result, error: undefined };
+    return { result: {}, error: isRecord(reply.error) ? String(reply.error.message) : JSON.stringify(reply) };
+  };
+  const did = async (name: string, given: Record<string, string> = {}): Promise<Record<string, unknown>> => { const { result, error } = await ask(name, given); if (error !== undefined) throw new Error(`${name} answered ${error}`); return result; };
+  const refused = async (reason: string, name: string, given: Record<string, string>): Promise<string | undefined> => { const { error } = await ask(name, given); return error?.includes(reason) === true ? undefined : `${name} should be refused because of "${reason}". It answered ${error ?? "that it did it"}`; };
+  type Row = { readonly tab: string; readonly url: string; readonly loaded: boolean; readonly shown: boolean; readonly targetId: string | undefined };
+  const rows = async (given: Record<string, string> = {}): Promise<readonly Row[]> => {
+    const { tabs } = await did("tab.list", given);
+    return (Array.isArray(tabs) ? tabs : []).filter(isRecord).map((tab) => ({ tab: String(tab.tab), url: String(tab.url), loaded: tab.loaded === true, shown: tab.shown === true, targetId: typeof tab.targetId === "string" ? tab.targetId : undefined }));
+  };
+  const row = async (mark: string, given: Record<string, string> = {}): Promise<Row> => { const found = (await rows(given)).find(({ url }) => url.includes(mark)); if (found === undefined) throw new Error(`tab.list doesn't have ${mark}`); return found; };
+  const [yours, left, right, third] = [await row("?yours"), await row("at=left&"), await row("at=right&"), await row("at=third&")];
+  const numbers = async (): Promise<readonly number[]> => (await commandBars()).map(({ number }) => number);
+  const { windows: listed } = await did("window.list");
+  const first = Array.isArray(listed) && isRecord(listed[0]) ? String(listed[0].window) : "";
+  const [firstNumber = 0] = await numbers();
+  // Another window that shows this tab, and how to close it.
+  const another = async (tab: string): Promise<{ readonly window: string; readonly number: number; readonly close: () => Promise<void> }> => {
+    const window = String((await did("window.new")).window);
+    const number = await waitFor(async () => (await numbers()).find((one) => one !== firstNumber), 6);
+    if (number === undefined) throw new Error("the new window isn't on the screen");
+    await did("tab.show", { tab, window });
+    await Bun.sleep(800);
+    return { window, number, close: async () => { if ((await numbers()).includes(number)) await probe({ do: "send", window: "Arc.BrowserWindow", number, command: "performClose:" }); await waitFor(async () => (await numbers()).includes(number) ? undefined : true, 6); } };
+  };
+  // The longest time the browser kept others waiting meanwhile, in milliseconds.
+  const waited = async (step: () => Promise<unknown>): Promise<number> => {
+    await probe({ do: "longestWait", on: true });
+    try { await step(); await Bun.sleep(300); } finally { await probe({ do: "longestWait", on: false }); }
+    return Number((await probe({ do: "longestWait", on: false }))?.longest);
+  };
+  const inPage = async (mark: string, expression: string): Promise<unknown> => {
+    const targetId = (await pages()).find(({ url }) => url.includes(mark))?.id ?? "";
+    const { sessionId } = await observer.send("Target.attachToTarget", { targetId, flatten: true });
+    const { result, exceptionDetails } = await observer.send("Runtime.evaluate", { expression, userGesture: true, awaitPromise: true, returnByValue: true }, String(sessionId));
+    await observer.send("Target.detachFromTarget", { sessionId: String(sessionId) });
+    if (exceptionDetails !== undefined || !isRecord(result)) throw new Error(`${mark} couldn't run its script: ${JSON.stringify(exceptionDetails)?.slice(0, 300)}`);
+    return result.value;
+  };
+
+  report(await watch("arcmod action: each tab comes with its own page, also one that two windows show", async () => {
+    const own = async (window: string): Promise<string | undefined> => {
+      const [all, open] = [(await rows({ window })).filter(({ loaded }) => loaded), await pages()];
+      const wrong = all.find(({ url, targetId }) => open.find(({ id }) => id === targetId)?.url !== url);
+      return all.length === 0 ? "no tab is loaded" : wrong === undefined ? undefined : `${wrong.url} came with the page ${open.find(({ id }) => id === wrong.targetId)?.url ?? "of nobody"}`;
+    };
+    await did("tab.load", { tab: left.tab });
+    const wrong = await own(first);
+    if (wrong !== undefined) return wrong;
+    if ((await rows()).length < 300) return "the test has fewer than 300 tabs";
+    const other = await another(yours.tab);
+    const [here, there, second] = [await row("?yours", { window: first }), await row("?yours", { window: other.window }), await own(other.window)];
+    await other.close();
+    return second ?? (here.shown && there.shown && here.targetId !== undefined && there.targetId !== undefined && here.targetId !== there.targetId ? undefined : `the two windows' pages are ${JSON.stringify([here, there])}`);
+  }));
+  report(await watch("arcmod action: the tabs of an incognito window are marked as such, and yours aren't", async () => {
+    const marks = async (): Promise<string> => {
+      const { windows: all } = await did("window.list");
+      const said = [];
+      for (const { window, incognito } of (Array.isArray(all) ? all : []).filter(isRecord)) said.push([incognito, (await did("tab.list", { window: String(window) })).incognito]);
+      return JSON.stringify([(await did("tab.list")).incognito, said]);
+    };
+    const before = await marks();
+    if (before !== "[false,[[false,false]]]") return `with your window alone, the answers are ${before}`;
+    await tell("make new window with properties {incognito:true}");
+    const number = await waitFor(async () => (await numbers()).find((one) => one !== firstNumber), 6);
+    if (number === undefined) return "the incognito window isn't on the screen";
+    // In front, so that it's the one meant without a window.
+    const both = await marks();
+    await probe({ do: "send", window: "Arc.BrowserWindow", number, command: "performClose:" });
+    if (await waitFor(async () => (await numbers()).includes(number) ? undefined : true, 6) === undefined) return "the incognito window didn't close";
+    return both === "[true,[[true,true],[false,false]]]" ? undefined : `with an incognito window in front, the answers are ${both}`;
+  }));
+  report(await watch("arcmod action: what you're typing in another window stays when a tab it shows should close", async () => {
+    const [other, words] = [await another(third.tab), "half a question"];
+    try {
+      const notReady = await typeInCommandBar(other.number, words);
+      if (notReady !== undefined) return `before the agent did anything, ${notReady}`;
+      for (const [name, given] of [["tab.pin", {}], ["tab.unpin", {}], ["tab.close", {}]] as const) {
+        const { error } = await ask(name, { tab: third.tab, window: first, ...given });
+        await Bun.sleep(800);
+        const lost = await commandBarHas(other.number, words);
+        if (lost !== undefined) return `after ${name} in the first window, ${lost}`;
+        if ((error?.includes("command bar is open in a window that shows that tab") === true) !== (name === "tab.close")) return `${name} answered ${error ?? "that it did it"}`;
+      }
+      // One that the other window doesn't show can go.
+      await did("tab.close", { tab: (await row("at=many299&")).tab, window: first });
+      return await commandBarHas(other.number, words);
+    } finally { await other.close(); }
+  }));
+  report(await watch("arcmod action: a window that closes during an action is an error, and the first one stays as it was", async () => {
+    const other = await another(yours.tab);
+    const view = async (): Promise<string> => JSON.stringify((await rows({ window: first })).filter(({ loaded }) => loaded));
+    const before = await view();
+    await probe({ do: "deafMenus", on: true });
+    try {
+      const asked = ask("tab.split", { tab: left.tab, with: right.tab, window: other.window });
+      await Bun.sleep(600);
+      await other.close();
+      if ((await numbers()).includes(other.number)) return "the window didn't close, so this proves nothing";
+      const { error } = await asked;
+      // Arc lists the window until the action lets go of it.
+      if (error === undefined) return "tab.split answered that it did it";
+      const { windows: open } = await did("window.list");
+      if (!Array.isArray(open) || open.length !== 1) return `window.list still has ${JSON.stringify(open)?.slice(0, 400)}`;
+    } finally { await probe({ do: "deafMenus", on: false }); }
+    const after = await view();
+    return after === before ? undefined : `the first window changed from ${before.slice(0, 600)} to ${after.slice(0, 600)}`;
+  }));
+  report(await watch("arcmod action: a live stream and the other half of a split view aren't interrupted, and muted or paused ones are no obstacle", async () => {
+    const cold = async (index: number): Promise<{ tab: string }> => ({ tab: (await row(`at=many${index}&`)).tab });
+    await did("tab.split", { tab: right.tab, with: left.tab });
+    await did("tab.show", { tab: left.tab });
+    await Bun.sleep(800);
+    // Arc has no player for a stream of sound alone, nor for a muted one without sound. It has one for a muted stream with sound (measured).
+    const stream = (muted: boolean): string => `(async()=>{const c=new AudioContext(),o=c.createOscillator(),d=c.createMediaStreamDestination();o.connect(d);o.start();const p=document.createElement('canvas'),x=p.getContext('2d');setInterval(()=>x.fillRect(Math.random()*300,0,9,99),40);const live=document.createElement('video');live.muted=${muted};live.srcObject=new MediaStream([...p.captureStream(25).getTracks(),...(${muted}?[]:d.stream.getTracks())]);document.body.append(live);await live.play()})()`;
+    const heard = async (mark: string): Promise<boolean> => await waitFor(async () => (await probe({ do: "audio", page: mark }))?.audible === true ? true : undefined, 8) === true;
+    const loads = async (what: string, index: number): Promise<string | undefined> => {
+      await Bun.sleep(1500);
+      const { error } = await ask("tab.load", await cold(index));
+      await Bun.sleep(1500);
+      const others = (await windows()).filter((window) => window.class !== "Arc.BrowserWindow").map((window) => window.class);
+      return error !== undefined ? `with ${what}, tab.load answered ${error}` : others.length > 0 ? `with ${what}, ${others.join(", ")} came up` : undefined;
+    };
+    await inPage("at=right&", playsTone);
+    if (!await heard("at=right&")) return "the other half never made a sound, so this proves nothing";
+    const other = await refused("playing something", "tab.load", await cold(0));
+    if (other !== undefined) return `the other half: ${other}`;
+    await inPage("at=right&", "tune.pause()");
+    await inPage("at=left&", stream(true));
+    const silent = await loads("a muted stream and a paused sound", 1);
+    if (silent !== undefined) return silent;
+    // It has the first seconds of a video and waits for more. Arc brings up its player for that one too.
+    await inPage("at=left&", `(async()=>{const kind='video/webm;codecs="vp8,opus"',parts=[],c=new AudioContext(),o=c.createOscillator(),d=c.createMediaStreamDestination();o.connect(d);o.start();const p=document.createElement('canvas'),x=p.getContext('2d'),draws=setInterval(()=>x.fillRect(Math.random()*300,0,9,99),40);const r=new MediaRecorder(new MediaStream([...p.captureStream(25).getTracks(),...d.stream.getTracks()]),{mimeType:kind});r.ondataavailable=e=>parts.push(e.data);const recorded=new Promise(y=>r.onstop=y);r.start();await new Promise(y=>setTimeout(y,5000));r.stop();await recorded;o.stop();clearInterval(draws);const m=new MediaSource(),v=window.film=document.createElement('video');v.src=URL.createObjectURL(m);document.body.append(v);await new Promise(y=>m.onsourceopen=y);const b=m.addSourceBuffer(kind);b.appendBuffer(await new Blob(parts).arrayBuffer());await new Promise(y=>b.onupdateend=y);await v.play();v.onwaiting=()=>window.filmWaits=true})();0`);
+    if (await waitFor(async () => await inPage("at=left&", "window.filmWaits && !film.paused && film.readyState < 3") === true ? true : undefined, 25) === undefined) return "the video doesn't wait for more, so this proves nothing";
+    const buffers = await refused("playing something", "tab.load", await cold(2));
+    if (buffers !== undefined) return `a video that waits for more: ${buffers}`;
+    await inPage("at=left&", "film.pause()");
+    await inPage("at=left&", stream(false));
+    if (!await heard("at=left&")) return "the live stream never made a sound, so this proves nothing";
+    const live = await refused("playing something", "tab.load", await cold(3));
+    if (live !== undefined) return `a live stream: ${live}`;
+    await did("tab.unsplit", { tab: right.tab });
+    await did("tab.show", { tab: yours.tab });
+    return undefined;
+  }));
+  report(await watch("arcmod action: with three hundred tabs the browser keeps answering, and Little Arc's page is no tab", async () => {
+    await Bun.sleep(1000);
+    // Arc alone needs up to 130 for its menu and the split view.
+    const long = [["tab.list", 100, async () => await rows()], ["tab.split", 250, async () => await did("tab.split", { tab: right.tab, with: left.tab })], ["tab.unsplit", 250, async () => await did("tab.unsplit", { tab: right.tab })]] as const;
+    for (const [name, limit, step] of long) { const longest = await waited(step); await Bun.sleep(900); if (!(longest < limit)) return `${name} kept the browser waiting for ${longest} ms`; }
+    openFromOutside(at("little"));
+    const little = await waitFor(async () => (await pages()).find(({ url }) => url.includes("at=little&"))?.id, 10);
+    if (little === undefined) return "no Little Arc opened";
+    await Bun.sleep(1500);
+    const answers: (string | undefined)[] = [];
+    const longest = await waited(async () => { answers.push((await ask("tab.show", { tab: little })).error); });
+    await probe({ do: "send", window: "Arc.LittleBrowserWindow", command: "performClose:" });
+    if (answers[0]?.includes("Little Arc's page") !== true) return `tab.show answered ${answers[0] ?? "that it did it"}`;
+    return longest < 100 ? undefined : `looking for the page kept the browser waiting for ${longest} ms`;
+  }));
+  observer.close();
+  await start();
+} };
+
 // The rows in Settings for the arcmod command and its skill, and the links they stand for. A test build makes these only in
 // the home folder that it's given here.
 const commandLinks: Group = { name: "arcmod command in Settings", run: async (_site, report) => {
@@ -4880,7 +5284,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, littleArcKeeps, littleArcEarlier, agentPages, developerTools, alwaysAllowed, windowDialogs, playwrightTools, arcmodCommand, commandLinks, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
+export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, littleArcKeeps, littleArcEarlier, agentPages, developerTools, alwaysAllowed, windowDialogs, playwrightTools, arcmodCommand, arcmodActions, arcmodActionsAround, commandLinks, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {
