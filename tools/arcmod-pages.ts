@@ -916,7 +916,8 @@ export const createPages = ({ connect, folder, upload, numbers = createNumbers()
       for (const { name, tab, timer } of new Set(theirs.values())) {
         clearTimeout(timer);
         if (tab === undefined) continue;
-        log.add({ event: "disconnected", tabs: [name] });
+        // Under all its names: whoever follows one of them has to hear it, and the names are gone after this.
+        log.add({ event: "disconnected", tabs: namesOf(name) });
         tab.ended.resolve();
       }
       theirs.clear();
