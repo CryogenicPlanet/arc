@@ -720,6 +720,21 @@ int main(void) {
 		gRaisesOnce = YES;
 		Check([Ask(@"tab.split", @{@"tab": right.id, @"with": mate.id}).error containsString:@"went wrong"] && right.split && two.activeTab == left, @"and if it comes with the first look after the split");
 		mate.split = right.split = nil;
+		gRaisesOnce = NO;
+		two.activeTab = left;
+		gWanted(YES);
+		gRaises = @"looking for changes";
+		Check(Ask(@"tab.split", @{@"tab": right.id, @"with": mate.id}).result && right.split && two.activeTab == mate, @"one in the look for events after the answer doesn't undo the action");
+		gRaises = nil;
+		gWanted(NO);
+		[gSent removeAllObjects];
+		mate.split = right.split = nil;
+		two.activeTab = left;
+		gSplits = NO;
+		from(@"selecting", 0.1);
+		Check([Ask(@"tab.split", @{@"tab": right.id, @"with": mate.id}).error containsString:@"didn't open the split view"], @"the caller still learns why if going back fails too");
+		gRaises = nil;
+		gSplits = YES;
 		slow.pageless = YES;
 		slow.page = nil;
 		for (NSNumber *once in @[@YES, @NO]) {
