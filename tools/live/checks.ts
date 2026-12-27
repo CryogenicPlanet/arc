@@ -12,6 +12,7 @@ import { app, addCopies, addSpace, addSpaceOfSameProfile, appSaid, arcsOwnEngine
 import { callbackGroups } from "./callback-checks";
 import { devToolsGroups } from "./devtools-checks";
 import { engineGroups } from "./engine-checks";
+import { withoutKeyGroup } from "./keychain-checks";
 import { arcMenus, builtInPages, menuKinds } from "./known-menus";
 import { offInIncognito, offInMenuBar, offReason } from "./off-items";
 import { playwrightSession, reference, type PlaywrightSession } from "./playwright";
@@ -5427,7 +5428,7 @@ const lostPages: Group = { name: "pages without a window", run: async (site, rep
   }), async () => {});
 } };
 
-export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, mostVisited, appleScript, littleArc, littleArcKeeps, littleArcEarlier, agentPages, developerTools, alwaysAllowed, windowDialogs, playwrightTools, arcmodCommand, arcmodActions, arcmodActionsAround, commandLinks, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, boosts, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
+export const groups: readonly Group[] = [comingBack, working, copies, lostPages, regressions, restarts, withoutKeyGroup({ clearDataPage }), mostVisited, appleScript, littleArc, littleArcKeeps, littleArcEarlier, agentPages, developerTools, alwaysAllowed, windowDialogs, playwrightTools, arcmodCommand, arcmodActions, arcmodActionsAround, commandLinks, withoutAccount, safeBrowsing, copying, pasting, screens, playerWindow, contextMenus, protectedMedia, pageRequests, forms, boosts, menuBar, menuBarEffects, builtIn, arcAddresses, tabState, extensions, ...callbackGroups({ withPlaces, selectTab, shownPage, pageClick, rightClick }), ...devToolsGroups({ withPlaces, selectTab, shownPage, rightClick, askExtension: askTestExtension }), ...engineGroups({ worker, clearDataPage })];
 export const withSite = async (run: (site: Site) => Promise<void>): Promise<void> => {
   const server = serve();
   try {

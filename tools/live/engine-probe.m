@@ -211,6 +211,23 @@ static NSDictionary *engineAnswer(NSDictionary *request) {
     }
     return @{@"profiles": set};
   }
+  // Loads an extension from a folder, as "Load unpacked" does.
+  if ([action isEqual:@"loadExtension"]) {
+    id context = ((id (*)(id, SEL, NSString *, NSUInteger))objc_msgSend)(engineApplication, NSSelectorFromString(@"getBrowserContext:type:"), @"Default", 0);
+    id extensions = ((id (*)(id, SEL))objc_msgSend)(context, NSSelectorFromString(@"extensions"));
+    ((void (*)(id, SEL, NSString *, id))objc_msgSend)(extensions, NSSelectorFromString(@"installExtensionFromUnpackedPath:completion:"), request[@"path"], ^(NSString *identifier, NSInteger wrong) {});
+    return @{};
+  }
+  // Makes another search engine the default one, as a person can in Arc's settings.
+  if ([action isEqual:@"otherSearchEngine"]) {
+    id context = ((id (*)(id, SEL, NSString *, NSUInteger))objc_msgSend)(engineApplication, NSSelectorFromString(@"getBrowserContext:type:"), @"Default", 0);
+    id preferences = context ? ((id (*)(id, SEL))objc_msgSend)(context, NSSelectorFromString(@"preferences")) : nil;
+    id (*get)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+    id now = get(preferences, NSSelectorFromString(@"getDefaultSearchEngine"));
+    for (id engine in get(preferences, NSSelectorFromString(@"getSearchEngines")))
+      if (![engine isEqual:now] && ((BOOL (*)(id, SEL, id))objc_msgSend)(preferences, NSSelectorFromString(@"setDefaultSearchEngine:"), engine)) return @{@"keyword": get(engine, NSSelectorFromString(@"keyword"))};
+    return @{};
+  }
   // The settings of a profile that aren't at their default, in ordinary and in incognito windows. Only Arc Engine tells.
   if ([action isEqual:@"changedSettings"]) {
     NSMutableDictionary *changed = [NSMutableDictionary new];
