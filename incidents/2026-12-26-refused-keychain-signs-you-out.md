@@ -74,6 +74,6 @@ With Arc's own engine, Arc's warning comes up and only lets you quit. The two ol
 
 **Extensions:** one loaded from a folder was tested on all three, one from the store only on v0.3.0. Its files stayed on disk, but Chromium no longer knew it. **Home page:** Chromium's own setting is reset too, measured on v0.3.0. Arc keeps its tabs and Spaces elsewhere.
 
-**Website notifications:** the loss was measured on the test build after v0.3.0, which is built on the same version of Chromium. **Payment cards:** found by reading Chromium's code, not seen happen yet.
+**Website notifications:** the loss was measured on the test build after v0.3.0, which is built on the same version of Chromium. **Payment cards:** measured on the same test build. Retyping a card in Settings, or editing a bank account number (IBAN), without the key left it without its number.
 
 **The answer that was always yes:** `isEncryptionAvailable` in `arc/api/arc_browser_application.mm` in Arc Engine.
