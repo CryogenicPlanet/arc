@@ -1,6 +1,6 @@
 # ArcMod
 
-<p align="center"><a href="https://arc.cryo.wtf"><img src="site/og.png" alt="The Browser Company is closing Arc on December 22, 2026. Keep using Arc." width="720"></a></p>
+<p align="center"><a href="https://arc.cryo.wtf"><img src="site/og.png" alt="The Browser Company closed Arc on December 22, 2026. Keep using Arc." width="720"></a></p>
 
 ArcMod lets you keep using [Arc](https://arc.net) on macOS after The Browser Company shuts it down on
 December 22, 2026. It's Arc 1.168.0's own app, patched to run without an Arc account, on an engine that keeps getting

@@ -599,6 +599,10 @@ section h2 {
 .how b { font-weight: 500; font-size: 17px; }
 .how li > span:last-child { color: var(--ink-2); font-size: 15.5px; margin-top: 2px; text-wrap: pretty; }
 .how code { font-size: .85em; }
+.faq { margin: 0; border-top: 1px solid var(--line); }
+.faq div { padding: 18px 0; border-bottom: 1px solid var(--line); }
+.faq dt { font-weight: 500; font-size: 17px; }
+.faq dd { margin: 2px 0 0; color: var(--ink-2); font-size: 15.5px; text-wrap: pretty; }
 
 /* Install */
 .steps { list-style: none; margin: 48px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
