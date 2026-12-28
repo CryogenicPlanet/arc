@@ -998,7 +998,7 @@ static NSSet<NSString *> *ArcModClearedTypes(BOOL siteData, BOOL cache) {
 	return types;
 }
 
-// What a store holds, as pairs of a site and something of it. A cookie counts as another one if it was set again.
+// What a store holds, as pairs of a site and something of it. A cookie comes with when it was made, in whole seconds.
 static void ArcModContents(WKWebsiteDataStore *store, NSSet<NSString *> *types, void (^then)(NSSet<NSArray *> *)) {
 	[store fetchDataRecordsOfTypes:types completionHandler:^(NSArray<WKWebsiteDataRecord *> *records) {
 		NSMutableSet<NSArray *> *all = [NSMutableSet new];
@@ -1010,19 +1010,25 @@ static void ArcModContents(WKWebsiteDataStore *store, NSSet<NSString *> *types, 
 	}];
 }
 
-static NSSet<NSString *> *ArcModSitesThatLost(NSSet<NSArray *> *before, NSSet<NSArray *> *after) {
+// `since`: cookies made after it were deleted, also if they're there again. A page can set one again within the same second,
+// and then it looks like the old one.
+static NSSet<NSString *> *ArcModSitesThatLost(NSSet<NSArray *> *before, NSSet<NSArray *> *after, NSDate *since) {
 	NSMutableSet *lost = [NSMutableSet new];
-	for (NSArray *thing in before) if (![after containsObject:thing]) [lost addObject:thing.firstObject];
+	for (NSArray *thing in before) {
+		BOOL deleted = thing.count == 4 && [thing[3] doubleValue] >= since.timeIntervalSinceReferenceDate;
+		if (deleted || ![after containsObject:thing]) [lost addObject:thing.firstObject];
+	}
 	return lost;
 }
 
 // Deletes site data and calls back when it's done. Only pages whose site loses something are stopped, which shows only
 // once it's deleted. So it's deleted, those pages end, and it's deleted again, with whatever they wrote in between.
 static void ArcModClearSiteData(WKWebsiteDataStore *store, NSSet<NSString *> *types, NSDate *since, BOOL allTime, void (^done)(void)) {
-	ArcModContents(store, types, ^(NSSet *before) {
+	NSSet<NSString *> *siteData = ArcModClearedTypes(YES, NO); // a page doesn't have to end because its cached files are gone
+	ArcModContents(store, siteData, ^(NSSet *before) {
 		[store removeDataOfTypes:types modifiedSince:since completionHandler:^{
-			ArcModContents(store, types, ^(NSSet *after) {
-				NSSet<NSString *> *lost = ArcModSitesThatLost(before, allTime ? NSSet.set : after);
+			ArcModContents(store, siteData, ^(NSSet *after) {
+				NSSet<NSString *> *lost = ArcModSitesThatLost(before, allTime ? NSSet.set : after, since);
 				NSMutableArray<void (^)(void)> *again = [NSMutableArray new];
 				for (ArcModStreamView *overlay in ArcModStreamViews().allObjects)
 					if (overlay.web.configuration.websiteDataStore == store && [overlay isOnAnyOf:lost]) [again addObject:[overlay stop]];

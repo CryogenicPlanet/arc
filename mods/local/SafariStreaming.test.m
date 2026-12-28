@@ -183,8 +183,11 @@ int main(void) {
 
 		NSSet *had = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @1], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
 		NSSet *has = [NSSet setWithArray:@[@[@".netflix.com", @"/", @"id", @9], @[@".netflix.com", @"/", @"seen", @2], @[@"spotify.com", WKWebsiteDataTypeLocalStorage]]];
-		Require([ArcModSitesThatLost(had, has) isEqual:[NSSet setWithObject:@".netflix.com"]], "a page whose site lost nothing starts over, or a cookie that the page set again at once isn't noticed");
-		Require(ArcModSitesThatLost(had, had).count == 0 && ArcModSitesThatLost(had, NSSet.set).count == 2, "the wrong sites lost something");
+		NSDate *later = NSDate.distantFuture;
+		Require([ArcModSitesThatLost(had, has, later) isEqual:[NSSet setWithObject:@".netflix.com"]], "a page whose site lost nothing starts over, or a cookie that the page set again at once isn't noticed");
+		Require(ArcModSitesThatLost(had, had, later).count == 0 && ArcModSitesThatLost(had, NSSet.set, later).count == 2, "the wrong sites lost something");
+		Require([ArcModSitesThatLost(had, had, [NSDate dateWithTimeIntervalSinceReferenceDate:1.5]) isEqual:[NSSet setWithObject:@".netflix.com"]], "a cookie that the page set again within the same second isn't noticed");
+		Require(ArcModSitesThatLost(had, had, [NSDate dateWithTimeIntervalSinceReferenceDate:2.5]).count == 0, "a page whose cookies are all older starts over");
 
 		TestTab *moved = [TestTab new];
 		ArcModStreamView *stopped = [[ArcModStreamView alloc] initWithContents:moved frame:NSMakeRect(0, 0, 100, 100)];

@@ -1528,8 +1528,9 @@ const screens: Group = { name: "links, windows and video", run: async (site, rep
     await Bun.sleep(3000);
     await select();
     if (!await onScreen("20c040", 0.5)) return "the page started over, although its site lost nothing";
-    // The page signs in again whenever it can, as one that remembers its login does.
-    await probe({ do: "webkit", script: "setInterval(()=>{document.cookie='login=1;max-age=3600'},20)" });
+    // The page signs in again whenever it can, as one that remembers its login does. Without a pause, or its new login is
+    // rarely there yet when ArcMod looks at what was deleted.
+    await probe({ do: "webkit", script: "{const c=new MessageChannel();c.port1.onmessage=()=>{document.cookie='login=1;max-age=3600';c.port2.postMessage(0)};c.port2.postMessage(0)}" });
     if (!await becomes(stores.first, "login older")) return "the test couldn't sign in";
     const problem = await deleteData("cookies", lastHour);
     if (problem !== undefined) return problem;
