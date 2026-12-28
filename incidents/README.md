@@ -9,7 +9,7 @@ Every time ArcMod crashes, or something in it turns out to be broken, we write d
 | Found | What happened | Severity | Fixed in |
 |---|---|---|---|
 | 12-27 | [A page could stay signed in after you deleted its cookies](2026-12-27-deleted-login-came-back.md) | SEV-3 | v0.4.0 |
-| 12-26 | [Refusing the Keychain question signed you out everywhere](2026-12-26-refused-keychain-signs-you-out.md) | SEV-1 | Next version |
+| 12-26 | [Refusing the Keychain question signed you out everywhere](2026-12-26-refused-keychain-signs-you-out.md) | SEV-1 | v0.4.0 |
 | 12-25 | [Agents were turned away when only an incognito window was open](2026-12-25-agents-refused-incognito-only.md) | SEV-3 | v0.4.0 |
 | 12-25 | [Some questions opened half off the screen](2026-12-25-questions-half-off-screen.md) | SEV-3 | v0.4.0 |
 | 12-23 | [Deleting cookies or a profile made ArcMod quit](2026-12-23-deleting-browsing-data-quits-arcmod.md) | SEV-2 | v0.3.0 |

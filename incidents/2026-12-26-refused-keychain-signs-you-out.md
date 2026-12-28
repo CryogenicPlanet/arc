@@ -1,6 +1,6 @@
 # Refusing the Keychain question signed you out everywhere
 
-**SEV-1** · Found 2026-12-26 · From v0.2.0 to v0.3.0 · Fixed in the next version
+**SEV-1** · Found 2026-12-26 · From v0.2.0 to v0.3.0 · Fixed in v0.4.0
 
 When ArcMod starts, macOS may ask whether it can use "Arc Safe Storage". If you clicked Deny, or your Keychain was locked, ArcMod deleted all your cookies. That signed you out of every website, and allowing it the next time didn't bring them back.
 
@@ -36,28 +36,28 @@ It's a SEV-1 because the cookies are gone for good.
 
 ## Immediate fixes
 
-- **Running, for v0.4.0:** without the key, your cookies stay where they are. You're signed out while ArcMod runs, and signed in again the next time it gets the key.
-- **Running, for v0.4.0:** the start options no longer make ArcMod lose its key.
-- **Running, for v0.4.0:** extensions and website notifications outlive such a start too. We went through everything else that uses this key. Saved payment cards could lose their number if you used or changed one without the key, so ArcMod doesn't save cards then.
+- **Done, v0.4.0:** without the key, your cookies stay where they are. You're signed out while ArcMod runs, and signed in again the next time it gets the key.
+- **Done, v0.4.0:** the start options no longer make ArcMod lose its key.
+- **Done, v0.4.0:** extensions and website notifications outlive such a start too. We went through everything else that uses this key. Saved payment cards could lose their number if you used or changed one without the key, so ArcMod doesn't save cards then.
 
 ## Structural fixes
 
 ### Stop it from happening
 
-- **Running, for v0.4.0:** tests that start ArcMod with the key refused, cancelled and locked, and then look at what's still in the profile. A short version of them already showed the loss in v0.3.0.
-- **Running, for v0.4.0:** the same for every way of naming the profile folder, and for the first start after an update from v0.3.0.
+- **Done, v0.4.0:** tests that start ArcMod with the key refused, cancelled and locked, and then look at what's still in the profile. A short version of them already showed the loss in v0.3.0.
+- **Done, v0.4.0:** the same for every way of naming the profile folder, and for the first start after an update from v0.3.0.
 
 ### Notice it sooner
 
-- **Running, for v0.4.0:** these tests become part of the run before every release, as the group "without the Keychain's key".
+- **Done, v0.4.0:** these tests become part of the run before every release, as the group "without the Keychain's key".
 
 ### Find the cause faster
 
-- **Running, for v0.4.0:** a line in the log when ArcMod starts without its key.
+- **Done, v0.4.0:** a line in the log when ArcMod starts without its key.
 
 ### Do less harm
 
-- **Running, for v0.4.0:** ArcMod tells you why you're signed out, and what to do about it. You can quit, or go on browsing.
+- **Done, v0.4.0:** ArcMod tells you why you're signed out, and what to do about it. You can quit, or go on browsing.
 - **Planned:** signing ArcMod with an Apple developer certificate, so that macOS doesn't ask again after every update. This isn't decided yet.
 
 ## Details
