@@ -947,9 +947,10 @@ const worker = async (): Promise<Page> => {
     const target = (await targets()).find((candidate) => candidate.type === "service_worker" && candidate.url.includes(String(loaded.id)));
     const attached = target === undefined ? undefined : await attach(target.webSocketDebuggerUrl, 20_000).catch(() => undefined);
     if (attached === undefined) return undefined;
-    // A worker that has only just started doesn't have Chromium's functions for extensions yet.
-    const ready = await attached.send("Runtime.evaluate", { expression: "typeof chrome === 'object' && typeof chrome.tabs === 'object'", returnByValue: true });
-    if (isRecord(ready.result) && ready.result.value === true) return attached;
+    // A worker that has only just started doesn't have Chromium's functions for extensions yet. The old one doesn't
+    // answer (31 of 249 reloads, 2026-12-27), so ask for a moment only, then look for the new one.
+    const ready = await Promise.race([attached.send("Runtime.evaluate", { expression: "typeof chrome === 'object' && typeof chrome.tabs === 'object'", returnByValue: true }), Bun.sleep(3000)]);
+    if (ready !== undefined && isRecord(ready.result) && ready.result.value === true) return attached;
     attached.close();
     return undefined;
   }, 8);

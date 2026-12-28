@@ -14,6 +14,8 @@ The Google sign-in check passed too in the first two.
 
 The v0.2.4 run before this one had 3 failures, because a test extension answered after the 6 s limit on a busy Mac. An engine without the fixes was just as late. The limit is 20 s now.
 
+A complete run on 2026-12-27 (engine `4C4C4447-5555-3144-A178-FFA927ECD29F`, 1079 passed) had 3 failures, "the test extension didn't load". The check reloads its extension and sometimes attached to the old worker, which never answers, and with the 20 s limit there was no time left for the new one. In 249 reloads the new worker started every time. The check now gives up on a silent worker after 3 s.
+
 ## What they don't cover
 
 - Bluetooth and serial ports, because macOS asks a person first.
