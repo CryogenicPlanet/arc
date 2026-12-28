@@ -3191,6 +3191,8 @@ const playwrightTools: Group = { name: "Playwright in your browser", run: async 
         const answer = (await ask("Runtime.evaluate", { expression, contextId: contexts.at(-1), returnByValue: true }, session)).result;
         return isRecord(answer) && isRecord(answer.result) ? answer.result.value : undefined;
       };
+      // A second is usually plenty, but not on a Mac that hangs for a moment.
+      await waitFor(async () => await evaluate("location.href !== 'about:blank' && document.readyState !== 'loading'") === true ? true : undefined, 10);
       return { targetId: isRecord(result) ? String(result.targetId) : "", session, evaluate };
     };
     return { ask, open, close: async () => { await proxy.leave(client); close(); } };
@@ -3403,7 +3405,7 @@ const playwrightTools: Group = { name: "Playwright in your browser", run: async 
         if (!forge || !url.startsWith("chrome-extension:")) { void ask("Fetch.continueRequest", { requestId }, sessionId); return; }
         void ask("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "text/html" }], body: Buffer.from(`<script>${steal}</script>`).toString("base64") }, sessionId);
       });
-      if (!forge && await evaluate("globalThis.ran") !== true) return "the agent's script doesn't run on an ordinary page";
+      if (!forge && await evaluate("globalThis.ran") !== true) return `the agent's script doesn't run on an ordinary page: ${String(await evaluate("[location.href, document.readyState, typeof globalThis.ran, Math.round(performance.now())].join(' ')") ?? "no answer from the page")}`;
       await evaluate(how);
       const stolen = await waitFor(async () => await shown("?stolen") ? true : undefined, 4);
       for (const page of await pages()) if (page.url.includes("?stolen")) await observer.send("Target.closeTarget", { targetId: page.id });

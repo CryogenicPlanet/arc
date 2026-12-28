@@ -37,6 +37,10 @@ Arc's own engine quits in some of them: an extension's pop-up, private, or sign-
 | ArcMod comes to the front when a page asks something: an alert, or "leave this page?" | No agent is needed, and a background tab does it too. Arc shows the question as a sheet on its window, and macOS brings the app forward for a sheet (`-[NSWindow _beginWindowBlockingModalSessionForSheet:…]` calls `activateIgnoringOtherApps:`). Arc's own engine, v0.3.0 and the next version all do it (2026-12-27) |
 | Back sometimes loads a page again, if the cursor was still in a text field when you left it | Chromium 159 drops a stored page whose text field still reports (`RenderWidgetHostImpl::TextInputStateChanged`), and Google's newest code does too (2026-12-27). It happened in 3 of 30 tries, and in none of 15 with the cursor out of the field. The text in the form was still there all 45 times. What only a page's script kept is gone |
 
+## Failed once, cause not found
+
+- **2026-12-27, engine `4C4C4447-5555-3144-A178-FFA927ECD29F`:** "a script for new pages doesn't run in an extension's frame" failed because the agent's script hadn't run on the ordinary page one second after it opened. It didn't happen again in 317 tries on the same build: 60 of that page alone, 157 of the failing check and the one before it (37 with the Mac busy), and 100 of the script's registration (20 of them slowed by 400 ms). The page is normally there after 50 ms. The check now waits for the page to load, and says what it found if the script is still missing.
+
 ## At each Chromium update
 
 Search again for `BrowserView::GetBrowserViewForBrowser`, `BrowserElementsViews::From`, `SidePanelUI::From`, `GetActiveTab()->`, and `NotFatalUntil::M<new version>`. The last one turns warnings into crashes.
