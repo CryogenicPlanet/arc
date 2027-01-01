@@ -1029,6 +1029,7 @@
     "a link to a site that only works over HTTP",
     "cancel Clear Browsing Data",
     "find in a page, then open a link in the background",
+    "go back, then scroll: the window follows the page",
     "incognito window, close it, open another a few seconds later",
     "incognito window, close it, open another right away",
     "warning for a nearly full disk"

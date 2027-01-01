@@ -5093,6 +5093,26 @@ const regressions: Group = { name: "past bugs", run: async (site, report) => {
     await closeTab(settings.target);
     return pressed === true ? undefined : "there was no Cancel button";
   }), start);
+  // Back shows a stored page again, which had a new drawing surface the window wasn't given: the page scrolled, the picture didn't.
+  await steadily(report, await watch("go back, then scroll: the window follows the page", async () => {
+    const [blue, green, orange] = ["2040c0", "20c060", "e08020"] as const;
+    const fills = async (color: string): Promise<string | undefined> => await onScreen(color, 0.4) ? undefined : `the window doesn't show #${color}`;
+    const page = await openTab(`${site.url}/color/${blue}`);
+    await page.evaluate(`addEventListener('pageshow',event=>{window.stored=event.persisted});document.body.innerHTML='<div style="height:3000px"></div><div style="height:3000px;background:#${green}"></div>';1`);
+    const before = await fills(blue);
+    await page.evaluate(`location.href='/color/${orange}';1`);
+    const between = await fills(orange);
+    await page.evaluate("history.back();1");
+    const stored = await waitFor(async () => await page.evaluate("window.stored") === true ? true : undefined, 5);
+    const after = await fills(blue);
+    await page.evaluate("scrollTo(0,3600);1");
+    const scrolled = await fills(green);
+    page.close();
+    await closeTab(page.target);
+    if (before !== undefined || between !== undefined) return `before going back: ${before ?? between}`;
+    if (stored === undefined) return "Back loaded the page again, so this says nothing about a stored page";
+    return after !== undefined ? `after Back: ${after}` : scrolled === undefined ? undefined : `after Back and scrolling: ${scrolled}`;
+  }), start);
   // Chromium's warning for a nearly full disk, from the button it has for testing it.
   await steadily(report, await watch("warning for a nearly full disk", async () => {
     const page = await openTab("chrome://quota-internals");
