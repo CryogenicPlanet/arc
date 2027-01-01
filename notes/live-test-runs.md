@@ -6,12 +6,16 @@ What the live tests (`tools/live/`) last covered. For what broke and why, see [i
 
 | Date | Version | Engine | App changes | Passed | Failed |
 |---|---|---|---|---|---|
+| 2027-01-01 | v0.4.1 | `4C4C4410-5555-3144-A1E7-754A2E404130` | `38df5b2c95ff04a3` | 1083, and 3 known problems | 0 |
+| 2026-12-31 | v0.4.1, first run | `4C4C4410-5555-3144-A1E7-754A2E404130` | `38df5b2c95ff04a3` | 1084 | 2 |
 | 2026-12-27 | v0.4.0 | `4C4C4447-5555-3144-A178-FFA927ECD29F` | `38df5b2c95ff04a3` | 1082, and 3 known problems | 0 |
 | 2026-12-22 | v0.2.4 | `4C4C4447-5555-3144-A158-86B20768851E` | `b10b3ea1c67e2203` | 616 | 0 |
 | 2026-12-16 | everyday app, 22:47 | `4C4C448C-5555-3144-A16A-428E631FC51D` | `4c57ecc74aa2a61a` | 449 | 0 |
 | 2026-12-16 | everyday app, 18:52 | `4C4C44AF-5555-3144-A1D0-CC7EA26F508D` | not recorded | 443 | 0 |
 
-The Google sign-in check passed too in the first three.
+The Google sign-in check passed too in the first five.
+
+The first v0.4.1 run had 2 failures, and nobody knows why: "right-clicking everything with an incognito window in front" and "a tab goes to your incognito window only if asked for both". The three known problems, about ArcMod coming to the front, didn't show up in it either, so the focus probably behaved differently on that Mac. Both checks then passed in five runs on this engine, five on v0.4.0's, and the second full run. A check that fails now also says which app and windows were in front.
 
 The v0.2.4 run before this one had 3 failures, because a test extension answered after the 6 s limit on a busy Mac. An engine without the fixes was just as late. The limit is 20 s now.
 

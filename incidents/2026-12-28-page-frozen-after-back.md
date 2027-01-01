@@ -1,6 +1,6 @@
 # After you went back, a page scrolled but the window didn't show it
 
-**SEV-2** · Found 2026-12-28 · In v0.2.0 to v0.4.0 · Fixed in the next version
+**SEV-2** · Found 2026-12-28 · In v0.2.0 to v0.4.0 · Fixed in v0.4.1
 
 After you went back or forward to a page, its picture could freeze. The page itself kept working: it scrolled and took clicks, but you couldn't see that.
 
@@ -28,7 +28,7 @@ After you went back or forward to a page, its picture could freeze. The page its
 
 ## Immediate fixes
 
-- **Done, next version:** when a page is shown again, the window is always told where it draws now.
+- **Done, v0.4.1:** when a page is shown again, the window is always told where it draws now.
 
 ## Structural fixes
 
@@ -53,4 +53,4 @@ After you went back or forward to a page, its picture could freeze. The page its
 - Our change is in `RenderWidgetHostViewMac::WasOccluded()`, which keeps the compositor of a page that is hidden but still in a window. `BrowserCompositorMac::DidEnterBackForwardCache()` gives the page a new surface ID. On Back the compositor was already there, so nothing embedded that surface.
 - The fix embeds it in `NotifyHostAndDelegateOnWasShown()`, if the compositor was kept. Engine commit `688d3b9f`.
 - The first fix, `7f8c6fee`, let go of the compositor whenever a page was hidden. That also dropped the old page's picture, which Chromium can show until the new page has drawn, and it might have kept a pop-up from closing (from reading the code, not seen).
-- With either fix, Back to a page with 12,000 shadowed boxes shows its bare background for about 0.3 seconds, and then the boxes. v0.4.0 doesn't, probably because it keeps showing the old picture, which is this bug. Plain pages don't show it.
+- With either fix, Back to a page with 12,000 shadowed boxes shows its bare background for about 0.3 to 0.7 seconds, and then the boxes. v0.4.0 doesn't, probably because it keeps showing the old picture, which is this bug. Plain pages don't show it.
