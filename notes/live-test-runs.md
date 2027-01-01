@@ -17,6 +17,8 @@ The Google sign-in check passed too in the first five.
 
 The first v0.4.1 run had 2 failures, and nobody knows why: "right-clicking everything with an incognito window in front" and "a tab goes to your incognito window only if asked for both". The three known problems, about ArcMod coming to the front, didn't show up in it either, so the focus probably behaved differently on that Mac. Both checks then passed in five runs on this engine, five on v0.4.0's, and the second full run. A check that fails now also says which app and windows were in front.
 
+Before the v0.4.1 release, going back and then scrolling was checked on a test build with the published engine (`resources/engine-release.json`), three times, with a v0.4.0 test build that stayed frozen each time. It wasn't checked in the finished app: that one asks for the real Keychain, and macOS's question about it was in the way on the test Mac, so no page loaded. The disk image check only showed that the finished app opens, keeps running and quits. v0.4.0's disk image check had the same limit.
+
 The v0.2.4 run before this one had 3 failures, because a test extension answered after the 6 s limit on a busy Mac. An engine without the fixes was just as late. The limit is 20 s now.
 
 A complete run on 2026-12-27 (engine `4C4C4447-5555-3144-A178-FFA927ECD29F`, 1079 passed) had 3 failures, "the test extension didn't load". The check reloads its extension and sometimes attached to the old worker, which never answers, and with the 20 s limit there was no time left for the new one. In 249 reloads the new worker started every time. The check now gives up on a silent worker after 3 s.
