@@ -327,6 +327,7 @@ const runner = (reads: readonly (readonly string[] | null)[]) => {
     export const engineId = () => "E", appChanges = () => "app";
     const reads = ${JSON.stringify(reads)};
     export const cleanUp = async () => {};
+    export const inFront = async () => "";
     export const inPersonalDownloads = () => {
       if (!reads.length) throw new Error("unexpected Downloads read");
       const files = reads.shift();

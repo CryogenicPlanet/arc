@@ -8,7 +8,7 @@ import { flagValue } from "../build-paths";
 import { groups as checkGroups, withSite } from "./checks";
 import { entryGroups } from "./entries";
 import { checksNotRun } from "./entry-coverage";
-import { appChanges, cleanUp, engineId, inPersonalDownloads } from "./harness";
+import { appChanges, cleanUp, engineId, inFront, inPersonalDownloads } from "./harness";
 import { excuse } from "./known";
 import { builtInPages } from "./known-menus";
 import { beginFullRun, extensionAnswers, liveSuite, missingCoverage, saveResults, type Result } from "./results";
@@ -39,6 +39,7 @@ const report = (raw: Result, group = "suite"): void => {
   console.log(`${result.outcome === "pass" ? "  ok  " : result.outcome.toUpperCase().padEnd(6)} ${result.name}${result.detail === "" ? "" : ` — ${result.detail}`}${result.answers === undefined || result.answers.length === 0 ? "" : ` (the extension took ${result.answers.join(", ")} ms)`}`);
 };
 const ownFiles = full ? inPersonalDownloads() : undefined;
+console.log(`at the start: ${await inFront()}`);
 const selected = groups.filter((group) => named.length === 0 || named.includes(group.name));
 try {
   if (full) {

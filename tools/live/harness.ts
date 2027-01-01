@@ -181,13 +181,24 @@ export const endColorPickers = (): void => {
 const lastEnd = join(homedir(), ".arcmod", "live-tests", "last-end"); // also for the next run
 const noteEnd = (): void => writeFileSync(lastEnd, "");
 const launch = { at: 0, before: "nothing noted" };
+// Every app's windows from front to back, as macOS has them, each with its number.
+const windowOrder = (): readonly { readonly owner: string; readonly number: number }[] => output(["osascript", "-l", "JavaScript", "-e", `ObjC.import("CoreGraphics"); ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0)).js.map((each) => each.js).filter((each) => each.kCGWindowLayer.js === 0).map((each) => each.kCGWindowNumber.js + " " + each.kCGWindowOwnerName.js).join("\\n")`])
+  .split("\n").filter((line) => line !== "").map((line) => ({ owner: line.slice(line.indexOf(" ") + 1), number: Number.parseInt(line, 10) }));
 const noteLaunch = (): void => {
-  const owners = output(["osascript", "-l", "JavaScript", "-e", `ObjC.import("CoreGraphics"); ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0)).js.map((each) => each.js).filter((each) => each.kCGWindowLayer.js === 0).map((each) => each.kCGWindowOwnerName.js).join(", ")`]);
+  const owners = windowOrder().map(({ owner }) => owner).join(", ");
   const ended = existsSync(lastEnd) ? `${Math.round((Date.now() - statSync(lastEnd).mtimeMs) / 1000)} s after a test app ended` : "with no earlier test app known";
   launch.before = `${ended}, ${frontApp()} in front, windows from front to back: ${owners || "none, or macOS didn't say"}`;
   launch.at = Date.now();
 };
-const aboutLaunch = (): string => `ArcMod was opened ${Math.round((Date.now() - launch.at) / 1000)} s ago, ${launch.before}`;
+const aboutLaunch = (): string => launch.at === 0 ? "ArcMod not opened by this run yet" : `ArcMod was opened ${Math.round((Date.now() - launch.at) / 1000)} s ago, ${launch.before}`;
+// What is in front, for a check that failed and for the start of a run: a failure can come from the window order alone.
+export const inFront = async (): Promise<string> => {
+  const order = windowOrder();
+  const own = processId() === undefined ? [] : await windows();
+  const modes = own.length === 0 ? "" : (await tell("get mode of every window")).replaceAll(/\s*[\r\n]+\s*/g, ", ");
+  const shown = order.map(({ owner, number }) => { const mine = own.find((window) => window.number === number); return mine === undefined ? owner : `${owner} (${mine.class} ${number}${mine.key ? ", has the keyboard" : ""})`; });
+  return `${frontApp()} in front; windows from front to back: ${shown.join(", ") || "none, or macOS didn't say"}; ArcMod's own, front first: ${modes || "none"}; ${aboutLaunch()}`;
+};
 // Another app with a window, for the checks that ArcMod stays behind it. The app that happens to be in front won't do: if
 // it has no window, as Finder often doesn't, macOS puts a new app in front of it, and then nothing shows that ArcMod
 // came forward by itself.
@@ -387,6 +398,7 @@ export const watch = async (name: string, step: () => Promise<string | undefined
   if (await probe({ do: "windows" }, 8) === undefined) return alive() ? { name, outcome: "stuck", detail: "the app stopped answering" } : quitted;
   if (reportCount() > reports) return { name, outcome: "report", detail: `kept running, but Chromium reported an error${lastError()}${wrong === undefined ? "" : `; ${wrong}`}` };
   const problem = wrong ?? await lasting();
+  if (problem !== undefined) console.log(`  (when this failed: ${await inFront()})`);
   return problem === undefined ? { name, outcome: "pass", detail: "" } : { name, outcome: "wrong", detail: problem };
 };
 
